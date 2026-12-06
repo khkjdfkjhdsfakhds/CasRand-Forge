@@ -200,12 +200,28 @@ void main() {
 
   test('current and legacy V5 metadata hashes map to the correct variants', () {
     expect(
+      sourceToModel['NovelAI Diffusion V5 81E2A1BD'],
+      'nai-diffusion-5-full',
+    );
+    expect(
+      modelFromSource('NovelAI Diffusion V5 81E2A1BD'),
+      'nai-diffusion-5-full',
+    );
+    expect(
       sourceToModel['NovelAI Diffusion V5 0ADF9AB7'],
       'nai-diffusion-5-full',
     );
     expect(
       sourceToModel['NovelAI Diffusion V5 657484A5'],
       'nai-diffusion-5-full',
+    );
+    expect(
+      sourceToModel['NovelAI Diffusion V5 AD5A716B'],
+      'nai-diffusion-5-curated',
+    );
+    expect(
+      modelFromSource('NovelAI Diffusion V5 AD5A716B'),
+      'nai-diffusion-5-curated',
     );
     expect(
       sourceToModel['NovelAI Diffusion V5 DB276663'],

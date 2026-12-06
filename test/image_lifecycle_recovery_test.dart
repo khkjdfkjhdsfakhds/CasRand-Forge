@@ -9,6 +9,7 @@ import 'package:nai_casrand/data/services/config_service.dart';
 import 'package:nai_casrand/data/services/generated_image_storage.dart';
 import 'package:nai_casrand/ui/i2i_page/view_models/i2i_page_viewmodel.dart';
 import 'package:nai_casrand/data/use_cases/prepare_i2i_request_use_case.dart';
+import 'package:nai_casrand/data/use_cases/prepare_precise_reference_use_case.dart';
 import 'image_storage_recovery_test.dart' as storage_probe;
 
 import 'package:flutter/foundation.dart';
@@ -230,12 +231,13 @@ void main() {
     final bytes = portraitExifJpeg();
     final reference =
         await PreciseReferenceConfig.fromBytes(bytes, 'ROTATED_FIXTURE.jpg');
-    final output = img.decodePng(reference.imageBytes)!;
-    debugPrint(
-        'IMG-05 precise output=${output.width}x${output.height} bakedSource=${img.bakeOrientation(img.decodeJpg(bytes)!).width}x${img.bakeOrientation(img.decodeJpg(bytes)!).height}');
-    expect(output.height, greaterThan(output.width),
-        reason:
-            'EXIF orientation 6 displays a portrait but reference canvas is chosen from unrotated dimensions.');
+    expect(reference.imageBytes, bytes);
+    final prepared = await PreparePreciseReferenceUseCase().prepareAll(
+      references: [reference],
+      model: 'nai-diffusion-4-5-full',
+    );
+    final output = img.decodePng(base64Decode(prepared.single))!;
+    expect((output.width, output.height), (1024, 1536));
   });
   test(
       'IMG-05B Director resized request respects EXIF-oriented portrait geometry',

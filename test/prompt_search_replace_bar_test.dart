@@ -12,7 +12,11 @@ import 'package:nai_casrand/ui/prompt_config/widgets/prompt_search_replace_bar.d
 import 'package:nai_casrand/ui/prompt_tab/view_models/prompt_tab_viewmodel.dart';
 import 'package:nai_casrand/ui/prompt_tab/widgets/prompt_tab_view.dart';
 
+import 'test_locale_asset_loader.dart';
+
 void main() {
+  late TestLocaleAssetLoader localeAssets;
+
   setUpAll(() async {
     TestWidgetsFlutterBinding.ensureInitialized();
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
@@ -21,6 +25,7 @@ void main() {
       (call) async => call.method == 'getAll' ? <String, Object>{} : true,
     );
     await EasyLocalization.ensureInitialized();
+    localeAssets = await TestLocaleAssetLoader.english();
   });
 
   group('PromptSearchReplaceBar unit & widget tests', () {
@@ -421,6 +426,7 @@ void main() {
         EasyLocalization(
           supportedLocales: const [Locale('en')],
           path: 'assets/l10n',
+          assetLoader: localeAssets,
           fallbackLocale: const Locale('en'),
           child: Builder(
             builder: (context) => MaterialApp(

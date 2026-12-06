@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:get_it/get_it.dart';
 import 'package:nai_casrand/core/constants/image_formats.dart';
 import 'package:nai_casrand/data/models/i2i_config.dart';
+import 'package:nai_casrand/data/models/image_import_capabilities.dart';
 import 'package:nai_casrand/data/models/scribble_document.dart';
 import 'package:nai_casrand/data/models/image_handoff_coordinator.dart';
 import 'package:nai_casrand/data/models/navigation_request.dart';
@@ -143,6 +144,13 @@ class _I2iPageViewState extends State<I2iPageView> {
         if (_handoff != null) _handoff!,
       ]),
       builder: (context, _) {
+        final payload = viewmodel.payloadConfig;
+        final capabilities =
+            ImageImportCapabilities.forModel(payload.paramConfig.model);
+        final ignoresPreciseReferences = viewmodel.config.hasImage &&
+            viewmodel.config.hasInpaintSelection &&
+            !capabilities.supportsPreciseReferenceInpainting &&
+            payload.effectivePreciseReferences(isInpaint: false).isNotEmpty;
         return Scaffold(
           key: const Key('i2i-page-frame'),
           body: Column(
@@ -153,6 +161,15 @@ class _I2iPageViewState extends State<I2iPageView> {
                   controller: _scrollController,
                   padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
                   children: [
+                    if (ignoresPreciseReferences)
+                      Card(
+                        color: Colors.orange.withAlpha(38),
+                        child: ListTile(
+                          leading: const Icon(Icons.warning_amber_outlined),
+                          title: Text(context
+                              .tr('precise_reference_v5_inpaint_ignored')),
+                        ),
+                      ),
                     _buildBaseImageCard(context),
                     _buildGenerationCard(context),
                   ],

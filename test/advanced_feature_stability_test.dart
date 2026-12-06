@@ -11,6 +11,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:get_it/get_it.dart';
 import 'package:image/image.dart' as img;
 import 'package:nai_casrand/data/models/api_request.dart';
+import 'package:nai_casrand/data/models/api_token_config.dart';
 import 'package:nai_casrand/data/models/command_status.dart';
 import 'package:nai_casrand/data/models/generation_size.dart';
 import 'package:nai_casrand/data/models/info_card_content.dart';
@@ -29,6 +30,7 @@ import 'package:nai_casrand/data/use_cases/encode_vibe_use_case.dart';
 import 'package:nai_casrand/data/use_cases/generate_payload_use_case.dart';
 import 'package:nai_casrand/data/use_cases/prepare_director_tool_request_use_case.dart';
 import 'package:nai_casrand/data/use_cases/prepare_i2i_request_use_case.dart';
+import 'package:nai_casrand/data/use_cases/prepare_precise_reference_use_case.dart';
 import 'package:nai_casrand/ui/generation_page/view_models/generation_page_viewmodel.dart';
 
 Future<void> _skipPreparationFeedbackBarrier() async {}
@@ -86,9 +88,11 @@ GenerationPageViewmodel _testGenerationViewmodel({
 
 class _RecordingFailureApiService extends ApiService {
   final List<Map<String, dynamic>> payloads = [];
+  final requests = <ApiRequest>[];
 
   @override
   Future<ApiResponse> fetchData(ApiRequest request) async {
+    requests.add(request);
     payloads.add(
       jsonDecode(jsonEncode(request.payload)) as Map<String, dynamic>,
     );
@@ -1019,6 +1023,126 @@ void main() {
     viewmodel.dispose();
   });
 
+  for (final (provider, limit) in [
+    (Settings.takomaApiBaseUrl, 6),
+    (Settings.officialApiBaseUrl, 16),
+  ]) {
+    testWidgets(
+        '$provider accepts $limit prepared references and rejects ${limit + 1} locally',
+        (tester) async {
+      final api = _RecordingFailureApiService();
+      final viewmodel = _testGenerationViewmodel(apiService: api);
+      final config = GetIt.I<PayloadConfig>();
+      config.paramConfig.model = 'nai-diffusion-5-full';
+      config.settings.apiTokens
+        ..clear()
+        ..add(ApiTokenConfig(
+            label: 'Mocked provider',
+            token: config.settings.apiKey,
+            isPrimary: true,
+            apiBaseUrl: provider));
+      // Each PNG is already bucket-sized and distinct, so all part names survive deduplication.
+      await tester.runAsync(() async {
+        for (var i = 0; i <= limit; i++) {
+          final bytes = _solidPngWithSize(256, 3328, 20 + i, 40, 60);
+          final reference =
+              await PreciseReferenceConfig.fromBytes(bytes, '$i.png');
+          config.preciseReferenceConfigList.add(reference..enabled = i < limit);
+        }
+      });
+      config.setPreciseReferenceEnabled(true);
+      await _runCommand(
+          tester, viewmodel.createGenerationCommand(workerIndex: 0));
+      expect(api.requests, hasLength(1));
+      final sent =
+          _parameters(api.requests.single.payload)['director_reference_images']
+              as List;
+      expect(sent, hasLength(limit));
+      if (provider == Settings.takomaApiBaseUrl) {
+        expect(sent, List.generate(limit, (i) => 'director_ref_$i'));
+        expect(api.requests.single.multipart!.parts.map((part) => part.field), [
+          ...sent,
+          'request',
+        ]);
+      } else {
+        expect(api.requests.single.multipart, isNull);
+      }
+
+      config.preciseReferenceConfigList.last.enabled = true;
+      final rejected = viewmodel.createGenerationCommand(workerIndex: 0);
+      await _runCommand(tester, rejected);
+      expect(api.requests, hasLength(1));
+      expect(
+          rejected.value.info,
+          contains(provider == Settings.takomaApiBaseUrl
+              ? 'precise_reference_takoma_max_count_error'
+              : 'precise_reference_official_max_count_error'));
+      viewmodel.dispose();
+    });
+  }
+
+  testWidgets('direct Enhance uses V5 reference preparation for the source model',
+      (tester) async {
+    final api = _RecordingFailureApiService();
+    final viewmodel = _testGenerationViewmodel(apiService: api);
+    final config = GetIt.I<PayloadConfig>();
+    config.paramConfig.model = 'nai-diffusion-4-5-full';
+    config.enhanceConfig
+      ..setPreparedImage(_solidPng(20, 80, 60), width: 64, height: 64)
+      ..setSourceMetadata(model: 'nai-diffusion-5-curated');
+    final source = _solidPng(80, 20, 60);
+    final reference = await tester.runAsync(() => PreciseReferenceConfig.fromBytes(
+      source, 'outfit.png', type: PreciseReferenceType.outfit,
+    ));
+    config.preciseReferenceConfigList.add(reference!);
+    config.setPreciseReferenceEnabled(true);
+
+    final started = await tester.runAsync(viewmodel.runEnhanceGeneration);
+    expect(started, isTrue);
+    await tester.runAsync(() async {
+      for (var i = 0; i < 500 && api.payloads.isEmpty; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+    });
+    await tester.pump();
+    expect(api.payloads, hasLength(1), reason: viewmodel.currentCommand?.value.info);
+    final payload = api.payloads.single;
+    expect(payload['model'], 'nai-diffusion-5-curated');
+    expect(payload['action'], 'img2img');
+    final parameters = _parameters(payload);
+    final imageB64 = (parameters['director_reference_images'] as List).single as String;
+    final pixels = img.decodePng(base64Decode(imageB64))!;
+    expect((pixels.width, pixels.height), (1024, 1024));
+    expect(parameters['reference_image_multiple'] ?? const [], isEmpty);
+    viewmodel.dispose();
+  });
+
+  testWidgets('outfit preference changes invalidate a failed PR payload',
+      (tester) async {
+    final api = _RecordingFailureApiService();
+    final viewmodel = _testGenerationViewmodel(apiService: api);
+    final config = GetIt.I<PayloadConfig>();
+    config.paramConfig.model = 'nai-diffusion-5-full';
+    final reference = PreciseReferenceConfig(
+      imageB64: 'precise-a',
+      fileName: 'ref.png',
+      type: PreciseReferenceType.character,
+    );
+    config.preciseReferenceConfigList.add(reference);
+    config.setPreciseReferenceEnabled(true);
+    await _runCommand(
+        tester, viewmodel.createGenerationCommand(workerIndex: 0));
+    reference.preferSameOutfit = true;
+    await _runCommand(
+        tester, viewmodel.createGenerationCommand(workerIndex: 0));
+    expect(api.payloads.map((payload) {
+      final descriptions =
+          _parameters(payload)['director_reference_descriptions'] as List;
+      return descriptions.single['caption']['base_caption'];
+    }), ['character', 'character_mainoutfit']);
+    viewmodel.dispose();
+  });
+
   testWidgets('PR retry respects a card being disabled', (tester) async {
     final api = _RecordingFailureApiService();
     final viewmodel = GenerationPageViewmodel(apiService: api);
@@ -1510,8 +1634,16 @@ void main() {
       PreciseReferenceConfig.fromBytes(_solidPng(0, 0, 255), 'B.png'),
     ]);
 
-    final a = img.decodePng(results[0].imageBytes)!;
-    final b = img.decodePng(results[1].imageBytes)!;
+    final prepare = PreparePreciseReferenceUseCase();
+    final prepared = await Future.wait([
+      for (final reference in results)
+        prepare.prepareAll(
+          references: [reference],
+          model: 'nai-diffusion-4-5-full',
+        ),
+    ]);
+    final a = img.decodePng(base64Decode(prepared[0].single))!;
+    final b = img.decodePng(base64Decode(prepared[1].single))!;
     final aPixel = a.getPixel(a.width ~/ 2, a.height ~/ 2);
     final bPixel = b.getPixel(b.width ~/ 2, b.height ~/ 2);
     expect(aPixel.r.toInt(), greaterThan(aPixel.b.toInt()));

@@ -7,7 +7,7 @@ import 'package:nai_casrand/data/models/character_config.dart';
 import 'package:nai_casrand/data/models/generation_size.dart';
 import 'package:nai_casrand/data/models/param_config.dart';
 import 'package:nai_casrand/data/models/payload_config.dart';
-import 'package:nai_casrand/data/models/precise_reference_config.dart';
+import 'package:nai_casrand/data/models/image_import_capabilities.dart';
 import 'package:nai_casrand/data/models/prompt_config.dart';
 import 'package:nai_casrand/data/models/vibe_config.dart';
 import 'package:nai_casrand/data/models/vibe_config_v4.dart';
@@ -80,6 +80,7 @@ class GeneratePayloadUseCase {
   /// Optional img2img / inpainting request plan. When present the payload
   /// switches to the corresponding action and uses the plan's request size.
   final I2iRequestPlan? i2iPlan;
+  final List<String>? preparedPreciseReferenceImages;
 
   /// Per-request overrides used by transient flows such as Enhance. They do
   /// not mutate the user's saved prompt or seed settings.
@@ -92,6 +93,7 @@ class GeneratePayloadUseCase {
   GeneratePayloadUseCase({
     required this.payloadConfig,
     this.i2iPlan,
+    this.preparedPreciseReferenceImages,
     this.seedOverride,
     this.promptSuffix = '',
     this.enhanceOptions,
@@ -107,8 +109,6 @@ class GeneratePayloadUseCase {
   List<PromptConfig> get savedConfigList => payloadConfig.savedPromptConfigList;
   List<VibeConfig> get vibeConfigList => payloadConfig.vibeConfigList;
   List<VibeConfigV4> get vibeConfigV4List => payloadConfig.vibeConfigListV4;
-  List<PreciseReferenceConfig> get preciseReferenceConfigList =>
-      payloadConfig.preciseReferenceConfigList;
   String get fileNameKey => payloadConfig.settings.fileNamePrefixKey;
 
   PayloadGenerationResult call() {
@@ -262,12 +262,20 @@ class GeneratePayloadUseCase {
     paramPayload['v4_negative_prompt'] = v4NegPrompt;
     paramPayload['characterPrompts'] = characterPrompts;
 
-    final activePreciseReferenceList = payloadConfig.preciseReferenceEnabled
-        ? preciseReferenceConfigList
-            .where((config) => config.enabled)
-            .toList(growable: false)
-        : <PreciseReferenceConfig>[];
-    final referenceUsage = payloadConfig.activeReferenceUsage;
+    final capabilities = ImageImportCapabilities.forModel(rawModel);
+    final isInpaint = plan?.isInpaint ?? false;
+    final activePreciseReferenceList = payloadConfig.effectivePreciseReferences(
+      model: rawModel,
+      isInpaint: isInpaint,
+    );
+    final referenceUsage = capabilities.resolveReferenceUsage(
+      vibeEnabled: payloadConfig.vibeEnabled,
+      preciseReferenceEnabled: payloadConfig.preciseReferenceEnabled,
+      legacyVibeCount: vibeConfigList.length,
+      modernVibeCount: vibeConfigV4List.length,
+      preciseReferenceCount: activePreciseReferenceList.length,
+      isInpaint: isInpaint,
+    );
     if (referenceUsage.usesLegacyVibes) {
       // Vibe config for NAI3 models
       final imageB64List = [];
@@ -283,28 +291,39 @@ class GeneratePayloadUseCase {
       paramPayload['reference_information_extracted_multiple'] =
           imformationExtractedList;
     } else if (referenceUsage.usesPreciseReferences) {
-      paramPayload['director_reference_images'] = activePreciseReferenceList
-          .map((config) => config.imageB64)
-          .toList(growable: false);
+      final prepared = preparedPreciseReferenceImages;
+      if (prepared != null &&
+          prepared.length != activePreciseReferenceList.length) {
+        throw StateError(
+            'Prepared Precise Reference images do not match the request.');
+      }
+      paramPayload['director_reference_images'] = prepared ??
+          activePreciseReferenceList
+              .map((config) => config.imageB64)
+              .toList(growable: false);
       paramPayload['director_reference_descriptions'] =
           activePreciseReferenceList.map((config) {
         return {
           'caption': {
-            'base_caption': config.type.payloadCaption,
+            'base_caption': config.resolvedPayloadCaption(
+              supportsOutfits: capabilities.supportsPreciseReferenceOutfits,
+            ),
             'char_captions': [],
           },
           'legacy_uc': false,
         };
       }).toList(growable: false);
       paramPayload['director_reference_information_extracted'] =
-          activePreciseReferenceList.map((_) => 1.0).toList(growable: false);
+          List<int>.filled(activePreciseReferenceList.length, 1);
       paramPayload['director_reference_strength_values'] =
           activePreciseReferenceList
-              .map((config) => config.strength)
+              .map((config) =>
+                  config.resolvedStrength(capabilities: capabilities))
               .toList(growable: false);
       paramPayload['director_reference_secondary_strength_values'] =
           activePreciseReferenceList
-              .map((config) => 1.0 - config.fidelity)
+              .map((config) =>
+                  config.resolvedSecondaryStrength(capabilities: capabilities))
               .toList(growable: false);
     } else if (referenceUsage.usesModernVibes) {
       // Vibe config for NAI4 models

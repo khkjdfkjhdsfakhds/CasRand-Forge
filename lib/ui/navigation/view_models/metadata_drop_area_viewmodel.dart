@@ -78,6 +78,7 @@ class MetadataDropAreaViewmodel extends ChangeNotifier {
     Uint8List bytes,
     String fileName,
   ) async {
+    if (!imageImportCapabilities.supportsPreciseReference()) return false;
     final navigation = _navigation ?? GetIt.I<NavigationRequest>();
     final imported = await (_preciseReferenceImporter?.call(bytes, fileName) ??
         payloadConfig.addPreciseReferenceImage(bytes, fileName));

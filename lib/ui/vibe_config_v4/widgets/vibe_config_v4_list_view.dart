@@ -1,6 +1,7 @@
 import 'package:easy_localization/easy_localization.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_markdown/flutter_markdown.dart';
+import 'package:nai_casrand/data/models/image_import_capabilities.dart';
 import 'package:nai_casrand/ui/precise_reference/view_models/precise_reference_list_viewmodel.dart';
 import 'package:nai_casrand/ui/precise_reference/widgets/precise_reference_list_view.dart';
 import 'package:nai_casrand/ui/core/utils/flushbar.dart';
@@ -24,22 +25,22 @@ class VibeConfigV4ListView extends StatelessWidget {
       color: Colors.grey.withAlpha(127),
     );
 
-    final addVibeDropArea = InkWell(
-      onTap: () => viewmodel.pickAndAddNewConfig(context),
-      child: Card(
-        margin: const EdgeInsets.symmetric(vertical: 8.0, horizontal: 4.0),
-        child: Padding(
-          padding: const EdgeInsets.all(12.0),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              addVibeImage,
-              Text(context.tr('vibe_add_reference')),
-            ],
+    Widget addVibeDropArea({required bool enabled}) => InkWell(
+          onTap: enabled ? () => viewmodel.pickAndAddNewConfig(context) : null,
+          child: Card(
+            margin: const EdgeInsets.symmetric(vertical: 8.0, horizontal: 4.0),
+            child: Padding(
+              padding: const EdgeInsets.all(12.0),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  addVibeImage,
+                  Text(context.tr('vibe_add_reference')),
+                ],
+              ),
+            ),
           ),
-        ),
-      ),
-    );
+        );
 
     final pageTipCard = ListTile(
       leading: const Icon(Icons.info_outline),
@@ -50,19 +51,29 @@ class VibeConfigV4ListView extends StatelessWidget {
     return ListenableBuilder(
       listenable: Listenable.merge([viewmodel, viewmodel.payloadConfig]),
       builder: (context, child) {
+        final isV5 =
+            ImageImportCapabilities.forModel(viewmodel.currentModel).isV5Family;
+        final preciseReference = PreciseReferenceListView(
+          viewmodel: PreciseReferenceListViewmodel(),
+        );
         return ListView(
           padding: const EdgeInsets.only(bottom: 24.0),
           children: [
+            if (isV5) ...[
+              preciseReference,
+              const Divider(height: 32.0),
+            ],
             Card(
               margin: const EdgeInsets.fromLTRB(4.0, 4.0, 4.0, 8.0),
               child: ListTile(
                 leading: const Icon(Icons.auto_awesome_motion_outlined),
                 title: Text(context.tr('vibe_transfer')),
-                subtitle: Text(context.tr('vibe_transfer_section_tip')),
+                subtitle:
+                    isV5 ? null : Text(context.tr('vibe_transfer_section_tip')),
                 trailing: Switch(
                   key: const Key('vibe-feature-switch'),
                   value: viewmodel.featureEnabled,
-                  onChanged: viewmodel.vibeList.isEmpty
+                  onChanged: isV5 || viewmodel.vibeList.isEmpty
                       ? null
                       : (value) {
                           final disabledPrecise = value &&
@@ -84,7 +95,17 @@ class VibeConfigV4ListView extends StatelessWidget {
                 ),
               ),
             ),
-            if (viewmodel.featureEnabled && viewmodel.estimatedExtraAnlas > 0)
+            if (isV5)
+              Card(
+                color: Theme.of(context).colorScheme.surfaceContainerHighest,
+                child: ListTile(
+                  leading: const Icon(Icons.info_outline),
+                  title: Text(context.tr('nai5_vibe_unavailable')),
+                ),
+              ),
+            if (!isV5 &&
+                viewmodel.featureEnabled &&
+                viewmodel.estimatedExtraAnlas > 0)
               Card(
                 color: Colors.amber.withAlpha(44),
                 margin: const EdgeInsets.symmetric(
@@ -105,7 +126,9 @@ class VibeConfigV4ListView extends StatelessWidget {
                   ),
                 ),
               ),
-            if (viewmodel.featureEnabled && viewmodel.pendingEncodingCount > 0)
+            if (!isV5 &&
+                viewmodel.featureEnabled &&
+                viewmodel.pendingEncodingCount > 0)
               Card(
                 color: Colors.orange.withAlpha(36),
                 margin: const EdgeInsets.symmetric(
@@ -125,7 +148,7 @@ class VibeConfigV4ListView extends StatelessWidget {
                   ),
                 ),
               ),
-            if (viewmodel.unavailableEncodingCount > 0)
+            if (!isV5 && viewmodel.unavailableEncodingCount > 0)
               Card(
                 color: Colors.red.withAlpha(28),
                 margin: const EdgeInsets.symmetric(
@@ -147,8 +170,10 @@ class VibeConfigV4ListView extends StatelessWidget {
                 ),
                 onDelete: () => viewmodel.removeConfigAtIndex(index),
               ),
-            if (!supportsSuperNativeExtensions)
-              addVibeDropArea
+            if (isV5)
+              Opacity(opacity: 0.45, child: addVibeDropArea(enabled: false))
+            else if (!supportsSuperNativeExtensions)
+              addVibeDropArea(enabled: true)
             else
               DropRegion(
                 formats: Formats.standardFormats,
@@ -157,13 +182,13 @@ class VibeConfigV4ListView extends StatelessWidget {
                   context,
                   event,
                 ),
-                child: addVibeDropArea,
+                child: addVibeDropArea(enabled: true),
               ),
-            pageTipCard,
-            const Divider(height: 32.0),
-            PreciseReferenceListView(
-              viewmodel: PreciseReferenceListViewmodel(),
-            ),
+            if (!isV5) ...[
+              pageTipCard,
+              const Divider(height: 32.0),
+              preciseReference,
+            ],
           ],
         );
       },

@@ -416,6 +416,57 @@ void main() {
       );
     });
 
+    test(
+        'Precise Reference imports V5 outfits, finite strength and outfit preference',
+        () async {
+      config.paramConfig.model = 'nai-diffusion-5-full';
+      final file = File('${directory.path}/reference.png');
+      await file.writeAsBytes(_png(32, 32));
+
+      Future<AgentToolResult> add(
+              String type, Map<String, dynamic> overrides) =>
+          service.call('add_reference_image', {
+            'kind': 'precise_reference',
+            'path': file.path,
+            'reference_type': type,
+            ...overrides,
+          });
+      for (final alias in ['outfit', 'costume']) {
+        await add(alias, {'strength': 6.0});
+      }
+      await add('character', {'prefer_same_outfit': true, 'strength': -0.5});
+      await add('characterAndStyle', {});
+      final result = await service.call('list_reference_images', {});
+      final items = (result.data as Map)['precise_reference']['items'] as List;
+      expect(items.map((item) => item['type']),
+          ['outfit', 'outfit', 'character', 'characterAndStyle']);
+      expect(items.map((item) => item['effective_caption']),
+          ['costume', 'costume', 'character_mainoutfit', 'character&style']);
+      expect(items.map((item) => item['prefer_same_outfit']),
+          [false, false, true, true]);
+      expect(items.map((item) => item['strength']), [6, 6, -0.5, 1]);
+
+      config.paramConfig.model = 'nai-diffusion-4-5-full';
+      final downgraded = await service.call('list_reference_images', {});
+      expect(
+          (downgraded.data as Map)['precise_reference']['items'][2]
+              ['effective_caption'],
+          'character');
+      for (final bad in [
+        {'strength': 'NaN'},
+        {'strength': double.infinity},
+        {'prefer_same_outfit': 'true'},
+      ]) {
+        await expectLater(
+            add('character', bad),
+            throwsA(
+              isA<AgentControlException>()
+                  .having((error) => error.code, 'code', 'invalid_argument'),
+            ));
+      }
+      expect(config.preciseReferenceConfigList, hasLength(4));
+    });
+
     group('prompt schemes', () {
       Matcher failsWith(String code) => throwsA(
             isA<AgentControlException>().having((e) => e.code, 'code', code),

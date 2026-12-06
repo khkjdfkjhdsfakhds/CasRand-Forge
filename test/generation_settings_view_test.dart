@@ -14,8 +14,11 @@ import 'package:nai_casrand/data/models/navigation_request.dart';
 import 'package:nai_casrand/data/models/generation_size.dart';
 import 'package:nai_casrand/data/models/param_config.dart';
 import 'package:nai_casrand/data/models/payload_config.dart';
+import 'package:nai_casrand/data/models/precise_reference_config.dart';
+import 'package:nai_casrand/data/models/vibe_config_v4.dart';
 import 'package:nai_casrand/data/models/prompt_config.dart';
 import 'package:nai_casrand/data/models/settings.dart';
+import 'package:nai_casrand/data/use_cases/autocrop_planner.dart';
 import 'package:nai_casrand/ui/config_page/view_models/config_page_viewmodel.dart';
 import 'package:nai_casrand/ui/config_page/widgets/config_page_view.dart';
 import 'package:nai_casrand/ui/generation_page/view_models/generation_page_viewmodel.dart';
@@ -139,6 +142,60 @@ void main() {
     expect(config.promptMode, PromptMode.random);
     expect(tester.takeException(), isNull);
     vm.dispose();
+  });
+
+  testWidgets('Takoma advanced settings enables PR but keeps Vibe disabled',
+      (tester) async {
+    final config = GetIt.I<PayloadConfig>();
+    config.paramConfig.model = 'nai-diffusion-5-full';
+    config.settings.apiBaseUrl = Settings.takomaApiBaseUrl;
+    config.preciseReferenceConfigList.add(
+      PreciseReferenceConfig(imageB64: 'image', fileName: 'reference.png'),
+    );
+    config.vibeConfigListV4.add(
+      VibeConfigV4(
+          fileName: 'stored.vibe', vibeB64: 'vibe', referenceStrength: 0.5),
+    );
+    final viewmodel = _NoNetworkGenerationPageViewmodel();
+    await tester
+        .pumpWidget(localizedApp(GenerationPageView(viewmodel: viewmodel)));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('advanced-features-fab')));
+    await tester.pumpAndSettle();
+    final precise = find.widgetWithText(SwitchListTile, 'Precise Reference');
+    final vibe = find.widgetWithText(SwitchListTile, 'Vibe Transfer');
+    expect(tester.widget<SwitchListTile>(precise).onChanged, isNotNull);
+    expect(tester.widget<SwitchListTile>(vibe).onChanged, isNull);
+    await tester.ensureVisible(precise);
+    await tester.tap(precise);
+    await tester.pumpAndSettle();
+    expect(config.preciseReferenceEnabled, isTrue);
+    viewmodel.dispose();
+  });
+
+  testWidgets(
+      'V5 Inpaint displays skip notice in generation quick-toggle dialog',
+      (tester) async {
+    final config = GetIt.I<PayloadConfig>();
+    config.paramConfig.model = 'nai-diffusion-5-full';
+    config.preciseReferenceConfigList.add(
+      PreciseReferenceConfig(imageB64: 'image', fileName: 'reference.png'),
+    );
+    config.i2iConfig.setPreparedImage(Uint8List(1), width: 64, height: 64);
+    config.i2iConfig
+        .setManualFocusFrame(const CropRect(x: 0, y: 0, w: 32, h: 32));
+    config.setI2iEnabled(true);
+    final viewmodel = _NoNetworkGenerationPageViewmodel();
+    await tester
+        .pumpWidget(localizedApp(GenerationPageView(viewmodel: viewmodel)));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('advanced-features-fab')));
+    await tester.pumpAndSettle();
+    expect(
+      find.textContaining('V5 Inpainting skips Precise Reference images'),
+      findsOneWidget,
+    );
+    viewmodel.dispose();
   });
 
   testWidgets('moved settings appear together on the generation page', (

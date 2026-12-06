@@ -1,5 +1,3 @@
-import 'dart:convert';
-
 import 'package:easy_localization/easy_localization.dart';
 import 'package:flutter/material.dart';
 import 'package:nai_casrand/data/models/precise_reference_config.dart';
@@ -24,23 +22,30 @@ class PreciseReferenceListView extends StatelessWidget {
           children: [
             _buildHeader(context),
             if (!viewmodel.isSupported) _buildUnsupportedNotice(context),
-            if (viewmodel.featureEnabled && viewmodel.activeReferenceCount > 0)
-              _buildCostNotice(context),
-            if (viewmodel.activeReferenceCount > 0 &&
+            if (viewmodel.estimatedExtraAnlas > 0) _buildCostNotice(context),
+            if (viewmodel.enabledCompatibleReferenceCount > 0 &&
                 viewmodel.activeVibeCount > 0)
               _buildVibeConflictNotice(context),
+            if (viewmodel.isIgnoredByV5Inpainting)
+              _buildWarning(context.tr('precise_reference_v5_inpaint_ignored')),
+            if (viewmodel.skippedOutfitCount > 0)
+              _buildWarning(context.tr(
+                'precise_reference_outfit_v5_only_skipped',
+                namedArgs: {'count': '${viewmodel.skippedOutfitCount}'},
+              )),
+            if (viewmodel.exceedsProviderReferenceLimit)
+              _buildWarning(context.tr(
+                'precise_reference_provider_limit_notice',
+                namedArgs: {
+                  'max': '${viewmodel.maxReferenceCount}',
+                  'current': '${viewmodel.activeReferenceCount}',
+                },
+              )),
             for (final (index, config) in viewmodel.referenceList.indexed)
               _PreciseReferenceCard(
                 config: config,
-                enabled: viewmodel.isSupported,
+                viewmodel: viewmodel,
                 onDelete: () => viewmodel.removeConfigAtIndex(index),
-                onEnabledChanged: (value) =>
-                    viewmodel.setEnabled(config, value),
-                onTypeChanged: (value) => viewmodel.setType(config, value),
-                onStrengthChanged: (value) =>
-                    viewmodel.setStrength(config, value),
-                onFidelityChanged: (value) =>
-                    viewmodel.setFidelity(config, value),
               ),
             _buildDropArea(context),
           ],
@@ -90,7 +95,20 @@ class PreciseReferenceListView extends StatelessWidget {
       margin: const EdgeInsets.symmetric(vertical: 4.0, horizontal: 4.0),
       child: ListTile(
         leading: const Icon(Icons.info_outline),
-        title: Text(context.tr('precise_reference_v45_only')),
+        title: Text(context.tr(viewmodel.isMediumEffortV5
+            ? 'precise_reference_v5_medium_unsupported'
+            : 'precise_reference_supported_models_only')),
+      ),
+    );
+  }
+
+  Widget _buildWarning(String message) {
+    return Card(
+      color: Colors.orange.withAlpha(38),
+      margin: const EdgeInsets.symmetric(vertical: 4, horizontal: 4),
+      child: ListTile(
+        leading: const Icon(Icons.warning_amber_outlined),
+        title: Text(message),
       ),
     );
   }
@@ -166,29 +184,31 @@ class PreciseReferenceListView extends StatelessWidget {
 
 class _PreciseReferenceCard extends StatelessWidget {
   final PreciseReferenceConfig config;
-  final bool enabled;
+  final PreciseReferenceListViewmodel viewmodel;
   final VoidCallback onDelete;
-  final ValueChanged<bool> onEnabledChanged;
-  final ValueChanged<PreciseReferenceType> onTypeChanged;
-  final ValueChanged<double> onStrengthChanged;
-  final ValueChanged<double> onFidelityChanged;
 
   const _PreciseReferenceCard({
     required this.config,
-    required this.enabled,
+    required this.viewmodel,
     required this.onDelete,
-    required this.onEnabledChanged,
-    required this.onTypeChanged,
-    required this.onStrengthChanged,
-    required this.onFidelityChanged,
   });
+
+  static const _typeLabels = {
+    PreciseReferenceType.characterAndStyle:
+        'precise_reference_type_character_and_style',
+    PreciseReferenceType.character: 'precise_reference_type_character',
+    PreciseReferenceType.style: 'precise_reference_type_style',
+    PreciseReferenceType.outfit: 'precise_reference_type_outfit',
+  };
 
   @override
   Widget build(BuildContext context) {
+    final enabled = viewmodel.isSupported;
     final thumbnail = Image.memory(
-      base64Decode(config.imageB64),
+      config.previewBytes,
       fit: BoxFit.cover,
       filterQuality: FilterQuality.medium,
+      gaplessPlayback: true,
     );
 
     return Opacity(
@@ -228,7 +248,7 @@ class _PreciseReferenceCard extends StatelessWidget {
                         Switch(
                           value: config.enabled,
                           onChanged: enabled
-                              ? (value) => onEnabledChanged(value)
+                              ? (value) => viewmodel.setEnabled(config, value)
                               : null,
                         ),
                       ],
@@ -238,30 +258,57 @@ class _PreciseReferenceCard extends StatelessWidget {
                       isExpanded: true,
                       onChanged: enabled
                           ? (value) {
-                              if (value != null) onTypeChanged(value);
+                              if (value != null) {
+                                viewmodel.setType(config, value);
+                              }
                             }
                           : null,
-                      items: PreciseReferenceType.values
-                          .map(
-                            (type) => DropdownMenuItem(
-                              value: type,
-                              child: Text(type.displayName),
+                      items: [
+                        for (final entry in _typeLabels.entries)
+                          if (entry.key != PreciseReferenceType.outfit ||
+                              viewmodel.supportsOutfits)
+                            DropdownMenuItem(
+                              value: entry.key,
+                              child: Text(context.tr(entry.value)),
                             ),
-                          )
-                          .toList(),
+                        if (!viewmodel.supportsOutfits &&
+                            config.type == PreciseReferenceType.outfit)
+                          DropdownMenuItem(
+                            value: PreciseReferenceType.outfit,
+                            enabled: false,
+                            child: Text(context
+                                .tr('precise_reference_outfit_v5_only_item')),
+                          ),
+                      ],
                     ),
+                    if (viewmodel.supportsOutfits &&
+                        config.supportsPreferSameOutfit)
+                      CheckboxListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: Text(
+                            context.tr('precise_reference_prefer_same_outfit')),
+                        value: config.preferSameOutfit,
+                        onChanged: (value) =>
+                            viewmodel.setPreferSameOutfit(config, value!),
+                        controlAffinity: ListTileControlAffinity.leading,
+                      ),
                     _buildSliderRow(
                       context: context,
                       title: context.tr('precise_reference_strength'),
                       value: config.strength,
-                      onChanged: enabled ? onStrengthChanged : null,
+                      v5Strength: viewmodel.strengthMax > 1,
+                      onChanged: enabled
+                          ? (value) => viewmodel.setStrength(config, value)
+                          : null,
                     ),
-                    _buildSliderRow(
-                      context: context,
-                      title: context.tr('precise_reference_fidelity'),
-                      value: config.fidelity,
-                      onChanged: enabled ? onFidelityChanged : null,
-                    ),
+                    if (viewmodel.supportsFidelity)
+                      _buildSliderRow(
+                        context: context,
+                        title: context.tr('precise_reference_fidelity'),
+                        value: config.fidelity,
+                        onChanged: (value) =>
+                            viewmodel.setFidelity(config, value),
+                      ),
                   ],
                 ),
               ),
@@ -282,21 +329,44 @@ class _PreciseReferenceCard extends StatelessWidget {
     required String title,
     required double value,
     required ValueChanged<double>? onChanged,
+    bool v5Strength = false,
   }) {
+    final max = v5Strength ? 5.0 : 1.0;
+    final visualValue = value.clamp(0.0, max);
+    final displayed = value.toStringAsFixed(2);
+    final appliedValue = !v5Strength && visualValue != value
+        ? visualValue.toStringAsFixed(2)
+        : displayed;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text('$title: ${value.toStringAsFixed(2)}'),
+        Text('$title: $displayed'),
+        if (onChanged != null && value != visualValue)
+          Text(
+            v5Strength
+                ? context.tr('precise_reference_outside_slider_range')
+                : context.tr('precise_reference_clamped_strength',
+                    namedArgs: {'value': appliedValue}),
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
         Row(
           children: [
             Expanded(
               child: Slider(
-                value: value.clamp(0.0, 1.0),
+                value: v5Strength
+                    ? PreciseReferenceListViewmodel.strengthToV5SliderPosition(
+                        value)
+                    : visualValue,
                 min: 0.0,
-                max: 1.0,
-                divisions: 100,
-                label: value.toStringAsFixed(2),
-                onChanged: onChanged,
+                max: v5Strength ? 200.0 : 1.0,
+                divisions: v5Strength ? 200 : 100,
+                label: appliedValue,
+                onChanged: onChanged == null
+                    ? null
+                    : v5Strength
+                        ? (position) => onChanged(PreciseReferenceListViewmodel
+                            .v5SliderPositionToStrength(position))
+                        : onChanged,
               ),
             ),
             IconButton(
@@ -304,34 +374,28 @@ class _PreciseReferenceCard extends StatelessWidget {
               tooltip: title,
               onPressed: onChanged == null
                   ? null
-                  : () => _showEditValueDialog(
-                        context,
-                        title,
-                        value,
-                        onChanged,
+                  : () => showSliderValueInputDialog(
+                        context: context,
+                        title: title,
+                        value: v5Strength ? value : visualValue,
+                        min: 0,
+                        max: max,
+                        divisions: 100,
+                        decimalPlaces: 2,
+                        unboundedHelperText: v5Strength
+                            ? context
+                                .tr('precise_reference_unbounded_value_helper')
+                            : null,
+                        invalidValueText: v5Strength
+                            ? context
+                                .tr('precise_reference_invalid_finite_value')
+                            : null,
+                        onChanged: onChanged,
                       ),
             ),
           ],
         ),
       ],
-    );
-  }
-
-  void _showEditValueDialog(
-    BuildContext context,
-    String title,
-    double value,
-    ValueChanged<double> onChanged,
-  ) {
-    showSliderValueInputDialog(
-      context: context,
-      title: title,
-      value: value,
-      min: 0,
-      max: 1,
-      divisions: 100,
-      decimalPlaces: 2,
-      onChanged: onChanged,
     );
   }
 }

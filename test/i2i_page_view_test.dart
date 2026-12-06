@@ -14,6 +14,7 @@ import 'package:nai_casrand/data/models/i2i_config.dart';
 import 'package:nai_casrand/data/models/info_card_content.dart';
 import 'package:nai_casrand/data/models/param_config.dart';
 import 'package:nai_casrand/data/models/payload_config.dart';
+import 'package:nai_casrand/data/models/precise_reference_config.dart';
 import 'package:nai_casrand/data/models/prompt_config.dart';
 import 'package:nai_casrand/data/models/settings.dart';
 import 'package:nai_casrand/data/use_cases/autocrop_planner.dart';
@@ -194,6 +195,25 @@ void main() {
     );
     expect(generate.onPressed, isNull);
     expect(find.text('Img2Img Parameters'), findsOneWidget);
+  });
+
+  testWidgets('V5 Inpaint warns about ignored Precise References', (tester) async {
+    final payload = GetIt.I<PayloadConfig>();
+    payload.paramConfig.model = 'nai-diffusion-5-curated';
+    payload.i2iConfig.setPreparedImage(solidPng(128, 128), width: 128, height: 128);
+    payload.preciseReferenceConfigList.add(
+      PreciseReferenceConfig(imageB64: 'test', fileName: 'reference.png'),
+    );
+    payload.setPreciseReferenceEnabled(true);
+    final viewmodel = I2iPageViewmodel();
+    await tester.pumpWidget(localizedApp(I2iPageView(viewmodel: viewmodel)));
+    await tester.pumpAndSettle();
+    final warning = find.textContaining('V5 Inpainting skips Precise Reference images');
+    expect(warning, findsNothing);
+
+    viewmodel.setMask(null, [], focusFrame: const CropRect(x: 0, y: 0, w: 64, h: 64));
+    await tester.pumpAndSettle();
+    expect(warning, findsOneWidget);
   });
 
   testWidgets('Takoma API keeps the inpaint entry available', (tester) async {

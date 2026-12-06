@@ -43,6 +43,7 @@ class VibeConfigV4ListViewmodel extends ChangeNotifier {
 
   void setFeatureEnabled(bool value) {
     payloadConfig.setVibeEnabled(value);
+    payloadConfig.notifyExternalChange();
     notifyListeners();
   }
 
@@ -106,6 +107,7 @@ class VibeConfigV4ListViewmodel extends ChangeNotifier {
         referenceStrength: initialReferenceStrength,
         informationExtracted: initialInformationExtracted,
       );
+      payloadConfig.notifyExternalChange();
       notifyListeners();
       return count;
     } else if (extension == 'naiv4vibe') {
@@ -159,6 +161,7 @@ class VibeConfigV4ListViewmodel extends ChangeNotifier {
 
     vibeList.addAll(added);
     payloadConfig.noteVibeImported(wasEmpty: wasEmpty);
+    payloadConfig.notifyExternalChange();
     notifyListeners();
     return added.length;
   }
@@ -212,6 +215,7 @@ class VibeConfigV4ListViewmodel extends ChangeNotifier {
     if (!payloadConfig.hasVibeResources) {
       payloadConfig.clearVibeResourceState();
     }
+    payloadConfig.notifyExternalChange();
     notifyListeners();
   }
 

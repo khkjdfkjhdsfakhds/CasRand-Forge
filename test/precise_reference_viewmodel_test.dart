@@ -1,3 +1,8 @@
+import 'dart:convert';
+
+import 'package:easy_localization/easy_localization.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:get_it/get_it.dart';
@@ -7,9 +12,55 @@ import 'package:nai_casrand/data/models/payload_config.dart';
 import 'package:nai_casrand/data/models/precise_reference_config.dart';
 import 'package:nai_casrand/data/models/prompt_config.dart';
 import 'package:nai_casrand/data/models/settings.dart';
+import 'package:nai_casrand/data/models/vibe_config_v4.dart';
 import 'package:nai_casrand/ui/precise_reference/view_models/precise_reference_list_viewmodel.dart';
+import 'package:nai_casrand/ui/i2i_tab/view_models/i2i_tab_viewmodel.dart';
+import 'package:nai_casrand/ui/i2i_tab/widgets/i2i_tab_view.dart';
+import 'package:nai_casrand/data/use_cases/autocrop_planner.dart';
+import 'package:nai_casrand/ui/precise_reference/widgets/precise_reference_list_view.dart';
+
+class _Translations extends AssetLoader {
+  const _Translations(this.values);
+  final Map<String, dynamic> values;
+
+  @override
+  Future<Map<String, dynamic>> load(String path, Locale locale) async => values;
+}
+
+Uint8List _png() =>
+    Uint8List.fromList(img.encodePng(img.Image(width: 32, height: 24)));
 
 void main() {
+  late Map<String, dynamic> translations;
+
+  setUpAll(() async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(
+      const MethodChannel('plugins.flutter.io/shared_preferences'),
+      (call) async => call.method == 'getAll' ? <String, Object>{} : true,
+    );
+    await EasyLocalization.ensureInitialized();
+    translations =
+        jsonDecode(await rootBundle.loadString('assets/l10n/en.json'))
+            as Map<String, dynamic>;
+  });
+
+  Widget page(Widget body) => EasyLocalization(
+        supportedLocales: const [Locale('en')],
+        path: 'test',
+        assetLoader: _Translations(translations),
+        startLocale: const Locale('en'),
+        saveLocale: false,
+        child: Builder(
+            builder: (context) => MaterialApp(
+                  localizationsDelegates: context.localizationDelegates,
+                  supportedLocales: context.supportedLocales,
+                  locale: context.locale,
+                  home: Scaffold(body: body),
+                )),
+      );
+
   setUp(() async {
     await GetIt.instance.reset();
     GetIt.instance.registerSingleton(
@@ -88,20 +139,195 @@ void main() {
     expect(payloadConfig.preciseReferenceEnabled, isTrue);
   });
 
-  test('imported image is preprocessed to an official reference canvas',
+  test('reference import preserves original bytes and caches its preview',
       () async {
-    debugDefaultTargetPlatformOverride = TargetPlatform.linux;
-    addTearDown(() => debugDefaultTargetPlatformOverride = null);
-    final sourceImage = img.Image(width: 256, height: 256);
-    img.fill(sourceImage, color: img.ColorRgb8(255, 0, 0));
-    final config = await PreciseReferenceConfig.fromBytes(
-      Uint8List.fromList(img.encodePng(sourceImage)),
-      'square.png',
+    final source = _png();
+    final config = await PreciseReferenceConfig.fromBytes(source, 'source.png');
+    final image = img.decodePng(config.imageBytes)!;
+    expect((image.width, image.height), (32, 24));
+    expect(config.imageB64, base64Encode(source));
+    expect(config.rawImageBytes, source);
+    expect(config.previewBytes, same(config.previewBytes));
+  });
+
+  test('V5 strength slider uses the same position for its 1.0 midpoint', () {
+    const toStrength = PreciseReferenceListViewmodel.v5SliderPositionToStrength;
+    const toPosition = PreciseReferenceListViewmodel.strengthToV5SliderPosition;
+    for (final (position, strength) in [
+      (0.0, 0.0),
+      (100.0, 1.0),
+      (200.0, 5.0)
+    ]) {
+      expect(toStrength(position), strength);
+      expect(toPosition(strength), position);
+    }
+    expect(toStrength(47), 0.45);
+    expect(toStrength(133), 2.3);
+    expect(toPosition(-0.5), 0);
+    expect(toPosition(6), 200);
+  });
+
+  test(
+      'V5 preserves finite strengths and resets outfit preference on type changes',
+      () {
+    final config = GetIt.I<PayloadConfig>()
+      ..paramConfig.model = 'nai-diffusion-5-full';
+    final reference =
+        PreciseReferenceConfig(imageB64: 'ref', fileName: 'reference.png');
+    config.preciseReferenceConfigList.add(reference);
+    final viewmodel = PreciseReferenceListViewmodel();
+    expect(reference.preferSameOutfit, isTrue);
+    viewmodel.setType(reference, PreciseReferenceType.character);
+    expect(reference.preferSameOutfit, isFalse);
+    viewmodel.setPreferSameOutfit(reference, true);
+    expect(reference.preferSameOutfit, isTrue);
+    viewmodel.setType(reference, PreciseReferenceType.outfit);
+    expect(reference.preferSameOutfit, isFalse);
+    for (final strength in [-0.5, 3.25, 6.0]) {
+      viewmodel.setStrength(reference, strength);
+      expect(reference.strength, strength);
+    }
+    viewmodel.setStrength(reference, double.infinity);
+    expect(reference.strength, 6.0);
+    config.paramConfig.model = 'nai-diffusion-4-5-full';
+    expect(reference.strength, 6.0);
+    viewmodel.setStrength(reference, 6.0);
+    expect(reference.strength, 1.0);
+  });
+
+  test('V5 Inpaint removes refs from estimates and V4.5 skips only outfit', () {
+    final config = GetIt.I<PayloadConfig>()
+      ..paramConfig.model = 'nai-diffusion-5-curated';
+    config.preciseReferenceConfigList.addAll([
+      PreciseReferenceConfig(imageB64: 'ref', fileName: 'regular.png'),
+      PreciseReferenceConfig(
+          imageB64: 'ref2',
+          fileName: 'outfit.png',
+          type: PreciseReferenceType.outfit),
+    ]);
+    config.setPreciseReferenceEnabled(true);
+    final viewmodel = PreciseReferenceListViewmodel();
+    expect(viewmodel.estimatedExtraAnlas, 20);
+    config.i2iConfig.setPreparedImage(_png(), width: 32, height: 24);
+    config.i2iConfig
+        .setManualFocusFrame(const CropRect(x: 0, y: 0, w: 16, h: 16));
+    config.setI2iEnabled(true);
+    expect(viewmodel.isIgnoredByV5Inpainting, isTrue);
+    expect(config.activeReferenceUsage.usesPreciseReferences, isFalse);
+    expect(viewmodel.estimatedExtraAnlas, 0);
+    config.paramConfig.model = 'nai-diffusion-4-5-curated';
+    expect(viewmodel.isIgnoredByV5Inpainting, isFalse);
+    expect(viewmodel.activeReferenceCount, 1);
+    expect(viewmodel.skippedOutfitCount, 1);
+    expect(viewmodel.estimatedExtraAnlas, 10);
+  });
+
+  testWidgets(
+      'V5 shows PR above Vibe, hides fidelity, and accepts unbounded input',
+      (tester) async {
+    final config = GetIt.I<PayloadConfig>()
+      ..paramConfig.model = 'nai-diffusion-5-full';
+    final reference = PreciseReferenceConfig(
+      imageB64: base64Encode(_png()),
+      fileName: 'character.png',
+      type: PreciseReferenceType.character,
+    );
+    config.preciseReferenceConfigList.add(reference);
+    await tester.binding.setSurfaceSize(const Size(800, 1000));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(page(I2iTabView(viewmodel: I2iTabViewmodel())));
+    await tester.pumpAndSettle();
+    final precise = find.byKey(const Key('precise-reference-section'));
+    final vibe = find.byKey(const Key('vibe-feature-switch'));
+    expect(tester.getTopLeft(precise).dy, lessThan(tester.getTopLeft(vibe).dy));
+    expect(tester.widget<Switch>(vibe).onChanged, isNull);
+    expect(find.byType(PreciseReferenceListView), findsOneWidget);
+    expect(find.textContaining('Fidelity'), findsNothing);
+    expect(find.text('Prefer same outfit'), findsOneWidget);
+    await tester.tap(find.byIcon(Icons.edit_note));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), '-0.5');
+    await tester.tap(find.text('Confirm'));
+    await tester.pumpAndSettle();
+    expect(reference.strength, -0.5);
+
+    await tester.tap(find.byType(DropdownButton<PreciseReferenceType>));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Style Reference').last);
+    await tester.pumpAndSettle();
+    expect(find.text('Prefer same outfit'), findsNothing);
+    expect(reference.type, PreciseReferenceType.style);
+  });
+
+  testWidgets('V4.5 safely renders an unsupported outfit item', (tester) async {
+    final config = GetIt.I<PayloadConfig>();
+    config.preciseReferenceConfigList.add(PreciseReferenceConfig(
+      imageB64: base64Encode(_png()),
+      fileName: 'outfit.png',
+      type: PreciseReferenceType.outfit,
+    ));
+    config.setPreciseReferenceEnabled(true);
+    await tester.pumpWidget(page(SingleChildScrollView(
+      child:
+          PreciseReferenceListView(viewmodel: PreciseReferenceListViewmodel()),
+    )));
+    await tester.pumpAndSettle();
+    expect(find.text('Outfit (V5 only)'), findsOneWidget);
+    expect(find.textContaining('V4.5 will skip 1'), findsOneWidget);
+    expect(find.textContaining('Fidelity'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('V5 Full Medium displays the model-specific notice',
+      (tester) async {
+    GetIt.I<PayloadConfig>().paramConfig.model = 'nai-diffusion-5-full-medium';
+    await tester.pumpWidget(page(I2iTabView(viewmodel: I2iTabViewmodel())));
+    await tester.pumpAndSettle();
+    expect(
+        find.textContaining(
+            'V5 Full Medium does not support Precise Reference'),
+        findsOneWidget);
+    expect(
+        tester
+            .widget<Switch>(
+                find.byKey(const Key('precise-reference-feature-switch')))
+            .onChanged,
+        isNull);
+  });
+
+  testWidgets('V4.5 toggling PR switch immediately flips Vibe switch off in the same view',
+      (tester) async {
+    final config = GetIt.I<PayloadConfig>()
+      ..paramConfig.model = 'nai-diffusion-4-5-full';
+    config.vibeConfigListV4.add(
+      VibeConfigV4(
+        fileName: 'stored.vibe',
+        vibeB64: 'vibe',
+        referenceStrength: 0.6,
+      ),
+    );
+    config.setVibeEnabled(true);
+    config.preciseReferenceConfigList.add(
+      PreciseReferenceConfig(
+        imageB64: base64Encode(_png()),
+        fileName: 'ref.png',
+      ),
     );
 
-    final processedImage = img.decodePng(config.imageBytes)!;
+    await tester.binding.setSurfaceSize(const Size(800, 2400));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(page(I2iTabView(viewmodel: I2iTabViewmodel())));
+    await tester.pumpAndSettle();
 
-    expect(processedImage.width, 1472);
-    expect(processedImage.height, 1472);
+    final vibeFinder = find.byKey(const Key('vibe-feature-switch'));
+    final prFinder = find.byKey(const Key('precise-reference-feature-switch'));
+    expect(tester.widget<Switch>(vibeFinder).value, isTrue);
+    expect(tester.widget<Switch>(prFinder).value, isFalse);
+
+    await tester.tap(prFinder);
+    await tester.pumpAndSettle();
+
+    expect(tester.widget<Switch>(prFinder).value, isTrue);
+    expect(tester.widget<Switch>(vibeFinder).value, isFalse);
   });
 }

@@ -14,6 +14,7 @@ import 'package:flutter_command/flutter_command.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:get_it/get_it.dart';
 import 'package:image/image.dart' as img;
+import 'package:http/http.dart' as http;
 import 'package:nai_casrand/data/models/api_token_config.dart';
 import 'package:nai_casrand/data/models/api_request.dart';
 import 'package:nai_casrand/data/models/command_status.dart';
@@ -175,6 +176,13 @@ class _WaitingFanoutApiService extends ApiService {
   final ApiResponse response;
   final List<ApiRequest> requests = [];
   final Completer<void> allStarted = Completer<void>();
+
+  @override
+  Future<http.Response> get(
+    Uri url, {
+    required String proxy,
+    Map<String, String>? headers,
+  }) async => http.Response('', 404);
 
   @override
   Future<ApiResponse> fetchData(ApiRequest request) async {
@@ -2343,7 +2351,7 @@ void main() {
   }
 
   testWidgets(
-      'Curated inpaint preview uses V4.5 fee and changes back for plain I2I',
+      'Curated Inpaint excludes PR fees while plain Img2Img includes them',
       (tester) async {
     final config = GetIt.I<PayloadConfig>();
     config.paramConfig
@@ -2364,6 +2372,10 @@ void main() {
     img.fill(mask, color: img.ColorRgba8(255, 255, 255, 255));
     config.i2iConfig.setMask(Uint8List.fromList(img.encodePng(mask)), []);
     config.noteI2iImported(replacing: false);
+    config.preciseReferenceConfigList.add(
+      PreciseReferenceConfig(imageB64: 'synthetic', fileName: 'reference.png'),
+    );
+    config.setPreciseReferenceEnabled(true);
     final vm = _NoSubscriptionRefreshViewmodel();
     vm.refreshCostEstimate();
     for (var i = 0; i < 1000 && vm.nextCostEstimate.value == null; i++) {
@@ -2392,7 +2404,8 @@ void main() {
         strength: .6,
         tier: 0,
         subscriptionActive: false,
-        model: 'nai-diffusion-5-curated');
+        model: 'nai-diffusion-5-curated',
+        preciseReferenceCount: 1);
     expect(plainExpected.anlas, isNot(expected.anlas));
     for (var i = 0;
         i < 1000 && vm.nextCostEstimate.value?.anlas != plainExpected.anlas;
@@ -2756,6 +2769,9 @@ void main() {
     config.setVibeEnabled(true);
     // Simulate stale/migrated state that bypassed the mutually exclusive
     // setters. Precise Reference wins in the V4.5 payload.
+    config.preciseReferenceConfigList.add(
+      PreciseReferenceConfig(imageB64: 'synthetic', fileName: 'precise.png'),
+    );
     config.preciseReferenceEnabled = true;
 
     await viewmodel.ensureVibeEncodings(token: 'test-token');
@@ -3162,11 +3178,22 @@ void main() {
         concurrency: 4,
       ));
 
+    final source = img.Image(width: 40, height: 40, numChannels: 4);
+    source.setPixelRgba(12, 12, 150, 30, 60, 255);
+    final reference =
+        await tester.runAsync(() => PreciseReferenceConfig.fromBytes(
+              Uint8List.fromList(img.encodePng(source)),
+              'v5.png',
+              type: PreciseReferenceType.outfit,
+            ));
+    config.preciseReferenceConfigList.add(reference!);
+    config.setPreciseReferenceEnabled(true);
     viewmodel.startGeneration();
     for (var attempt = 0;
-        attempt < 500 && viewmodel.commandStatus.isGenerationActive.value;
+        attempt < 1000 && viewmodel.commandStatus.isGenerationActive.value;
         attempt++) {
-      await tester.pump(const Duration(milliseconds: 10));
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 3)));
+      await tester.pump(const Duration(milliseconds: 4));
     }
     await tester.pump();
 
@@ -3179,6 +3206,16 @@ void main() {
       api.requests.map((request) => request.headers['authorization']),
       everyElement('Bearer takoma-fanout-token'),
     );
+    for (final request in api.requests) {
+      final parameters = request.payload['parameters'] as Map;
+      expect(parameters['director_reference_images'], ['director_ref_0']);
+      expect(parameters['director_reference_information_extracted'], [1]);
+      final part = request.multipart!.parts.first;
+      expect(part.field, 'director_ref_0');
+      final pixels = img.decodePng(part.bytes)!;
+      expect((pixels.width, pixels.height), (1024, 1024));
+      expect(pixels.getPixel(0, 0).a, 0);
+    }
     final seeds = api.requests
         .map((request) =>
             (request.payload['parameters'] as Map<String, dynamic>)['seed'])

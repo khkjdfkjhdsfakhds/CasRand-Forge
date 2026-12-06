@@ -38,6 +38,7 @@ import 'package:nai_casrand/data/use_cases/anlas_cost.dart';
 import 'package:nai_casrand/data/use_cases/encode_vibe_use_case.dart';
 import 'package:nai_casrand/data/use_cases/generate_payload_use_case.dart';
 import 'package:nai_casrand/data/use_cases/prepare_i2i_request_use_case.dart';
+import 'package:nai_casrand/data/use_cases/prepare_precise_reference_use_case.dart';
 import 'package:nai_casrand/data/use_cases/takoma_generation_request_use_case.dart';
 import 'package:nai_casrand/data/use_cases/prepare_director_tool_request_use_case.dart';
 import 'package:nai_casrand/ui/generation_page/view_models/generation_scheduler.dart';
@@ -168,12 +169,22 @@ class _TakomaFanoutContext {
     Future<PayloadGenerationResult> Function() build,
   ) {
     return _tasks.putIfAbsent(taskNumber, () async {
-      final template = await (_template ??= build());
-      final clone =
-          jsonDecode(jsonEncode(template.payload)) as Map<String, dynamic>;
+      final pending = _template ??= build();
+      final PayloadGenerationResult template;
+      try {
+        template = await pending;
+      } catch (_) {
+        if (identical(_template, pending)) _template = null;
+        _tasks.remove(taskNumber);
+        rethrow;
+      }
+      final clone = Map<String, dynamic>.of(template.payload);
       final parameters = clone['parameters'];
       if (parameters is Map<String, dynamic>) {
-        parameters['seed'] = baseSeed + taskNumber - 1;
+        clone['parameters'] = {
+          ...parameters,
+          'seed': baseSeed + taskNumber - 1,
+        };
       }
       return PayloadGenerationResult(
         payload: clone,
@@ -224,6 +235,7 @@ class GenerationPageViewmodel extends ChangeNotifier {
   final PrepareDirectorToolRequestUseCase _prepareDirectorToolRequest;
   final PreparationFeedbackBarrier _preparationFeedbackBarrier;
   final I2iBatchPreparer _prepareI2iBatch;
+  final _preparePreciseReferences = PreparePreciseReferenceUseCase();
   final Map<String, Future<String>> _vibeEncodingFutures = {};
 
   GenerationPageViewmodel({
@@ -294,6 +306,8 @@ class GenerationPageViewmodel extends ChangeNotifier {
     return true;
   }
 
+  // Batch tool snapshots keep their existing prompt-only profile. References
+  // from ordinary generation are not carried into these saved tool requests.
   PayloadConfig _toolPromptConfig(
       BatchToolSnapshot tool, PayloadConfig source) {
     final profile = source.activeProfile;
@@ -462,13 +476,39 @@ class GenerationPageViewmodel extends ChangeNotifier {
     }
   }
 
-  /// True when the payload needs a relay feature Takoma does not expose:
-  /// Precise Reference images. Mask inpainting travels as a multipart part.
-  bool _takomaUnsupportedFeature(PayloadGenerationResult payloadResult) {
-    final parameters = payloadResult.payload['parameters'];
-    if (parameters is! Map<String, dynamic>) return false;
-    final preciseReferences = parameters['director_reference_images'];
-    return preciseReferences is List && preciseReferences.isNotEmpty;
+  void _validatePreciseReferenceCount(int count, String token) {
+    final takoma = payloadConfig.settings.isTakomaToken(token);
+    final max = takoma
+        ? TakomaGenerationRequestUseCase.maxTakomaPreciseReferenceCount
+        : TakomaGenerationRequestUseCase.maxOfficialPreciseReferenceCount;
+    if (count > max) {
+      throw NovelAiApiException(
+        tr(
+          takoma
+              ? 'precise_reference_takoma_max_count_error'
+              : 'precise_reference_official_max_count_error',
+          namedArgs: {'max': '$max', 'current': '$count'},
+        ),
+        statusCode: 400,
+      );
+    }
+  }
+
+  Future<List<String>> _preparePreciseReferencesForGeneration({
+    required String model,
+    required bool isInpaint,
+    required String token,
+  }) {
+    final references = payloadConfig.effectivePreciseReferences(
+      model: model,
+      isInpaint: isInpaint,
+    );
+    _validatePreciseReferenceCount(references.length, token);
+    return _preparePreciseReferences.prepareAll(
+      references: references,
+      model: model,
+      isInpaint: isInpaint,
+    );
   }
 
   PayloadGenerationResult _buildToolPayload(BatchToolSnapshot tool) {
@@ -625,8 +665,7 @@ class GenerationPageViewmodel extends ChangeNotifier {
     final model = config.paramConfig.model;
     final capabilities = ImageImportCapabilities.forModel(model);
     if (!config.vibeEnabled || !capabilities.isV4Family) return 0;
-    if (config.preciseReferenceEnabled &&
-        capabilities.supports(ImageImportAction.preciseReference)) {
+    if (config.effectivePreciseReferences().isNotEmpty) {
       return 0;
     }
     final pendingCount = config.vibeConfigListV4
@@ -710,11 +749,10 @@ class GenerationPageViewmodel extends ChangeNotifier {
       payloadConfig.settings.subscriptionTier,
       payloadConfig.settings.subscriptionActive,
       payloadConfig.settings.opusUsageAvailable,
-      payloadConfig.preciseReferenceEnabled
-          ? payloadConfig.preciseReferenceConfigList
-              .where((reference) => reference.enabled)
-              .length
-          : 0,
+      payloadConfig.effectivePreciseReferences().length,
+      payloadConfig.isI2iInpaintActive,
+      i2i.hasMask,
+      i2i.manualFocusFrame != null,
       payloadConfig.vibeEnabled ? payloadConfig.vibeConfigListV4.length : 0,
       payloadConfig.activeReferenceUsage.vibeCount,
       _pendingVibeEncodingAnlas,
@@ -801,7 +839,13 @@ class GenerationPageViewmodel extends ChangeNotifier {
           );
           // Precise references and extra vibes are billed per request, so a
           // split mask pays them once per tile.
-          final extraPerRequest = (preciseCount * preciseReferenceAnlas +
+          final batchPreciseCount = payloadConfig
+              .effectivePreciseReferences(
+                model: paramConfig.model,
+                isInpaint: batch.plans.first.isInpaint,
+              )
+              .length;
+          final extraPerRequest = (batchPreciseCount * preciseReferenceAnlas +
                   max(0, vibeCount - freeVibeCount) * extraVibeAnlas) *
               paramConfig.nSamples;
           estimate = AnlasCost(
@@ -1288,11 +1332,16 @@ class GenerationPageViewmodel extends ChangeNotifier {
         if (!_disposed) notifyListeners();
       }
 
+      final enhanceModel = enhanceOptions == null
+          ? null
+          : payloadConfig.enhanceConfig.sourceModel;
       try {
         vibeExtractionAnlas = toolSnapshot != null
             ? 0
             : await ensureVibeEncodings(
                 token: token,
+                modelOverride: enhanceModel,
+                isInpaint: presetBatch?.plans.first.isInpaint,
                 shouldContinue: shouldSend,
                 endpoint: settings.debugApiEnabled
                     ? EncodeVibeUseCase.endpointForDebugGenerationPath(endpoint)
@@ -1318,7 +1367,19 @@ class GenerationPageViewmodel extends ChangeNotifier {
           }
         } else if (presetBatch != null) {
           i2iBatch = presetBatch;
+          final preparedReferences =
+              await _preparePreciseReferencesForGeneration(
+            model: enhanceModel ?? payloadConfig.paramConfig.model,
+            isInpaint: i2iBatch.plans.first.isInpaint,
+            token: token,
+          );
+          if (!shouldSend() ||
+              (enhanceFingerprint != null &&
+                  enhanceFingerprint != _enhancePreparationFingerprint())) {
+            throw const RequestNotSentException();
+          }
           payloadResult = GeneratePayloadUseCase(
+            preparedPreciseReferenceImages: preparedReferences,
             payloadConfig: payloadConfig,
             i2iPlan: i2iBatch.plans.first,
             seedOverride: seedOverride,
@@ -1331,17 +1392,23 @@ class GenerationPageViewmodel extends ChangeNotifier {
           payloadResult = await fanout.payloadForTask(
             scheduledLease.taskNumber,
             () async {
-              vibeExtractionAnlas += await ensureVibeEncodings(
-                token: token,
-                shouldContinue: shouldSend,
-                endpoint: settings.debugApiEnabled
-                    ? EncodeVibeUseCase.endpointForDebugGenerationPath(endpoint)
-                    : settings.apiEndpointForToken(token, '/ai/encode-vibe'),
-              );
-              return GeneratePayloadUseCase(
-                payloadConfig: payloadConfig,
-                seedOverride: fanout.baseSeed,
-              )();
+              while (true) {
+                if (!shouldSend()) throw const RequestNotSentException();
+                final fingerprint = _generationRetryFingerprint();
+                final preparedReferences =
+                    await _preparePreciseReferencesForGeneration(
+                  model: payloadConfig.paramConfig.model,
+                  isInpaint: false,
+                  token: token,
+                );
+                if (!shouldSend()) throw const RequestNotSentException();
+                if (fingerprint != _generationRetryFingerprint()) continue;
+                return GeneratePayloadUseCase(
+                  payloadConfig: payloadConfig,
+                  preparedPreciseReferenceImages: preparedReferences,
+                  seedOverride: fanout.baseSeed,
+                )();
+              }
             },
           );
         } else {
@@ -1416,9 +1483,19 @@ class GenerationPageViewmodel extends ChangeNotifier {
               if (buildFingerprint != _generationRetryFingerprint()) {
                 continue;
               }
+              final plan = i2iBatch?.plans.first;
+              final preparedReferences =
+                  await _preparePreciseReferencesForGeneration(
+                model: payloadConfig.paramConfig.model,
+                isInpaint: plan?.isInpaint ?? false,
+                token: token,
+              );
+              if (!shouldSend()) throw const RequestNotSentException();
+              if (buildFingerprint != _generationRetryFingerprint()) continue;
               payloadResult = GeneratePayloadUseCase(
                 payloadConfig: payloadConfig,
-                i2iPlan: i2iBatch?.plans.first,
+                i2iPlan: plan,
+                preparedPreciseReferenceImages: preparedReferences,
               )();
               if (buildFingerprint != _generationRetryFingerprint()) {
                 continue;
@@ -1451,17 +1528,13 @@ class GenerationPageViewmodel extends ChangeNotifier {
             }
           }
         }
-        if (toolSnapshot == null) _applyCurrentVibesToPayload(payloadResult);
-
-        // Takoma's relay does not expose director reference encoding, so stop
-        // before paying for a request its upstream rejects.
-        if (settings.isTakomaToken(token) &&
-            _takomaUnsupportedFeature(payloadResult)) {
-          throw NovelAiApiException(
-            tr('takoma_unsupported_feature_error'),
-            statusCode: 400,
-          );
+        if (toolSnapshot == null) {
+          _applyCurrentVibesToPayload(payloadResult, modelOverride: enhanceModel);
         }
+
+        final parameters = payloadResult.payload['parameters'] as Map?;
+        final references = parameters?['director_reference_images'] as List?;
+        _validatePreciseReferenceCount(references?.length ?? 0, token);
 
         final estimatedGenerationCost = _estimateResultAnlas(
           token: token,
@@ -1512,6 +1585,13 @@ class GenerationPageViewmodel extends ChangeNotifier {
           final payload = requestsOfficialWebp
               ? _withOfficialWebpImageFormat(planPayload)
               : planPayload;
+          // Preparing a large set of PR parts must not stall the UI.
+          final takomaRequest = !settings.isTakomaToken(token)
+              ? null
+              : references?.isNotEmpty == true
+                  ? await compute(TakomaGenerationRequestUseCase.build, payload)
+                  : TakomaGenerationRequestUseCase.build(payload);
+          if (!shouldSend()) throw const RequestNotSentException();
           if (!directorBatch) {
             PromptTokenSnapshots.instance
                 .record(payloadConfig, promptTokenTicket, payload);
@@ -1521,11 +1601,6 @@ class GenerationPageViewmodel extends ChangeNotifier {
             (value) => value + 1,
             ifAbsent: () => 1,
           );
-          // Takoma moves inline images into form parts; official NovelAI keeps
-          // the JSON body it already accepts.
-          final takomaRequest = settings.isTakomaToken(token)
-              ? TakomaGenerationRequestUseCase.build(payload)
-              : null;
           final request = ApiRequest(
             endpoint: endpoint,
             proxy: acceptedProxy,
@@ -2154,10 +2229,7 @@ class GenerationPageViewmodel extends ChangeNotifier {
     final sm = _smActive && paramConfig.sm;
     final smDyn = _smActive && paramConfig.smDyn;
     final capabilities = ImageImportCapabilities.forModel(paramConfig.model);
-    final preciseCount = payloadConfig.preciseReferenceEnabled &&
-            capabilities.supports(ImageImportAction.preciseReference)
-        ? payloadConfig.preciseReferenceConfigList.length
-        : 0;
+    final preciseCount = payloadConfig.effectivePreciseReferences().length;
     final vibeCount = payloadConfig.vibeEnabled && capabilities.isV4Family
         ? payloadConfig.vibeConfigListV4.length
         : 0;
@@ -2571,6 +2643,8 @@ class GenerationPageViewmodel extends ChangeNotifier {
   @visibleForTesting
   Future<int> ensureVibeEncodings({
     required String token,
+    String? modelOverride,
+    bool? isInpaint,
     String endpoint = EncodeVibeUseCase.officialEndpoint,
     bool Function()? shouldContinue,
   }) async {
@@ -2586,7 +2660,7 @@ class GenerationPageViewmodel extends ChangeNotifier {
         throw const RequestNotSentException();
       }
       final config = payloadConfig;
-      final model = config.paramConfig.model;
+      final model = modelOverride ?? config.paramConfig.model;
       final capabilities = ImageImportCapabilities.forModel(model);
       if (!config.vibeEnabled || !capabilities.isV4Family) {
         return extractedCount * 2;
@@ -2595,8 +2669,9 @@ class GenerationPageViewmodel extends ChangeNotifier {
       // setters keep the two features mutually exclusive, but this guard also
       // protects migrated or transient state from spending 2 Anlas on an
       // encoding that would not be sent.
-      if (config.preciseReferenceEnabled &&
-          capabilities.supports(ImageImportAction.preciseReference)) {
+      if (config
+          .effectivePreciseReferences(model: model, isInpaint: isInpaint)
+          .isNotEmpty) {
         return extractedCount * 2;
       }
 
@@ -2655,14 +2730,15 @@ class GenerationPageViewmodel extends ChangeNotifier {
       }
 
       final currentConfig = payloadConfig;
-      final currentModel = currentConfig.paramConfig.model;
+      final currentModel = modelOverride ?? currentConfig.paramConfig.model;
       final currentCapabilities =
           ImageImportCapabilities.forModel(currentModel);
       if (!currentConfig.vibeEnabled || !currentCapabilities.isV4Family) {
         return extractedCount * 2;
       }
-      if (currentConfig.preciseReferenceEnabled &&
-          currentCapabilities.supports(ImageImportAction.preciseReference)) {
+      if (currentConfig
+          .effectivePreciseReferences(model: currentModel, isInpaint: isInpaint)
+          .isNotEmpty) {
         return extractedCount * 2;
       }
       if (currentConfig.vibeConfigListV4
@@ -2672,9 +2748,12 @@ class GenerationPageViewmodel extends ChangeNotifier {
     }
   }
 
-  void _applyCurrentVibesToPayload(PayloadGenerationResult result) {
+  void _applyCurrentVibesToPayload(
+    PayloadGenerationResult result, {
+    String? modelOverride,
+  }) {
     final config = payloadConfig;
-    final model = config.paramConfig.model;
+    final model = modelOverride ?? config.paramConfig.model;
     final capabilities = ImageImportCapabilities.forModel(model);
     if (!capabilities.isV4Family) return;
 
@@ -2688,8 +2767,7 @@ class GenerationPageViewmodel extends ChangeNotifier {
     parameters['reference_information_extracted_multiple'] = <double>[];
 
     if (!config.vibeEnabled) return;
-    if (config.preciseReferenceEnabled &&
-        capabilities.supports(ImageImportAction.preciseReference)) {
+    if (parameters.containsKey('director_reference_images')) {
       return;
     }
 
@@ -2734,6 +2812,7 @@ class GenerationPageViewmodel extends ChangeNotifier {
                   'image_length': item.imageB64.length,
                   'enabled': item.enabled,
                   'type': item.type.name,
+                  'prefer_same_outfit': item.preferSameOutfit,
                   'strength': item.strength,
                   'fidelity': item.fidelity,
                 })
@@ -3420,6 +3499,7 @@ class GenerationPageViewmodel extends ChangeNotifier {
     return jsonEncode({
       'generation': _generationRetryFingerprint(),
       'enhance_revision': payloadConfig.enhanceConfig.imageRevision,
+      'enhance_source_model': payloadConfig.enhanceConfig.sourceModel,
       'enhance_max': payloadConfig.enhanceConfig.maxSelected,
       'enhance_scale': payloadConfig.enhanceConfig.scale,
       'enhance_strength': payloadConfig.enhanceConfig.strength,

@@ -528,25 +528,32 @@ void main() {
     expect(payload.paramConfig.model, 'nai-diffusion-5-full');
   });
 
-  testWidgets('NAI5 chooser imports an image as a Precise Reference without changing model', (
-    tester,
-  ) async {
-    final payload = _payloadForModel('nai-diffusion-5-full');
-    final navigation = NavigationRequest();
-    final viewmodel = MetadataDropAreaViewmodel(
-      payloadConfig: payload,
-      navigation: navigation,
-      preciseReferenceImporter: (bytes, fileName) async {
-        payload.preciseReferenceConfigList.add(
-          PreciseReferenceConfig(
-            imageB64: base64Encode(bytes),
-            fileName: fileName,
-          ),
-        );
-        return true;
-      },
-    );
-    final bytes = _testPng();
+  for (final model in [
+    'nai-diffusion-5-full',
+    'nai-diffusion-5-curated',
+    'nai-diffusion-5-full-medium',
+  ]) {
+    testWidgets(
+        '$model chooser follows Precise Reference capability without changing model',
+        (
+      tester,
+    ) async {
+      final payload = _payloadForModel(model);
+      final navigation = NavigationRequest();
+      final viewmodel = MetadataDropAreaViewmodel(
+        payloadConfig: payload,
+        navigation: navigation,
+        preciseReferenceImporter: (bytes, fileName) async {
+          payload.preciseReferenceConfigList.add(
+            PreciseReferenceConfig(
+              imageB64: base64Encode(bytes),
+              fileName: fileName,
+            ),
+          );
+          return true;
+        },
+      );
+      final bytes = _testPng();
 
     await tester.pumpWidget(
       EasyLocalization(
@@ -584,15 +591,25 @@ void main() {
     await tester.tap(find.text('Open Reference'));
     await tester.pumpAndSettle();
 
-    expect(find.byKey(const Key('image-import-precise-reference')), findsOneWidget);
-    await tester.tap(find.byKey(const Key('image-import-precise-reference')));
-    await tester.pumpAndSettle();
+      final action = find.byKey(const Key('image-import-precise-reference'));
+      if (model == 'nai-diffusion-5-full-medium') {
+        expect(action, findsNothing);
+        expect(
+            await viewmodel.useAsPreciseReference(bytes, 'ref5.png'), isFalse);
+        expect(payload.preciseReferenceConfigList, isEmpty);
+        return;
+      }
+      expect(action, findsOneWidget);
+      await tester.tap(action);
+      await tester.pumpAndSettle();
 
-    expect(payload.preciseReferenceConfigList, hasLength(1));
-    expect(payload.preciseReferenceConfigList.single.fileName, 'ref5.png');
-    expect(navigation.requestedDestination.value, AppDestination.vibeReference);
-    expect(payload.paramConfig.model, 'nai-diffusion-5-full');
-  });
+      expect(payload.preciseReferenceConfigList, hasLength(1));
+      expect(payload.preciseReferenceConfigList.single.fileName, 'ref5.png');
+      expect(
+          navigation.requestedDestination.value, AppDestination.vibeReference);
+      expect(payload.paramConfig.model, model);
+    });
+  }
 
   testWidgets('metadata choices import only selected fixed-profile categories',
       (

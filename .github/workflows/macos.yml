@@ -58,7 +58,7 @@ jobs:
           ditto "$APP_PATH" "$STAGING/NAI CasRand Forge.app"
           ln -s /Applications "$STAGING/Applications"
           hdiutil create \
-            -volname "NAI CasRand Forge 1.05" \
+            -volname "NAI CasRand Forge 1.06" \
             -srcfolder "$STAGING" \
             -ov \
             -format UDZO \

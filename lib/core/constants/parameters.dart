@@ -140,8 +140,10 @@ String effectiveGenerationModel(String model, {required bool inpaint}) =>
         : baseModelForInpaintTransport(model) ?? model;
 
 const Map<String, String> sourceToModel = {
+  'NovelAI Diffusion V5 81E2A1BD': 'nai-diffusion-5-full',
   'NovelAI Diffusion V5 0ADF9AB7': 'nai-diffusion-5-full',
   'NovelAI Diffusion V5 657484A5': 'nai-diffusion-5-full',
+  'NovelAI Diffusion V5 AD5A716B': 'nai-diffusion-5-curated',
   'NovelAI Diffusion V5 DB276663': 'nai-diffusion-5-curated',
   'NovelAI Diffusion V5 93F4BD30': v5FullMediumModel,
   'NovelAI Diffusion V5 70AB5786': v5FullMediumModel,

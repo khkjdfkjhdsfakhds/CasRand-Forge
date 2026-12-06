@@ -265,10 +265,21 @@ class PayloadConfig extends ChangeNotifier {
 
   Future<bool> addPreciseReferenceImage(
     Uint8List bytes,
-    String fileName,
-  ) async {
+    String fileName, {
+    PreciseReferenceType type = PreciseReferenceType.characterAndStyle,
+    double strength = 1.0,
+    double fidelity = 1.0,
+    bool? preferSameOutfit,
+  }) async {
+    final reference = await PreciseReferenceConfig.fromBytes(
+      bytes,
+      fileName,
+      type: type,
+      strength: strength,
+      fidelity: fidelity,
+      preferSameOutfit: preferSameOutfit,
+    );
     final wasEmpty = preciseReferenceConfigList.isEmpty;
-    final reference = await PreciseReferenceConfig.fromBytes(bytes, fileName);
     preciseReferenceConfigList.add(reference);
     notePreciseReferenceImported(wasEmpty: wasEmpty);
     return true;
@@ -332,6 +343,45 @@ class PayloadConfig extends ChangeNotifier {
   bool get hasVibeResources =>
       vibeConfigList.isNotEmpty || vibeConfigListV4.isNotEmpty;
 
+  bool get isI2iInpaintActive =>
+      i2iEnabled && i2iConfig.hasImage && i2iConfig.hasInpaintSelection;
+
+  List<PreciseReferenceConfig> effectivePreciseReferences({
+    String? model,
+    bool? isInpaint,
+  }) {
+    final capabilities =
+        ImageImportCapabilities.forModel(model ?? paramConfig.model);
+    if (!preciseReferenceEnabled ||
+        !capabilities.supportsPreciseReference(
+          isInpaint: isInpaint ?? isI2iInpaintActive,
+        )) {
+      return const [];
+    }
+    return preciseReferenceConfigList
+        .where((reference) =>
+            reference.enabled &&
+            (capabilities.supportsPreciseReferenceOutfits ||
+                reference.type != PreciseReferenceType.outfit))
+        .toList(growable: false);
+  }
+
+  int skippedOutfitPreciseReferenceCount({String? model, bool? isInpaint}) {
+    final capabilities =
+        ImageImportCapabilities.forModel(model ?? paramConfig.model);
+    if (!preciseReferenceEnabled ||
+        capabilities.supportsPreciseReferenceOutfits ||
+        !capabilities.supportsPreciseReference(
+          isInpaint: isInpaint ?? isI2iInpaintActive,
+        )) {
+      return 0;
+    }
+    return preciseReferenceConfigList
+        .where((reference) =>
+            reference.enabled && reference.type == PreciseReferenceType.outfit)
+        .length;
+  }
+
   GenerationReferenceUsage get activeReferenceUsage {
     final capabilities = ImageImportCapabilities.forModel(paramConfig.model);
     return capabilities.resolveReferenceUsage(
@@ -339,9 +389,8 @@ class PayloadConfig extends ChangeNotifier {
       preciseReferenceEnabled: preciseReferenceEnabled,
       legacyVibeCount: vibeConfigList.length,
       modernVibeCount: vibeConfigListV4.length,
-      preciseReferenceCount: preciseReferenceConfigList
-          .where((reference) => reference.enabled)
-          .length,
+      preciseReferenceCount: effectivePreciseReferences().length,
+      isInpaint: isI2iInpaintActive,
     );
   }
 

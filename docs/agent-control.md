@@ -52,6 +52,10 @@ curl -s -H "Authorization: Bearer <口令>" http://127.0.0.1:47823/api/v1/status
 | `start_generation` / `stop_generation` / `wait_for_generation` | 开始生成（可指定张数，并等待结束）、停止生成 |
 | `list_results` / `get_result_image` | 结果列表（含保存路径、提示词和参数），以及结果缩略图或原图 |
 
+用 `add_reference_image` 添加 `kind: "precise_reference"` 时，`reference_type` 可填 `character`、`style`、`characterAndStyle` 或 `outfit`。`costume` 是 `outfit` 的别名。V5 Full 和 Curated 的角色参考可传布尔值 `prefer_same_outfit`，默认仅 `characterAndStyle` 为 `true`。`strength` 可传任意有限数值，V5 保留原值，V4.5 发请求时限制在 0–1。`fidelity` 在 V4.5 生效。`list_reference_images` 会返回 `prefer_same_outfit` 和按当前模型解析的 `effective_caption`。V4.5 会跳过服装参考，V5 局部重绘会跳过全部参考，V5 Full Medium 不支持 Precise Reference。每个请求最多可用 6 张（Takoma）或 16 张（NovelAI 官方）。直接运行 Enhance 时按源图模型使用参考图。发送到批量出图的 Enhance 快照沿用原有行为，只携带提示词和 Enhance 设置。
+
+对比 Takoma 出图时，请使用相同的模型、种子与参数。Takoma 的 V5 前端固定使用 `k_euler_ancestral` 和 `karras`，并关闭 Variety+ 与 Dynamic Thresholding。
+
 修改会和手动操作走同一套保存流程，界面会立即刷新。每次修改或生成，界面底部都会提示“Agent 操作：……”。
 
 ## 安全边界

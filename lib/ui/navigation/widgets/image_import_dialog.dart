@@ -431,12 +431,13 @@ class _ImageImportDialogState extends State<ImageImportDialog> {
                       icon: const Icon(Icons.auto_awesome_motion_outlined),
                       label: Text(context.tr('image_import_vibe_transfer')),
                     ),
-                    FilledButton.icon(
-                      key: const Key('image-import-precise-reference'),
-                      onPressed: _busy ? null : _useAsPreciseReference,
-                      icon: const Icon(Icons.center_focus_strong),
-                      label: Text(context.tr('precise_reference')),
-                    ),
+                    if (capabilities.supportsPreciseReference())
+                      FilledButton.icon(
+                        key: const Key('image-import-precise-reference'),
+                        onPressed: _busy ? null : _useAsPreciseReference,
+                        icon: const Icon(Icons.center_focus_strong),
+                        label: Text(context.tr('precise_reference')),
+                      ),
                   ],
                 ),
                 if (_busy) ...[

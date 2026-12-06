@@ -1,3 +1,7 @@
+import 'package:nai_casrand/core/constants/parameters.dart';
+
+enum PreciseReferenceImageMode { none, letterboxV45, bucketV5 }
+
 enum ImageImportAction {
   imageToImage,
   inpaint,
@@ -38,27 +42,66 @@ class ImageImportCapabilities {
   final Set<ImageImportAction> actions;
   final bool isV4Family;
   final bool isV5Family;
+  final bool isMediumEffortV5;
+  final PreciseReferenceImageMode preciseReferenceImageMode;
 
   const ImageImportCapabilities._(
     this.actions, {
     required this.isV4Family,
     required this.isV5Family,
+    required this.isMediumEffortV5,
+    required this.preciseReferenceImageMode,
   });
 
   factory ImageImportCapabilities.forModel(String model) {
-    final isV5 = model.startsWith('nai-diffusion-5-');
-    final isV45 = model.startsWith('nai-diffusion-4-5-');
+    // V5 Curated also uses this transport, but callers with a V5 selection
+    // must pass the selected model, not the ambiguous inpainting transport.
+    final baseModel = model == 'nai-diffusion-4-5-curated-inpainting'
+        ? 'nai-diffusion-4-5-curated'
+        : baseModelForInpaintTransport(model) ?? model;
+    final isV5 = baseModel.startsWith('nai-diffusion-5-');
+    final mode = switch (baseModel) {
+      'nai-diffusion-4-5-full' ||
+      'nai-diffusion-4-5-curated' =>
+        PreciseReferenceImageMode.letterboxV45,
+      'nai-diffusion-5-full' ||
+      'nai-diffusion-5-curated' =>
+        PreciseReferenceImageMode.bucketV5,
+      _ => PreciseReferenceImageMode.none,
+    };
     return ImageImportCapabilities._(
       Set.unmodifiable({
         ImageImportAction.imageToImage,
         ImageImportAction.inpaint,
         if (!isV5) ImageImportAction.vibeTransfer,
-        if (isV45) ImageImportAction.preciseReference,
+        if (mode != PreciseReferenceImageMode.none)
+          ImageImportAction.preciseReference,
       }),
-      isV4Family: model.startsWith('nai-diffusion-4-'),
+      isV4Family: baseModel.startsWith('nai-diffusion-4-'),
       isV5Family: isV5,
+      isMediumEffortV5: isMediumEffortModel(baseModel),
+      preciseReferenceImageMode: mode,
     );
   }
+
+  bool get supportsPreciseReferenceInpainting =>
+      preciseReferenceImageMode == PreciseReferenceImageMode.letterboxV45;
+
+  bool get supportsPreciseReferenceFidelity =>
+      preciseReferenceImageMode == PreciseReferenceImageMode.letterboxV45;
+
+  bool get supportsPreciseReferenceOutfits =>
+      preciseReferenceImageMode == PreciseReferenceImageMode.bucketV5;
+
+  double get preciseReferenceStrengthMax => switch (preciseReferenceImageMode) {
+        PreciseReferenceImageMode.none => 0.0,
+        PreciseReferenceImageMode.letterboxV45 => 1.0,
+        PreciseReferenceImageMode.bucketV5 => 5.0,
+      };
+
+  bool supportsPreciseReference({bool isInpaint = false}) =>
+      supports(ImageImportAction.preciseReference) &&
+      (!isInpaint || supportsPreciseReferenceInpainting);
 
   bool supports(ImageImportAction action) => actions.contains(action);
 
@@ -71,6 +114,7 @@ class ImageImportCapabilities {
     required int legacyVibeCount,
     required int modernVibeCount,
     required int preciseReferenceCount,
+    bool isInpaint = false,
   }) {
     if (usesLegacyVibe && vibeEnabled && legacyVibeCount > 0) {
       return GenerationReferenceUsage(
@@ -81,7 +125,7 @@ class ImageImportCapabilities {
         preciseReferenceCount: 0,
       );
     }
-    if (supports(ImageImportAction.preciseReference) &&
+    if (supportsPreciseReference(isInpaint: isInpaint) &&
         preciseReferenceEnabled &&
         preciseReferenceCount > 0) {
       return GenerationReferenceUsage(

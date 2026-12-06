@@ -9,6 +9,8 @@ import 'package:nai_casrand/ui/prompt_config/view_models/prompt_config_viewmodel
 import 'package:nai_casrand/ui/prompt_config/widgets/prompt_config_view.dart';
 import 'package:nai_casrand/ui/prompt_config/widgets/prompt_entry_editor.dart';
 
+import 'test_locale_asset_loader.dart';
+
 List<TextSpan> leafTextSpans(TextSpan span) {
   final result = <TextSpan>[];
   if (span.text case final text? when text.isNotEmpty) result.add(span);
@@ -19,6 +21,8 @@ List<TextSpan> leafTextSpans(TextSpan span) {
 }
 
 void main() {
+  late TestLocaleAssetLoader localeAssets;
+
   setUpAll(() async {
     TestWidgetsFlutterBinding.ensureInitialized();
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
@@ -27,6 +31,7 @@ void main() {
       (call) async => call.method == 'getAll' ? <String, Object>{} : true,
     );
     await EasyLocalization.ensureInitialized();
+    localeAssets = await TestLocaleAssetLoader.english();
   });
 
   testWidgets('cascaded string dialog saves structured entries and true count',
@@ -44,6 +49,7 @@ void main() {
       EasyLocalization(
         supportedLocales: const [Locale('en')],
         path: 'assets/l10n',
+        assetLoader: localeAssets,
         fallbackLocale: const Locale('en'),
         child: Builder(
           builder: (context) => MaterialApp(

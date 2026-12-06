@@ -9,6 +9,7 @@ import 'package:nai_casrand/data/models/displayed_image_size.dart';
 import 'package:nai_casrand/data/models/generation_profile.dart';
 import 'package:nai_casrand/data/models/payload_config.dart';
 import 'package:nai_casrand/data/models/precise_reference_config.dart';
+import 'package:nai_casrand/data/models/image_import_capabilities.dart';
 import 'package:nai_casrand/data/services/config_service.dart';
 
 /// A failure reported back to the agent. [code] is stable and machine
@@ -1115,22 +1116,38 @@ class AgentControlService {
         );
       case 'precise_reference':
         final typeName = args['reference_type']?.toString();
-        final type = typeName == null
-            ? PreciseReferenceType.characterAndStyle
-            : PreciseReferenceType.values.firstWhere(
-                (value) => value.name == typeName,
-                orElse: () => throw AgentControlException(
-                  'invalid_argument',
-                  'reference_type must be one of '
-                      '${PreciseReferenceType.values.map((v) => v.name).join(', ')}.',
-                ),
-              );
-        await config.addPreciseReferenceImage(bytes, fileName);
-        final added = config.preciseReferenceConfigList.last..type = type;
-        final strength = _optionalDouble(args, 'strength');
-        final fidelity = _optionalDouble(args, 'fidelity');
-        if (strength != null) added.strength = strength.clamp(0.0, 1.0);
-        if (fidelity != null) added.fidelity = fidelity.clamp(0.0, 1.0);
+        final type = switch (typeName) {
+          null || 'characterAndStyle' => PreciseReferenceType.characterAndStyle,
+          'character' => PreciseReferenceType.character,
+          'style' => PreciseReferenceType.style,
+          'outfit' || 'costume' => PreciseReferenceType.outfit,
+          _ => throw const AgentControlException(
+              'invalid_argument',
+              'reference_type must be character, style, characterAndStyle, outfit or costume.',
+            ),
+        };
+        final strength = _optionalDouble(args, 'strength') ?? 1.0;
+        if (!strength.isFinite) {
+          throw const AgentControlException(
+            'invalid_argument',
+            'strength must be finite.',
+          );
+        }
+        final preferSameOutfit = args['prefer_same_outfit'];
+        if (preferSameOutfit != null && preferSameOutfit is! bool) {
+          throw const AgentControlException(
+            'invalid_argument',
+            'prefer_same_outfit must be a boolean.',
+          );
+        }
+        await config.addPreciseReferenceImage(
+          bytes,
+          fileName,
+          type: type,
+          strength: strength,
+          fidelity: _optionalDouble(args, 'fidelity') ?? 1.0,
+          preferSameOutfit: preferSameOutfit as bool?,
+        );
       case 'i2i_base':
         final (width, height) = await compute(_imageSize, bytes);
         if (width <= 0 || height <= 0) {
@@ -1167,6 +1184,8 @@ class AgentControlService {
 
   Map<String, dynamic> _referenceSummary() {
     final config = _config;
+    final capabilities =
+        ImageImportCapabilities.forModel(config.paramConfig.model);
     return {
       'i2i': {
         'enabled': config.i2iEnabled,
@@ -1199,6 +1218,10 @@ class AgentControlService {
             {
               'file_name': reference.fileName,
               'type': reference.type.name,
+              'prefer_same_outfit': reference.preferSameOutfit,
+              'effective_caption': reference.resolvedPayloadCaption(
+                supportsOutfits: capabilities.supportsPreciseReferenceOutfits,
+              ),
               'strength': reference.strength,
               'fidelity': reference.fidelity,
               'enabled': reference.enabled,
@@ -1673,19 +1696,35 @@ class AgentControlService {
         name: 'add_reference_image',
         description: 'Load a local image file as a reference. kind=vibe '
             '(strength, information_extracted), precise_reference '
-            '(reference_type: character, style, characterAndStyle; strength, '
-            'fidelity) or i2i_base (image-to-image base image; strength, '
+            '(reference_type: character, style, characterAndStyle, outfit '
+            'or costume; prefer_same_outfit; finite V5 strength; fidelity on '
+            'V4.5) or i2i_base (image-to-image base image; strength, '
             'noise). The feature is enabled like an import in the app.',
         inputSchema: schema({
           'kind': referenceKind,
           'path': {'type': 'string', 'description': 'Absolute file path.'},
-          'strength': {'type': 'number'},
+          'strength': {
+            'type': 'number',
+            'description':
+                'Precise Reference accepts any finite strength on V5. V4.5 clamps it to 0–1 when generating.',
+          },
           'information_extracted': {'type': 'number'},
           'fidelity': {'type': 'number'},
           'noise': {'type': 'number'},
           'reference_type': {
             'type': 'string',
-            'enum': ['character', 'style', 'characterAndStyle'],
+            'enum': [
+              'character',
+              'style',
+              'characterAndStyle',
+              'outfit',
+              'costume'
+            ],
+          },
+          'prefer_same_outfit': {
+            'type': 'boolean',
+            'description':
+                'V5 character outfit preference. Defaults to true for characterAndStyle and false otherwise.',
           },
         }, required: [
           'kind',

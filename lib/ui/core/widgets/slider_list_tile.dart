@@ -51,6 +51,8 @@ Future<void> showSliderValueInputDialog({
   required ValueChanged<double> onChanged,
   int? decimalPlaces,
   Key? inputKey,
+  String? unboundedHelperText,
+  String? invalidValueText,
 }) async {
   final step = (max - min) / divisions;
   final places = decimalPlaces ?? _decimalPlacesForStep(step);
@@ -64,6 +66,8 @@ Future<void> showSliderValueInputDialog({
       divisions: divisions,
       decimalPlaces: places,
       inputKey: inputKey,
+      unboundedHelperText: unboundedHelperText,
+      invalidValueText: invalidValueText,
       onChanged: onChanged,
     ),
   );
@@ -77,6 +81,8 @@ class _SliderValueInputDialog extends StatefulWidget {
   final int divisions;
   final int decimalPlaces;
   final Key? inputKey;
+  final String? unboundedHelperText;
+  final String? invalidValueText;
   final ValueChanged<double> onChanged;
 
   const _SliderValueInputDialog({
@@ -87,6 +93,8 @@ class _SliderValueInputDialog extends StatefulWidget {
     required this.divisions,
     required this.decimalPlaces,
     required this.inputKey,
+    this.unboundedHelperText,
+    this.invalidValueText,
     required this.onChanged,
   });
 
@@ -103,7 +111,9 @@ class _SliderValueInputDialogState extends State<_SliderValueInputDialog> {
   void initState() {
     super.initState();
     controller = TextEditingController(
-      text: _formatSliderValue(widget.value, widget.decimalPlaces),
+      text: widget.unboundedHelperText != null
+          ? widget.value.toString()
+          : _formatSliderValue(widget.value, widget.decimalPlaces),
     );
     controller.selection = TextSelection(
       baseOffset: 0,
@@ -121,21 +131,24 @@ class _SliderValueInputDialogState extends State<_SliderValueInputDialog> {
     final parsed = double.tryParse(
       controller.text.trim().replaceAll(',', '.'),
     );
+    final unbounded = widget.unboundedHelperText != null;
     if (parsed == null ||
         !parsed.isFinite ||
-        parsed < widget.min ||
-        parsed > widget.max) {
-      setState(() => errorText = tr('slider_invalid_value'));
+        (!unbounded && (parsed < widget.min || parsed > widget.max))) {
+      setState(() =>
+          errorText = widget.invalidValueText ?? tr('slider_invalid_value'));
       return;
     }
     widget.onChanged(
-      _snapSliderValue(
-        value: parsed,
-        min: widget.min,
-        max: widget.max,
-        divisions: widget.divisions,
-        decimalPlaces: widget.decimalPlaces,
-      ),
+      unbounded
+          ? parsed
+          : _snapSliderValue(
+              value: parsed,
+              min: widget.min,
+              max: widget.max,
+              divisions: widget.divisions,
+              decimalPlaces: widget.decimalPlaces,
+            ),
     );
     Navigator.of(context).pop();
   }
@@ -151,18 +164,20 @@ class _SliderValueInputDialogState extends State<_SliderValueInputDialog> {
         autofocus: true,
         keyboardType: TextInputType.numberWithOptions(
           decimal: widget.decimalPlaces > 0,
-          signed: widget.min < 0,
+          signed: widget.unboundedHelperText != null || widget.min < 0,
         ),
         textInputAction: TextInputAction.done,
         decoration: InputDecoration(
-          helperText: tr(
-            'slider_value_helper',
-            namedArgs: {
-              'min': _formatSliderValue(widget.min, widget.decimalPlaces),
-              'max': _formatSliderValue(widget.max, widget.decimalPlaces),
-              'step': _formatSliderValue(step, widget.decimalPlaces),
-            },
-          ),
+          helperMaxLines: 3,
+          helperText: widget.unboundedHelperText ??
+              tr(
+                'slider_value_helper',
+                namedArgs: {
+                  'min': _formatSliderValue(widget.min, widget.decimalPlaces),
+                  'max': _formatSliderValue(widget.max, widget.decimalPlaces),
+                  'step': _formatSliderValue(step, widget.decimalPlaces),
+                },
+              ),
           errorText: errorText,
         ),
         onSubmitted: (_) => submit(),

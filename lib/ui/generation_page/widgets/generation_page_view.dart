@@ -284,9 +284,9 @@ class _GenerationPageViewState extends State<GenerationPageView> {
       builder: (dialogContext) => StatefulBuilder(
         builder: (context, setState) {
           final config = viewmodel.payloadConfig;
-          final preciseSupported = ImageImportCapabilities.forModel(
-            config.paramConfig.model,
-          ).supports(ImageImportAction.preciseReference);
+          final capabilities =
+              ImageImportCapabilities.forModel(config.paramConfig.model);
+          final preciseSupported = capabilities.supportsPreciseReference();
           final canEdit = viewmodel.canChangeBatchTool;
           Future<void> toggleTool(BatchToolKind kind, bool enabled) async {
             final pending = viewmodel.setBatchToolEnabled(kind, enabled);
@@ -397,16 +397,20 @@ class _GenerationPageViewState extends State<GenerationPageView> {
                   ),
                   SwitchListTile(
                     title: const Text('Precise Reference'),
-                    subtitle: Text(config.settings.isTakomaApi
-                        ? tr('takoma_feature_unavailable')
-                        : !preciseSupported
-                            ? tr('precise_reference_v45_only')
-                            : config.preciseReferenceConfigList.isNotEmpty
-                                ? tr('resource_ready')
-                                : tr('resource_missing')),
+                    subtitle: Text(!preciseSupported
+                        ? tr(capabilities.isMediumEffortV5
+                            ? 'precise_reference_v5_medium_unsupported'
+                            : 'precise_reference_supported_models_only')
+                        : config.isI2iInpaintActive &&
+                                !capabilities
+                                    .supportsPreciseReferenceInpainting &&
+                                config.preciseReferenceConfigList.isNotEmpty
+                            ? tr('precise_reference_v5_inpaint_ignored')
+                            : tr(config.preciseReferenceConfigList.isNotEmpty
+                                ? 'resource_ready'
+                                : 'resource_missing')),
                     value: config.preciseReferenceEnabled,
                     onChanged: canEdit &&
-                            !config.settings.isTakomaApi &&
                             preciseSupported &&
                             config.preciseReferenceConfigList.isNotEmpty
                         ? (value) {

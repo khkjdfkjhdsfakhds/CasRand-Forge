@@ -66,14 +66,40 @@ void main() {
     final request = TakomaGenerationRequestUseCase.build(payload)!;
     expect(
       request.multipart.parts.map((part) => part.field),
-      ['director_ref0', 'director_ref1', 'request'],
+      ['director_ref_0', 'director_ref_1', 'request'],
     );
     final body =
         jsonDecode(utf8.decode(request.multipart.parts.last.bytes)) as Map<String, dynamic>;
     expect(
       (body['parameters'] as Map<String, dynamic>)['director_reference_images'],
-      ['director_ref0', 'director_ref1'],
+      ['director_ref_0', 'director_ref_1'],
     );
+  });
+
+  test('reuses the first field name for identical stripped base64 images', () {
+    final source = _pngBase64(9);
+    final reference = _pngBase64(10);
+    final request = TakomaGenerationRequestUseCase.build({
+      'action': 'img2img',
+      'parameters': <String, dynamic>{
+        'image': 'data:image/png;base64,$source',
+        'reference_image': source,
+        'director_reference_images': [source, reference, reference],
+      },
+    })!;
+    expect(request.multipart.parts.map((part) => part.field), [
+      'image',
+      'director_ref_1',
+      'request',
+    ]);
+    final parameters = request.payload['parameters'] as Map;
+    expect(parameters['image'], 'image');
+    expect(parameters['reference_image'], 'image');
+    expect(parameters['director_reference_images'], [
+      'image',
+      'director_ref_1',
+      'director_ref_1',
+    ]);
   });
 
   test('director tools send their flat image field as a part', () {

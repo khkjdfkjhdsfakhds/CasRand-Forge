@@ -30,6 +30,8 @@ class TakomaGenerationRequestUseCase {
 
   /// Takoma's web client caps one simultaneous fan-out batch at four images.
   static const int maxFanoutCount = 4;
+  static const int maxTakomaPreciseReferenceCount = 6;
+  static const int maxOfficialPreciseReferenceCount = 16;
 
   static const String requestPartName = 'request';
   static const String directorReferencePartPrefix = 'director_ref';
@@ -61,14 +63,24 @@ class TakomaGenerationRequestUseCase {
   ) {
     final parts = <ApiMultipartPart>[];
     final rewritten = Map<String, dynamic>.from(parameters);
+    final namesByImage = <String, String>{};
+
+    String? addImage(String name, String value) {
+      final encoded = _stripDataUrlPrefix(value);
+      final existing = namesByImage[encoded];
+      if (existing != null) return existing;
+      final part = _imagePart(name, value);
+      if (part == null) return null;
+      parts.add(part);
+      return namesByImage[encoded] = name;
+    }
 
     for (final field in singleImageFields) {
       final value = parameters[field];
       if (value is! String || value.isEmpty) continue;
-      final part = _imagePart(field, value);
-      if (part == null) return null;
-      parts.add(part);
-      rewritten[field] = field;
+      final name = addImage(field, value);
+      if (name == null) return null;
+      rewritten[field] = name;
     }
 
     final directorReferences = parameters['director_reference_images'];
@@ -77,10 +89,8 @@ class TakomaGenerationRequestUseCase {
       for (var index = 0; index < directorReferences.length; index++) {
         final value = directorReferences[index];
         if (value is! String || value.isEmpty) return null;
-        final name = '$directorReferencePartPrefix$index';
-        final part = _imagePart(name, value);
-        if (part == null) return null;
-        parts.add(part);
+        final name = addImage('${directorReferencePartPrefix}_$index', value);
+        if (name == null) return null;
         names.add(name);
       }
       rewritten['director_reference_images'] = names;

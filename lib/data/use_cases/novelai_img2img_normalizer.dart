@@ -44,12 +44,12 @@ class NovelAiImg2ImgNormalizer {
     // A Canvas round-trip first can irreversibly change RGB at alpha 254.
     if (pngFastPath &&
         pixels.width * pixels.height <= 0x1000000 &&
-        _hasStealthPngComp(pixels)) {
-      pixels = _removeStealthCarrierAlpha(pixels);
+        hasStealthPngComp(pixels)) {
+      pixels = removeStealthCarrierAlpha(pixels);
     }
     pixels = _canvasRoundTrip(pixels);
-    if (!pngFastPath && _hasStealthPngComp(pixels)) {
-      pixels = _removeStealthCarrierAlpha(pixels);
+    if (!pngFastPath && hasStealthPngComp(pixels)) {
+      pixels = removeStealthCarrierAlpha(pixels);
     }
     if (pixels.width != targetWidth || pixels.height != targetHeight) {
       pixels = picaLanczos3Resize(
@@ -124,7 +124,7 @@ class NovelAiImg2ImgNormalizer {
     return result;
   }
 
-  static bool _hasStealthPngComp(img.Image image) {
+  static bool hasStealthPngComp(img.Image image) {
     final magic = ascii.encode('stealth_pngcomp');
     if (image.width * image.height < magic.length * 8) return false;
     for (var byteIndex = 0; byteIndex < magic.length; byteIndex++) {
@@ -140,7 +140,7 @@ class NovelAiImg2ImgNormalizer {
     return true;
   }
 
-  static img.Image _removeStealthCarrierAlpha(img.Image source) {
+  static img.Image removeStealthCarrierAlpha(img.Image source) {
     final output = img.Image(
       width: source.width,
       height: source.height,

@@ -388,7 +388,7 @@ void main() {
         'legacy_uc': false,
       }
     ]);
-    expect(parameters['director_reference_information_extracted'], [1.0]);
+    expect(parameters['director_reference_information_extracted'], [1]);
     expect(parameters['director_reference_strength_values'], [0.75]);
     expect(
       parameters['director_reference_secondary_strength_values'],
@@ -399,7 +399,7 @@ void main() {
     expect(parameters['reference_information_extracted_multiple'], isEmpty);
   });
 
-  test('precise reference is ignored outside V4.5 models', () {
+  test('V4.0 ignores Precise Reference', () {
     final config = PayloadConfig(
       rootPromptConfig: PromptConfig(
         shuffled: false,
@@ -453,6 +453,159 @@ void main() {
       useCharacterPromptWithOverride: false,
     );
   }
+
+  List<dynamic> captions(Map parameters) => [
+        for (final description
+            in parameters['director_reference_descriptions'] as List)
+          description['caption']['base_caption'],
+      ];
+
+  List<PreciseReferenceConfig> referenceSet() => [
+        PreciseReferenceConfig(
+            imageB64: 'outfit',
+            fileName: '1.png',
+            type: PreciseReferenceType.outfit,
+            strength: 2.5,
+            fidelity: 0.25),
+        PreciseReferenceConfig(
+            imageB64: 'character-same',
+            fileName: '2.png',
+            type: PreciseReferenceType.character,
+            preferSameOutfit: true,
+            strength: -0.5,
+            fidelity: 0.5),
+        PreciseReferenceConfig(
+            imageB64: 'character-any',
+            fileName: '3.png',
+            type: PreciseReferenceType.character,
+            strength: 6.0),
+        PreciseReferenceConfig(imageB64: 'both-same', fileName: '4.png'),
+        PreciseReferenceConfig(
+            imageB64: 'both-any', fileName: '5.png', preferSameOutfit: false),
+        PreciseReferenceConfig(
+            imageB64: 'style',
+            fileName: '6.png',
+            type: PreciseReferenceType.style),
+      ];
+
+  const plainPlan = I2iRequestPlan(
+    imageB64: 'image',
+    maskB64: null,
+    width: 1024,
+    height: 1024,
+    strength: 0.4,
+    noise: 0.0,
+    addOriginalImage: false,
+    composite: null,
+    summary: 'test Img2Img',
+  );
+  const inpaintPlan = I2iRequestPlan(
+    imageB64: 'image',
+    maskB64: 'mask',
+    width: 1024,
+    height: 1024,
+    strength: 0.4,
+    noise: 0.0,
+    addOriginalImage: false,
+    composite: null,
+    summary: 'test Inpaint',
+  );
+  for (final (model, inpaintModel) in [
+    ('nai-diffusion-5-full', 'nai-diffusion-5-full-inpainting'),
+    ('nai-diffusion-5-curated', 'nai-diffusion-4-5-curated-inpainting'),
+  ]) {
+    test('$model sends V5 captions, integer info and uncapped strength', () {
+      final config = buildPlainConfig(model: model);
+      config.preciseReferenceConfigList.addAll(referenceSet());
+      config.setPreciseReferenceEnabled(true);
+      final result = GeneratePayloadUseCase(payloadConfig: config)();
+      final parameters = result.payload['parameters'] as Map;
+      expect(captions(parameters), [
+        'costume',
+        'character_mainoutfit',
+        'character',
+        'character&style',
+        'character&style_anyoutfit',
+        'style',
+      ]);
+      expect(parameters['director_reference_information_extracted'],
+          everyElement(isA<int>().having((value) => value, 'value', 1)));
+      expect(parameters['director_reference_strength_values'],
+          [2.5, -0.5, 6, 1, 1, 1]);
+      expect(parameters['director_reference_secondary_strength_values'],
+          everyElement(isA<double>().having((value) => value, 'value', 0.0)));
+    });
+
+    test(
+        '$model ignores PR in Inpaint but uses prepared images in Img2Img and Enhance',
+        () {
+      final config = buildPlainConfig(model: model);
+      config.preciseReferenceConfigList.add(referenceSet().first);
+      config.setPreciseReferenceEnabled(true);
+      final infill =
+          GeneratePayloadUseCase(payloadConfig: config, i2iPlan: inpaintPlan)()
+              .payload;
+      expect(infill['model'], inpaintModel);
+      expect(
+          (infill['parameters'] as Map)
+              .keys
+              .where((key) => key.toString().startsWith('director_reference_')),
+          isEmpty);
+      final img2img = GeneratePayloadUseCase(
+        payloadConfig: config,
+        i2iPlan: plainPlan,
+        preparedPreciseReferenceImages: ['prepared'],
+      )()
+          .payload;
+      expect(img2img['action'], 'img2img');
+      expect(img2img['parameters']['director_reference_images'], ['prepared']);
+
+      config.enhanceConfig.sourceModel = model;
+      config.paramConfig.model = 'nai-diffusion-4-5-full';
+      final enhance = GeneratePayloadUseCase(
+        payloadConfig: config,
+        i2iPlan: plainPlan,
+        enhanceOptions: const EnhanceRequestOptions(),
+        preparedPreciseReferenceImages: ['prepared'],
+      )()
+          .payload;
+      expect(enhance['model'], model);
+      expect(enhance['parameters']['director_reference_images'], ['prepared']);
+    });
+  }
+
+  test('V4.5 skips outfit items and resolves V5 settings at send time', () {
+    final config = buildPlainConfig();
+    final references = referenceSet();
+    config.preciseReferenceConfigList.addAll(references);
+    config.setPreciseReferenceEnabled(true);
+    final parameters = GeneratePayloadUseCase(payloadConfig: config)()
+        .payload['parameters'] as Map;
+    expect(captions(parameters), [
+      'character',
+      'character',
+      'character&style',
+      'character&style',
+      'style'
+    ]);
+    expect(parameters['director_reference_strength_values'], [0, 1, 1, 1, 1]);
+    expect(parameters['director_reference_secondary_strength_values'],
+        [0.5, 0, 0, 0, 0]);
+    expect(references[2].strength, 6.0);
+    expect(references.first.enabled, isTrue);
+  });
+
+  test('V5 Full Medium omits all Precise Reference fields', () {
+    final config = buildPlainConfig(model: 'nai-diffusion-5-full-medium');
+    config.preciseReferenceConfigList.add(referenceSet().first);
+    config.setPreciseReferenceEnabled(true);
+    final parameters = GeneratePayloadUseCase(payloadConfig: config)()
+        .payload['parameters'] as Map;
+    expect(
+        parameters.keys
+            .where((key) => key.toString().startsWith('director_reference_')),
+        isEmpty);
+  });
 
   test('V4 payload uses model-specific encoding and Information Extracted', () {
     final config = buildPlainConfig();
