@@ -74,13 +74,22 @@ class ParametersConfigViewmodel extends ChangeNotifier {
     notifyListeners();
   }
 
+  bool _isFixedBoundProfile(GenerationProfile boundProfile) {
+    if (mode != null) return mode == PromptMode.fixed;
+    if (!GetIt.I.isRegistered<PayloadConfig>()) return false;
+    final config = payloadConfig;
+    return identical(boundProfile, config.fixedProfile) ||
+        config.promptSchemes
+            .any((s) => identical(s.fixedProfile, boundProfile));
+  }
+
   setNegativePrompt(String value) {
     final boundProfile = profile;
     if (boundProfile != null) {
       PayloadConfig.writeNegativePromptToProfile(
         boundProfile,
         value,
-        isFixed: mode == PromptMode.fixed,
+        isFixed: _isFixedBoundProfile(boundProfile),
       );
     } else {
       payloadConfig.setNegativePromptFromString(value);

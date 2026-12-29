@@ -86,36 +86,39 @@ Future<void> showPromptModeSwitchDialog(
   var doNotAskAgain = false;
   final target = payloadConfig.generationTarget;
   final schemeName = payloadConfig.currentPromptScheme.name;
-  final currentText = switch (target) {
-    GenerationTarget.importedFixed =>
-      context.tr('prompt_mode_current_imported'),
-    GenerationTarget.schemeFixed => context.tr(
-        'prompt_mode_current_scheme',
-        namedArgs: {
-          'name': schemeName,
-          'mode': context.tr('prompt_mode_fixed'),
-        },
+  final (currentText, effectText) = switch (target) {
+    GenerationTarget.importedFixed => (
+        context.tr('prompt_mode_current_imported'),
+        context.tr(
+          'prompt_mode_switch_imported_to_random_effect',
+          namedArgs: {'name': schemeName},
+        ),
       ),
-    GenerationTarget.schemeRandom => context.tr(
-        'prompt_mode_current_scheme',
-        namedArgs: {
-          'name': schemeName,
-          'mode': context.tr('prompt_mode_random'),
-        },
+    GenerationTarget.schemeFixed => (
+        context.tr(
+          'prompt_mode_current_scheme',
+          namedArgs: {
+            'name': schemeName,
+            'mode': context.tr('prompt_mode_fixed'),
+          },
+        ),
+        context.tr(
+          'prompt_mode_switch_scheme_to_random_effect',
+          namedArgs: {'name': schemeName},
+        ),
       ),
-  };
-  final effectText = switch (target) {
-    GenerationTarget.importedFixed => context.tr(
-        'prompt_mode_switch_imported_to_random_effect',
-        namedArgs: {'name': schemeName},
-      ),
-    GenerationTarget.schemeFixed => context.tr(
-        'prompt_mode_switch_scheme_to_random_effect',
-        namedArgs: {'name': schemeName},
-      ),
-    GenerationTarget.schemeRandom => context.tr(
-        'prompt_mode_switch_scheme_to_fixed_effect',
-        namedArgs: {'name': schemeName},
+    GenerationTarget.schemeRandom => (
+        context.tr(
+          'prompt_mode_current_scheme',
+          namedArgs: {
+            'name': schemeName,
+            'mode': context.tr('prompt_mode_random'),
+          },
+        ),
+        context.tr(
+          'prompt_mode_switch_scheme_to_fixed_effect',
+          namedArgs: {'name': schemeName},
+        ),
       ),
   };
   final confirmed = await showDialog<bool>(

@@ -148,7 +148,8 @@ typedef _UpdateTouches = ({
   bool importedFixedInOps,
   bool legacyFixedInPartialPatch,
   bool importedFixedInPartialPatch,
-  bool replacedSchemesArray,
+  bool replacedSchemeEntryInOps,
+  bool removedFixedProfileInOps,
 });
 
 /// Every operation an agent can perform. The MCP and REST endpoints are thin
@@ -349,7 +350,7 @@ class AgentControlService {
   void _requireSchemesUntouched(
     Map<String, dynamic> before,
     Map<String, dynamic> after, {
-    bool replacedSchemesArray = false,
+    required _UpdateTouches touches,
   }) {
     final currentIndex = before['current_prompt_scheme'] as int;
     final beforeSchemes = before['prompt_schemes'] as List;
@@ -357,6 +358,10 @@ class AgentControlService {
     const allowedCurrentKeys = {'name', 'mode', 'fixed_profile'};
 
     bool isIntact() {
+      if (touches.replacedSchemeEntryInOps ||
+          touches.removedFixedProfileInOps) {
+        return false;
+      }
       if (after['current_prompt_scheme'] != currentIndex) return false;
       if (afterSchemes is! List ||
           afterSchemes.length != beforeSchemes.length) {
@@ -367,21 +372,28 @@ class AgentControlService {
         final afterEntry = afterSchemes[i];
         if (afterEntry is! Map) return false;
         if (afterEntry['name'] != beforeEntry['name']) return false;
+        if (!beforeEntry.keys.every(afterEntry.containsKey)) return false;
+        final beforeFixed = beforeEntry['fixed_profile'];
         final afterFixed = afterEntry['fixed_profile'];
         if (afterFixed is! Map) return false;
-        if (replacedSchemesArray &&
-            (afterFixed['prompt_config'] is! Map ||
-                afterFixed['negative_prompt_config'] is! Map ||
-                afterFixed['param_config'] is! Map)) {
-          return false;
+        const requiredProfileMaps = [
+          'prompt_config',
+          'negative_prompt_config',
+          'param_config',
+        ];
+        if (beforeFixed is Map) {
+          for (final key in requiredProfileMaps) {
+            if (beforeFixed.containsKey(key) && afterFixed[key] is! Map) {
+              return false;
+            }
+          }
+          if (!beforeFixed.keys.every(afterFixed.containsKey)) return false;
         }
         if (i == currentIndex) {
           if (!afterEntry.keys.every(allowedCurrentKeys.contains)) return false;
         } else {
-          if (afterEntry['prompt_config'] is! Map ||
-              afterEntry['negative_prompt_config'] is! Map ||
-              afterEntry['param_config'] is! Map) {
-            return false;
+          for (final key in requiredProfileMaps) {
+            if (afterEntry[key] is! Map) return false;
           }
         }
       }
@@ -436,7 +448,8 @@ class AgentControlService {
     var importedFixedInOps = false;
     var legacyFixedInPartialPatch = false;
     var importedFixedInPartialPatch = false;
-    var replacedSchemesArray = false;
+    var replacedSchemeEntryInOps = false;
+    var removedFixedProfileInOps = false;
 
     bool listSetsCurrentSchemeMode(Object? schemes) =>
         schemes is List &&
@@ -448,7 +461,6 @@ class AgentControlService {
       promptMode = patchMap.containsKey('prompt_mode');
       useImportedFixed = patchMap.containsKey('use_imported_fixed');
       if (patchMap.containsKey('prompt_schemes')) {
-        replacedSchemesArray = true;
         if (listSetsCurrentSchemeMode(patchMap['prompt_schemes'])) {
           schemeMode = true;
         }
@@ -481,15 +493,20 @@ class AgentControlService {
             importedFixedInOps = true;
           case 'prompt_schemes':
             if (tokens.length == 1) {
-              replacedSchemesArray = true;
               if (listSetsCurrentSchemeMode(raw['value'])) {
                 schemeMode = true;
               }
-            } else if (tokens.length == 2 &&
-                tokens[1] == '$currentIndex' &&
-                raw['value'] is Map &&
-                (raw['value'] as Map).containsKey('mode')) {
-              schemeMode = true;
+            } else if (tokens.length == 2) {
+              replacedSchemeEntryInOps = true;
+              if (tokens[1] == '$currentIndex' &&
+                  raw['value'] is Map &&
+                  (raw['value'] as Map).containsKey('mode')) {
+                schemeMode = true;
+              }
+            } else if (tokens.length == 3 &&
+                tokens[2] == 'fixed_profile' &&
+                (raw['op'] ?? 'set').toString() == 'remove') {
+              removedFixedProfileInOps = true;
             } else if (tokens.length >= 3 &&
                 tokens[1] == '$currentIndex' &&
                 tokens[2] == 'mode') {
@@ -507,7 +524,8 @@ class AgentControlService {
       importedFixedInOps: importedFixedInOps,
       legacyFixedInPartialPatch: legacyFixedInPartialPatch,
       importedFixedInPartialPatch: importedFixedInPartialPatch,
-      replacedSchemesArray: replacedSchemesArray,
+      replacedSchemeEntryInOps: replacedSchemeEntryInOps,
+      removedFixedProfileInOps: removedFixedProfileInOps,
     );
   }
 
@@ -1217,7 +1235,7 @@ class AgentControlService {
     _requireSchemesUntouched(
       before,
       edited,
-      replacedSchemesArray: touches.replacedSchemesArray,
+      touches: touches,
     );
     _translateAndValidateDualModeUpdate(
       before: before,

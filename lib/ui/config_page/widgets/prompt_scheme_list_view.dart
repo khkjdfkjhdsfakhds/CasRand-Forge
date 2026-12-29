@@ -441,32 +441,79 @@ class _PromptSchemeCardState extends State<_PromptSchemeCard>
   }
 
   Future<void> _delete() async {
+    if (isGenerationBusy()) {
+      showGenerationLockedError(context);
+      return;
+    }
     final confirmed = await showDialog<bool>(
       context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: Text(dialogContext.tr('prompt_scheme_delete')),
-        content: Text([
-          dialogContext.tr(
-            'prompt_scheme_delete_confirm',
-            namedArgs: {'name': widget.scheme.name},
-          ),
-          if (widget.isActive)
-            dialogContext.tr('prompt_scheme_delete_active_note'),
-        ].join('\n')),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(dialogContext).pop(false),
-            child: Text(dialogContext.tr('cancel')),
-          ),
-          FilledButton(
-            key: const Key('prompt-scheme-delete-confirm'),
-            onPressed: () => Navigator.of(dialogContext).pop(true),
-            child: Text(dialogContext.tr('delete')),
-          ),
-        ],
+      builder: (dialogContext) => ListenableBuilder(
+        listenable: generationBusyListenable(),
+        builder: (dialogContext, _) {
+          final locked = isGenerationBusy();
+          return AlertDialog(
+            title: Text(dialogContext.tr('prompt_scheme_delete')),
+            content: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 520),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text([
+                    dialogContext.tr(
+                      'prompt_scheme_delete_confirm',
+                      namedArgs: {'name': widget.scheme.name},
+                    ),
+                    if (widget.isActive)
+                      dialogContext.tr('prompt_scheme_delete_active_note'),
+                  ].join('\n')),
+                  if (locked) ...[
+                    const SizedBox(height: 12),
+                    Text(
+                      dialogContext.tr('prompt_scheme_locked_generating'),
+                      style: TextStyle(
+                        color: Theme.of(dialogContext).colorScheme.error,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(dialogContext).pop(false),
+                child: Text(dialogContext.tr('cancel')),
+              ),
+              Tooltip(
+                message: dialogContext.tr(
+                  locked ? 'prompt_scheme_locked_generating' : 'delete',
+                ),
+                child: FilledButton(
+                  key: const Key('prompt-scheme-delete-confirm'),
+                  onPressed: locked
+                      ? null
+                      : () {
+                          if (isGenerationBusy()) {
+                            Navigator.of(dialogContext).pop(false);
+                            if (mounted) showGenerationLockedError(context);
+                            return;
+                          }
+                          Navigator.of(dialogContext).pop(true);
+                        },
+                  child: Text(dialogContext.tr('delete')),
+                ),
+              ),
+            ],
+          );
+        },
       ),
     );
-    if (confirmed == true) widget.viewmodel.deletePromptScheme(widget.index);
+    if (confirmed != true || !mounted) return;
+    if (isGenerationBusy()) {
+      showGenerationLockedError(context);
+      return;
+    }
+    widget.viewmodel.deletePromptScheme(widget.index);
   }
 
   VoidCallback? get _moveUp => widget.canChange && widget.index > 0

@@ -1142,10 +1142,120 @@ void main() {
           ],
         }, code: 'use_scheme_tools');
         await expectRejected({
+          'operations': [
+            {
+              'op': 'remove',
+              'path': '/prompt_schemes/0/fixed_profile/prompt_config',
+            },
+          ],
+        }, code: 'use_scheme_tools');
+        await expectRejected({
+          'operations': [
+            {
+              'op': 'set',
+              'path': '/prompt_schemes/0/fixed_profile',
+              'value': <String, dynamic>{},
+            },
+          ],
+        }, code: 'use_scheme_tools');
+        await expectRejected({
+          'operations': [
+            {
+              'op': 'set',
+              'path': '/prompt_schemes/1/fixed_profile',
+              'value': <String, dynamic>{},
+            },
+          ],
+        }, code: 'use_scheme_tools');
+        await expectRejected({
+          'operations': [
+            {
+              'op': 'set',
+              'path': '/prompt_schemes/0/fixed_profile',
+              'value': {
+                'prompt_config':
+                    PayloadConfig.fixedPromptConfig('PARTIAL').toJson(),
+              },
+            },
+          ],
+        }, code: 'use_scheme_tools');
+        await expectRejected({
+          'operations': [
+            {
+              'op': 'set',
+              'path': '/prompt_schemes/0',
+              'value': {
+                'name': '方案 1',
+                'mode': 'fixed',
+                'fixed_profile': <String, dynamic>{},
+              },
+            },
+          ],
+        }, code: 'use_scheme_tools');
+        final validScheme0Fixed = deepCopyJson(
+          config.promptSchemes[0].fixedProfile.toJson(includeSaved: false),
+        );
+        final validScheme1 = deepCopyJson(
+          config.promptSchemes[1].toJson(current: false),
+        ) as Map<String, dynamic>;
+        await expectRejected({
+          'operations': [
+            {
+              'op': 'set',
+              'path': '/prompt_schemes/0',
+              'value': {
+                'name': '方案 1',
+                'mode': 'fixed',
+                'fixed_profile': validScheme0Fixed,
+              },
+            },
+          ],
+        }, code: 'use_scheme_tools');
+        await expectRejected({
           'patch': {
             'prompt_schemes': [
               {'name': '方案 1', 'mode': 'fixed'},
               {'name': 'b'},
+            ],
+          },
+        }, code: 'use_scheme_tools');
+        await expectRejected({
+          'patch': {
+            'prompt_schemes': [
+              {
+                'name': '方案 1',
+                'mode': 'fixed',
+                'fixed_profile': <String, dynamic>{},
+              },
+              validScheme1,
+            ],
+          },
+        }, code: 'use_scheme_tools');
+        await expectRejected({
+          'patch': {
+            'prompt_schemes': [
+              {
+                'name': '方案 1',
+                'fixed_profile': validScheme0Fixed,
+              },
+              validScheme1,
+            ],
+          },
+        }, code: 'use_scheme_tools');
+        await expectRejected({
+          'patch': {
+            'prompt_schemes': [
+              {
+                'name': '方案 1',
+                'mode': 'fixed',
+                'fixed_profile': {
+                  'prompt_config': validScheme0Fixed['prompt_config'],
+                  'negative_prompt_config':
+                      validScheme0Fixed['negative_prompt_config'],
+                  'param_config': validScheme0Fixed['param_config'],
+                },
+              },
+              validScheme1,
             ],
           },
         }, code: 'use_scheme_tools');

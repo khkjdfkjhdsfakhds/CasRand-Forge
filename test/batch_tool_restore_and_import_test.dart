@@ -770,6 +770,91 @@ void main() {
           ['A_RANDOM_NEG']);
     });
 
+    test(
+        'ParametersConfigViewmodel.setNegativePrompt infers fixed mode from bound profile when mode is omitted',
+        () async {
+      await GetIt.I.reset();
+      addTearDown(GetIt.I.reset);
+      final config = _fiveTargetConfig(); // Active: A_RANDOM
+      GetIt.I.registerSingleton(config);
+
+      // 1. Bound to scheme.fixedProfile without passing mode -> must write fixed (new PromptConfig)!
+      final prevSchemeFixedNeg =
+          config.promptSchemes[1].fixedProfile.negativePromptConfig;
+      final schemeFixedVm = ParametersConfigViewmodel(
+        profile: config.promptSchemes[1].fixedProfile,
+      );
+      addTearDown(schemeFixedVm.dispose);
+      schemeFixedVm.setNegativePrompt('INFERRED_B_FIXED_NEG');
+      expect(
+        identical(
+          config.promptSchemes[1].fixedProfile.negativePromptConfig,
+          prevSchemeFixedNeg,
+        ),
+        isFalse,
+      );
+      expect(prevSchemeFixedNeg.strs, ['B_FIXED_NEG']);
+      expect(
+        config.promptSchemes[1].fixedProfile.negativePromptConfig.strs,
+        ['INFERRED_B_FIXED_NEG'],
+      );
+      expect(
+        config.promptSchemes[1].fixedProfile.paramConfig.negativePrompt,
+        'INFERRED_B_FIXED_NEG',
+      );
+
+      // 2. Bound to imported fixedProfile without passing mode -> must write fixed!
+      final prevImportedNeg = config.fixedProfile.negativePromptConfig;
+      final importedVm = ParametersConfigViewmodel(
+        profile: config.fixedProfile,
+      );
+      addTearDown(importedVm.dispose);
+      importedVm.setNegativePrompt('INFERRED_IMPORTED_NEG');
+      expect(
+        identical(config.fixedProfile.negativePromptConfig, prevImportedNeg),
+        isFalse,
+      );
+      expect(prevImportedNeg.strs, ['IMPORTED_NEG']);
+      expect(config.fixedProfile.negativePromptConfig.strs,
+          ['INFERRED_IMPORTED_NEG']);
+      expect(config.fixedProfile.paramConfig.negativePrompt,
+          'INFERRED_IMPORTED_NEG');
+
+      // 3. Bound to scheme random profile without passing mode -> writes random (in-place)!
+      final prevRandomNeg =
+          config.promptSchemes[1].profile.negativePromptConfig;
+      final randomVm = ParametersConfigViewmodel(
+        profile: config.promptSchemes[1].profile,
+      );
+      addTearDown(randomVm.dispose);
+      randomVm.setNegativePrompt('INFERRED_B_RANDOM_NEG');
+      expect(
+        identical(
+          config.promptSchemes[1].profile.negativePromptConfig,
+          prevRandomNeg,
+        ),
+        isTrue,
+      );
+      expect(prevRandomNeg.strs, ['INFERRED_B_RANDOM_NEG']);
+
+      // 4. Explicit mode != null stays authoritative over profile identity.
+      final prevExplicitOverrideNeg =
+          config.promptSchemes[1].profile.negativePromptConfig;
+      final explicitFixedVm = ParametersConfigViewmodel(
+        profile: config.promptSchemes[1].profile,
+        mode: PromptMode.fixed,
+      );
+      addTearDown(explicitFixedVm.dispose);
+      explicitFixedVm.setNegativePrompt('EXPLICIT_FIXED_NEG');
+      expect(
+        identical(
+          config.promptSchemes[1].profile.negativePromptConfig,
+          prevExplicitOverrideNeg,
+        ),
+        isFalse,
+      );
+    });
+
     testWidgets(
         'PromptTabViewmodel & PromptTabContent support bound fixed profile, banner flag, shared saved configs, and KeyedSubtree switch',
         (tester) async {

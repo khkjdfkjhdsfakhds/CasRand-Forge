@@ -285,10 +285,6 @@ class PayloadConfig extends ChangeNotifier {
   bool get usingImportedFixedProfile => _usingImportedFixedProfile;
   int get importedFixedRevision => _importedFixedRevision;
 
-  void bumpImportedFixedRevision() {
-    _importedFixedRevision++;
-  }
-
   GenerationTarget get generationTarget {
     if (_usingImportedFixedProfile) return GenerationTarget.importedFixed;
     return currentPromptScheme.mode == PromptMode.fixed
@@ -1234,17 +1230,13 @@ class PayloadConfig extends ChangeNotifier {
     return true;
   }
 
-  int importMetadataToFixedProfile(
-    Map<String, dynamic> metadata, {
+  (GenerationProfile, int) _buildImportedFixedProfileFromMetadata({
+    required GenerationProfile baseProfile,
+    required Map<String, dynamic> metadata,
     String? prompt,
     String? model,
   }) {
-    if (!_hasRecognizedMetadataKeys(metadata) &&
-        prompt == null &&
-        (model == null || model.isEmpty)) {
-      return 0;
-    }
-    final working = fixedProfile.copy();
+    final working = baseProfile.copy();
     final importedModel =
         model?.isNotEmpty == true ? model! : working.paramConfig.model;
     working.paramConfig = _metadataDefaultsForModel(importedModel);
@@ -1288,6 +1280,25 @@ class PayloadConfig extends ChangeNotifier {
     } else {
       working.characterConfigList = [];
     }
+    return (working, loadedCount);
+  }
+
+  int importMetadataToFixedProfile(
+    Map<String, dynamic> metadata, {
+    String? prompt,
+    String? model,
+  }) {
+    if (!_hasRecognizedMetadataKeys(metadata) &&
+        prompt == null &&
+        (model == null || model.isEmpty)) {
+      return 0;
+    }
+    final (working, loadedCount) = _buildImportedFixedProfileFromMetadata(
+      baseProfile: fixedProfile,
+      metadata: metadata,
+      prompt: prompt,
+      model: model,
+    );
     if (loadedCount == 0) return 0;
     fixedProfile = working;
     _usingImportedFixedProfile = true;
@@ -1295,6 +1306,48 @@ class PayloadConfig extends ChangeNotifier {
     _syncSettingsWithActiveProfile();
     notifyListeners();
     return loadedCount;
+  }
+
+  /// Commits a prepared batch-tool snapshot to the independent imported fixed
+  /// area, increments [importedFixedRevision], and activates [snapshot] while
+  /// preserving imported-area sizes, scheduling, and saved templates.
+  void applyImportedFixedBatchSnapshot(
+    BatchToolSnapshot snapshot, {
+    required String promptText,
+    Map<String, dynamic>? promptMetadata,
+  }) {
+    if (promptMetadata != null) {
+      final previous = fixedProfile;
+      final previousSizes =
+          List<GenerationSize>.from(previous.paramConfig.sizes);
+      final sanitizedMetadata = Map<String, dynamic>.from(promptMetadata)
+        ..remove('width')
+        ..remove('height');
+      final (working, loadedCount) = _buildImportedFixedProfileFromMetadata(
+        baseProfile: previous,
+        metadata: sanitizedMetadata,
+        prompt: promptText,
+        model: snapshot.parameters.model,
+      );
+      if (loadedCount > 0) {
+        if (previousSizes.isNotEmpty) {
+          working.paramConfig.sizes = previousSizes;
+        }
+        // Sending image parameters must preserve destination scheduling and
+        // saved configs rather than carrying anything else across.
+        working
+          ..generationCount = previous.generationCount
+          ..generationIntervalSec = previous.generationIntervalSec
+          ..lockToAllCombinations = previous.lockToAllCombinations
+          ..savedPromptConfigList = previous.savedPromptConfigList
+          ..paramConfig.randomSeed = true;
+        fixedProfile = working;
+      }
+    } else {
+      fixedProfile.rootPromptConfig = fixedPromptConfig(promptText);
+    }
+    _importedFixedRevision++;
+    activateBatchTool(snapshot);
   }
 
   MetadataImportAvailability metadataImportAvailability(

@@ -233,8 +233,12 @@ class ConfigPageViewmodel extends ChangeNotifier {
     _saveAfterFrame();
   }
 
-  void deletePromptScheme(int index) {
-    if (!canDeletePromptScheme) return;
+  bool deletePromptScheme(int index) {
+    if (!canDeletePromptScheme ||
+        index < 0 ||
+        index >= payloadConfig.promptSchemes.length) {
+      return false;
+    }
     final scheme = payloadConfig.promptSchemes[index];
     final removed = scheme.name;
     payloadConfig.deletePromptScheme(index);
@@ -243,6 +247,7 @@ class ConfigPageViewmodel extends ChangeNotifier {
     _lastNameByScheme.remove(scheme);
     _knownNames = Set<String>.from(_knownNames)..remove(removed);
     _saveAfterFrame();
+    return true;
   }
 
   PromptSchemeNameError? validatePromptSchemeName(

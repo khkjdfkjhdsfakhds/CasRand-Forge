@@ -450,37 +450,11 @@ class GenerationPageViewmodel extends ChangeNotifier {
           fingerprint != _generationRetryFingerprint()) {
         return false;
       }
-      if (promptMetadata != null) {
-        final previousSizes =
-            List<GenerationSize>.from(owner.fixedProfile.paramConfig.sizes);
-        final sanitizedMetadata = Map<String, dynamic>.from(promptMetadata)
-          ..remove('width')
-          ..remove('height');
-        final imported = _toolPromptConfig(snapshot, owner);
-        imported.importMetadataToFixedProfile(sanitizedMetadata,
-            prompt: promptText, model: snapshot.parameters.model);
-        if (previousSizes.isNotEmpty) {
-          imported.fixedProfile.paramConfig.sizes = previousSizes;
-        }
-        // Sending image parameters must preserve destination scheduling and
-        // saved configs rather than carrying the source mode's library across.
-        imported.fixedProfile.generationCount =
-            owner.fixedProfile.generationCount;
-        imported.fixedProfile.generationIntervalSec =
-            owner.fixedProfile.generationIntervalSec;
-        imported.fixedProfile.lockToAllCombinations =
-            owner.fixedProfile.lockToAllCombinations;
-        imported.fixedProfile.savedPromptConfigList =
-            owner.fixedProfile.savedPromptConfigList;
-        owner.fixedProfile = imported.fixedProfile;
-        owner.fixedProfile.paramConfig.randomSeed = true;
-        owner.bumpImportedFixedRevision();
-      } else {
-        owner.fixedProfile.rootPromptConfig =
-            PayloadConfig.fixedPromptConfig(promptText);
-        owner.bumpImportedFixedRevision();
-      }
-      owner.activateBatchTool(snapshot);
+      owner.applyImportedFixedBatchSnapshot(
+        snapshot,
+        promptText: promptText,
+        promptMetadata: promptMetadata,
+      );
       _cachedPayloadResult = null;
       _cachedI2iBatch = null;
       _costEstimateKey = null;

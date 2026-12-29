@@ -1937,6 +1937,35 @@ void main() {
       expect(button(tester, 0, 'prompt-scheme-delete').onPressed, isNull);
     });
 
+    testWidgets(
+        'open delete confirm dialog disables confirm and blocks deletion if generation starts',
+        (tester) async {
+      await pumpPage(tester);
+
+      await tapAndSettle(tester, keyIn(1, 'prompt-scheme-delete'));
+      final confirmFinder =
+          find.byKey(const Key('prompt-scheme-delete-confirm'));
+      expect(tester.widget<FilledButton>(confirmFinder).onPressed, isNotNull);
+
+      GetIt.I<CommandStatus>().isGenerationActive.value = true;
+      await tester.pump();
+
+      expect(tester.widget<FilledButton>(confirmFinder).onPressed, isNull);
+      expect(
+        find.text(translations['prompt_scheme_locked_generating'] as String),
+        findsOneWidget,
+      );
+
+      await tester.tap(confirmFinder);
+      await tester.pump();
+      expect(config.promptSchemes, hasLength(2));
+      expect(find.byType(AlertDialog), findsOneWidget);
+
+      await tapAndSettle(tester, find.text('Cancel'));
+      expect(config.promptSchemes, hasLength(2));
+      GetIt.I<CommandStatus>().isGenerationActive.value = false;
+    });
+
     testWidgets('generation locks scheme changes until it ends',
         (tester) async {
       await pumpPage(tester);
@@ -2872,11 +2901,20 @@ void main() {
       vm.setPromptSchemeMode(0, PromptMode.fixed);
       vm.activatePromptScheme(0);
       final lockedSave = vm.saveImportedFixedAsScheme('Blocked');
+      final lockedDelete = vm.deletePromptScheme(0);
       await tester.pump();
       expect(lockedSave, isNull);
+      expect(lockedDelete, isFalse);
+      expect(config.promptSchemes, hasLength(3));
       expect(config.promptSchemes[0].mode, PromptMode.random);
       expect(config.usingImportedFixedProfile, isTrue);
       expect(store.saveCount, 3);
+
+      GetIt.instance<CommandStatus>().isGenerationActive.value = false;
+      expect(vm.deletePromptScheme(2), isTrue);
+      await tester.pump();
+      expect(config.promptSchemes, hasLength(2));
+      expect(store.saveCount, 4);
     });
   });
 }
