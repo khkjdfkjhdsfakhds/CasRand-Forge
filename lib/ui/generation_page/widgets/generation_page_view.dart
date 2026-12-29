@@ -11,7 +11,6 @@ import 'package:nai_casrand/data/models/navigation_request.dart';
 import 'package:nai_casrand/ui/core/utils/flushbar.dart';
 import 'package:nai_casrand/ui/core/utils/generation_lock.dart';
 import 'package:nai_casrand/ui/core/widgets/fixed_tooltip_fab.dart';
-import 'package:nai_casrand/ui/core/widgets/prompt_mode_switch_button.dart';
 import 'package:nai_casrand/ui/generation_page/widgets/classic_info_card.dart';
 import 'package:nai_casrand/ui/generation_page/widgets/generation_settings_view.dart';
 import 'package:nai_casrand/ui/generation_page/widgets/info_card.dart';
@@ -168,13 +167,6 @@ class _GenerationPageViewState extends State<GenerationPageView> {
             tooltip: tr('generation_settings'),
             icon: const Icon(Icons.handyman_outlined),
             label: Text(tr('generation_settings')),
-          ),
-          const SizedBox(height: 12.0),
-          PromptModeSwitchButton(
-            payloadConfig: viewmodel.payloadConfig,
-            onChanged: viewmodel.promptModeChanged,
-            heroTag: 'gpfab-mode',
-            generationViewmodel: viewmodel,
           ),
           const SizedBox(height: 12.0),
           _buildGenerationFab(context),

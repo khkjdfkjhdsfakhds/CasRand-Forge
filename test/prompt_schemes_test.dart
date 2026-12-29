@@ -2306,25 +2306,23 @@ void main() {
     });
 
     testWidgets(
-        'page floating Saved Configs FAB always opens shared templates and Import FAB locks during generation',
+        'page renders only the Saved Configs FAB and always opens shared templates',
         (tester) async {
       await pumpPage(tester);
       config.setPromptSchemeMode(1, PromptMode.fixed);
       await tester.pumpAndSettle();
 
-      // Import FAB locks when generating/stopping.
-      FloatingActionButton importFab() => tester.widget<FloatingActionButton>(
-            find.byWidgetPredicate(
-              (w) =>
-                  w is FloatingActionButton && w.heroTag == 'config-fab-import',
-            ),
-          );
-      expect(importFab().onPressed, isNotNull);
-      GetIt.I<CommandStatus>().isGenerationActive.value = true;
-      await tester.pump();
-      expect(importFab().onPressed, isNull);
-      GetIt.I<CommandStatus>().isGenerationActive.value = false;
-      await tester.pump();
+      // Mode switch and image metadata import FABs are removed cleanly.
+      expect(
+        find.byWidgetPredicate(
+          (w) =>
+              w is FloatingActionButton &&
+              (w.heroTag == 'config-fab-mode' ||
+                  w.heroTag == 'config-fab-import'),
+        ),
+        findsNothing,
+      );
+      expect(find.byType(FloatingActionButton), findsOneWidget);
 
       // Saved Configs FAB opens sharedSavedPromptConfigList even while in fixed mode!
       await tester.tap(

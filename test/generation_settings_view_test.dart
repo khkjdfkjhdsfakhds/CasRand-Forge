@@ -22,6 +22,7 @@ import 'package:nai_casrand/data/models/settings.dart';
 import 'package:nai_casrand/data/use_cases/autocrop_planner.dart';
 import 'package:nai_casrand/ui/config_page/view_models/config_page_viewmodel.dart';
 import 'package:nai_casrand/ui/config_page/widgets/config_page_view.dart';
+import 'package:nai_casrand/ui/core/widgets/prompt_mode_switch_button.dart';
 import 'package:nai_casrand/ui/generation_page/view_models/generation_page_viewmodel.dart';
 import 'package:nai_casrand/ui/generation_page/widgets/generation_page_view.dart';
 import 'package:nai_casrand/ui/generation_page/widgets/generation_settings_view.dart';
@@ -385,7 +386,9 @@ void main() {
     expect(find.text('Interval between batches (seconds)'), findsNothing);
   });
 
-  testWidgets('prompt mode button explains and preserves both profiles', (
+  testWidgets(
+      'prompt mode button is omitted on generation page and preserves both profiles',
+      (
     tester,
   ) async {
     final config = GetIt.I<PayloadConfig>();
@@ -394,9 +397,24 @@ void main() {
     config.randomProfile.paramConfig.steps = 17;
     config.currentPromptScheme.fixedProfile.paramConfig.steps = 31;
 
+    final vm = GenerationPageViewmodel();
     await tester.pumpWidget(
       localizedApp(
-        GenerationPageView(viewmodel: GenerationPageViewmodel()),
+        GenerationPageView(viewmodel: vm),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('prompt-mode-switch')), findsNothing);
+
+    await tester.pumpWidget(
+      localizedApp(
+        Scaffold(
+          floatingActionButton: PromptModeSwitchButton(
+            payloadConfig: config,
+            onChanged: vm.promptModeChanged,
+            generationViewmodel: vm,
+          ),
+        ),
       ),
     );
     await tester.pumpAndSettle();
@@ -434,9 +452,16 @@ void main() {
     config.renamePromptScheme(0, 'My Main Scheme');
     config.setPromptSchemeMode(0, PromptMode.fixed);
 
+    final vm = GenerationPageViewmodel();
     await tester.pumpWidget(
       localizedApp(
-        GenerationPageView(viewmodel: GenerationPageViewmodel()),
+        Scaffold(
+          floatingActionButton: PromptModeSwitchButton(
+            payloadConfig: config,
+            onChanged: vm.promptModeChanged,
+            generationViewmodel: vm,
+          ),
+        ),
       ),
     );
     await tester.pumpAndSettle();

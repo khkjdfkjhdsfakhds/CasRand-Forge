@@ -197,10 +197,12 @@ void main() {
     expect(find.text('Img2Img Parameters'), findsOneWidget);
   });
 
-  testWidgets('V5 Inpaint warns about ignored Precise References', (tester) async {
+  testWidgets('V5 Inpaint warns about ignored Precise References',
+      (tester) async {
     final payload = GetIt.I<PayloadConfig>();
     payload.paramConfig.model = 'nai-diffusion-5-curated';
-    payload.i2iConfig.setPreparedImage(solidPng(128, 128), width: 128, height: 128);
+    payload.i2iConfig
+        .setPreparedImage(solidPng(128, 128), width: 128, height: 128);
     payload.preciseReferenceConfigList.add(
       PreciseReferenceConfig(imageB64: 'test', fileName: 'reference.png'),
     );
@@ -208,10 +210,12 @@ void main() {
     final viewmodel = I2iPageViewmodel();
     await tester.pumpWidget(localizedApp(I2iPageView(viewmodel: viewmodel)));
     await tester.pumpAndSettle();
-    final warning = find.textContaining('V5 Inpainting skips Precise Reference images');
+    final warning =
+        find.textContaining('V5 Inpainting skips Precise Reference images');
     expect(warning, findsNothing);
 
-    viewmodel.setMask(null, [], focusFrame: const CropRect(x: 0, y: 0, w: 64, h: 64));
+    viewmodel.setMask(null, [],
+        focusFrame: const CropRect(x: 0, y: 0, w: 64, h: 64));
     await tester.pumpAndSettle();
     expect(warning, findsOneWidget);
   });
@@ -621,10 +625,10 @@ void main() {
 
     expect(find.byKey(const Key('generate-prompt-fab')), findsNothing);
     expect(find.byKey(const Key('advanced-features-fab')), findsNothing);
+    expect(find.byKey(const Key('prompt-mode-switch')), findsNothing);
 
     final actionKeys = [
       const Key('generation-settings-fab'),
-      const Key('prompt-mode-switch'),
       const Key('generation-toggle-fab'),
     ];
     final collapsedWidths =

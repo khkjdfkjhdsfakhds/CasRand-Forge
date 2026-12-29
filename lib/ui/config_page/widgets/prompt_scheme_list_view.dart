@@ -3,13 +3,10 @@ import 'dart:math' as math;
 import 'package:easy_localization/easy_localization.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
-import 'package:get_it/get_it.dart';
 import 'package:nai_casrand/data/models/generation_profile.dart';
 import 'package:nai_casrand/ui/config_page/view_models/config_page_viewmodel.dart';
 import 'package:nai_casrand/ui/core/utils/flushbar.dart';
 import 'package:nai_casrand/ui/core/utils/generation_lock.dart';
-import 'package:nai_casrand/ui/core/widgets/prompt_mode_switch_button.dart';
-import 'package:nai_casrand/ui/generation_page/view_models/generation_page_viewmodel.dart';
 import 'package:nai_casrand/ui/navigation/widgets/image_import_area.dart';
 import 'package:nai_casrand/ui/parameters_config/view_models/parameters_config_viewmodel.dart';
 import 'package:nai_casrand/ui/parameters_config/widgets/parameters_conifg_view.dart';
@@ -219,7 +216,7 @@ class _PromptSchemeListViewState extends State<PromptSchemeListView> {
               child: ListView.builder(
                 key: const PageStorageKey('prompt-scheme-list'),
                 controller: _scrollController,
-                padding: const EdgeInsets.fromLTRB(8, 8, 8, 232),
+                padding: const EdgeInsets.fromLTRB(8, 8, 8, 96),
                 itemCount: schemes.length + 3,
                 findChildIndexCallback: (key) {
                   if (key is ObjectKey) {
@@ -296,53 +293,15 @@ class _PageButtons extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final generationViewmodel = GetIt.I.isRegistered<GenerationPageViewmodel>()
-        ? GetIt.I<GenerationPageViewmodel>()
-        : null;
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      mainAxisAlignment: MainAxisAlignment.end,
-      children: [
-        PromptModeSwitchButton(
-          payloadConfig: viewmodel.payloadConfig,
-          onChanged: () {},
-          heroTag: 'config-fab-mode',
-          generationViewmodel: generationViewmodel,
-        ),
-        const SizedBox(height: 20),
-        FloatingActionButton(
-          heroTag: 'config-fab-saved',
-          tooltip: tr('manage_saved_configs'),
-          onPressed: () => openSavedConfigList(
-            context,
-            viewmodel.activePromptViewmodel,
-            configList: viewmodel.payloadConfig.sharedSavedPromptConfigList,
-          ),
-          child: const Icon(Icons.format_list_bulleted),
-        ),
-        const SizedBox(height: 20),
-        ListenableBuilder(
-          listenable: generationBusyListenable(generation: generationViewmodel),
-          builder: (context, _) {
-            final locked = isGenerationBusy(generation: generationViewmodel);
-            return FloatingActionButton(
-              heroTag: 'config-fab-import',
-              tooltip: tr(
-                locked
-                    ? 'prompt_scheme_locked_generating'
-                    : 'import_metadata_from_image',
-              ),
-              onPressed: locked
-                  ? null
-                  : () => showImportMetadataDialog(
-                        context,
-                        viewmodel.activeParametersViewmodel,
-                      ),
-              child: const Icon(Icons.image_outlined),
-            );
-          },
-        ),
-      ],
+    return FloatingActionButton(
+      heroTag: 'config-fab-saved',
+      tooltip: tr('manage_saved_configs'),
+      onPressed: () => openSavedConfigList(
+        context,
+        viewmodel.activePromptViewmodel,
+        configList: viewmodel.payloadConfig.sharedSavedPromptConfigList,
+      ),
+      child: const Icon(Icons.format_list_bulleted),
     );
   }
 }
