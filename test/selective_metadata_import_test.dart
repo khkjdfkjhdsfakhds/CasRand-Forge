@@ -642,6 +642,113 @@ void main() {
         model: null,
       ),
       (
+        label: 'empty character object',
+        metadata: {
+          'characterPrompts': [<String, dynamic>{}]
+        },
+        model: null,
+      ),
+      (
+        label: 'non-string character prompt and uc types',
+        metadata: {
+          'characterPrompts': [
+            {'prompt': 123, 'uc': <String, dynamic>{}},
+          ]
+        },
+        model: null,
+      ),
+      (
+        label: 'valid character prompt with non-string uc',
+        metadata: {
+          'characterPrompts': [
+            {'prompt': 'girl', 'uc': <String, dynamic>{}},
+          ]
+        },
+        model: null,
+      ),
+      (
+        label: 'character with invalid center coordinates',
+        metadata: {
+          'characterPrompts': [
+            {
+              'prompt': 'girl',
+              'center': {'x': 'bad', 'y': 0.5}
+            },
+          ]
+        },
+        model: null,
+      ),
+      (
+        label: 'character with non-list centers',
+        metadata: {
+          'characterPrompts': [
+            {'prompt': 'girl', 'centers': 'bad'},
+          ]
+        },
+        model: null,
+      ),
+      (
+        label: 'v4 empty char_captions object',
+        metadata: {
+          'v4_prompt': {
+            'caption': {
+              'char_captions': [<String, dynamic>{}],
+            },
+          },
+        },
+        model: null,
+      ),
+      (
+        label: 'v4 non-string char_caption',
+        metadata: {
+          'v4_prompt': {
+            'caption': {
+              'char_captions': [
+                {'char_caption': 123}
+              ],
+            },
+          },
+        },
+        model: null,
+      ),
+      (
+        label: 'v4 non-string negative char_caption',
+        metadata: {
+          'v4_prompt': {
+            'caption': {
+              'char_captions': [
+                {'char_caption': 'girl'}
+              ],
+            },
+          },
+          'v4_negative_prompt': {
+            'caption': {
+              'char_captions': [
+                {'char_caption': 456}
+              ],
+            },
+          },
+        },
+        model: null,
+      ),
+      (
+        label: 'non-string base input and uc',
+        metadata: {'input': 123, 'uc': <String, dynamic>{}},
+        model: null,
+      ),
+      (
+        label: 'v4 non-string base_caption',
+        metadata: {
+          'v4_prompt': {
+            'caption': {'base_caption': 123}
+          },
+          'v4_negative_prompt': {
+            'caption': {'base_caption': 456}
+          },
+        },
+        model: null,
+      ),
+      (
         label: 'empty sizes list',
         metadata: {'sizes': <dynamic>[]},
         model: null,
@@ -780,5 +887,130 @@ void main() {
       greaterThan(0),
     );
     expect(config.fixedProfile.characterConfigList, isEmpty);
+  });
+
+  test('mixed valid and invalid character lists keep only valid entries', () {
+    final config = _config();
+
+    final loaded = config.importMetadataSelectively(
+      const {
+        'characterPrompts': [
+          <String, dynamic>{},
+          {'prompt': 123, 'uc': <String, dynamic>{}},
+          'not-a-map',
+          {'prompt': 'valid girl', 'uc': 'valid uc'},
+          {'char_caption': ''},
+          {'uc': 'only uc'},
+          {
+            'prompt': 'bad coords',
+            'center': {'x': 0.5}
+          },
+          {
+            'prompt': 'bad uc',
+            'uc': ['list']
+          },
+        ],
+      },
+      options: const MetadataImportOptions(
+        prompt: false,
+        undesiredContent: false,
+        characters: true,
+        settings: false,
+        seed: false,
+      ),
+    );
+
+    expect(loaded, greaterThan(0));
+    final characters = config.fixedProfile.characterConfigList;
+    expect(characters, hasLength(3));
+    expect(characters[0].positivePromptConfig.strs, ['valid girl']);
+    expect(characters[0].negativePromptConfig.strs, ['valid uc']);
+    expect(characters[1].positivePromptConfig.strs, isEmpty);
+    expect(characters[1].negativePromptConfig.strs, isEmpty);
+    expect(characters[2].positivePromptConfig.strs, isEmpty);
+    expect(characters[2].negativePromptConfig.strs, ['only uc']);
+  });
+
+  test(
+      'append-mode selective import with only absent categories is a strict no-op',
+      () {
+    final samples = <({
+      String label,
+      Map<String, dynamic> metadata,
+      MetadataImportOptions options
+    })>[
+      (
+        label: 'settings-only source with prompt/uc/characters/seed append',
+        metadata: {'steps': 28},
+        options: const MetadataImportOptions(
+          prompt: true,
+          undesiredContent: true,
+          characters: true,
+          settings: false,
+          seed: true,
+          append: true,
+        ),
+      ),
+      (
+        label: 'prompt-only source with uc/characters/settings/seed append',
+        metadata: {'input': 'new prompt'},
+        options: const MetadataImportOptions(
+          prompt: false,
+          undesiredContent: true,
+          characters: true,
+          settings: true,
+          seed: true,
+          append: true,
+        ),
+      ),
+      (
+        label: 'empty string and empty character list in append mode',
+        metadata: {'input': '', 'characterPrompts': <Object>[]},
+        options: const MetadataImportOptions(
+          prompt: true,
+          undesiredContent: true,
+          characters: true,
+          settings: false,
+          seed: false,
+          append: true,
+        ),
+      ),
+    ];
+
+    for (final sample in samples) {
+      final config = _config()
+        ..i2iEnabled = true
+        ..vibeEnabled = true
+        ..preciseReferenceEnabled = true;
+      config.fixedProfile.characterConfigList = [
+        CharacterConfig(
+          positions: const [],
+          positivePromptConfig: PayloadConfig.fixedPromptConfig('keep char'),
+          negativePromptConfig:
+              PayloadConfig.fixedPromptConfig('keep char neg', negative: true),
+          gender: CharacterConfig.genderUnset,
+          enabled: true,
+        ),
+      ];
+      final fixedBefore = config.fixedProfile.toJson();
+      final revBefore = config.importedFixedRevision;
+      var notifications = 0;
+      config.addListener(() => notifications++);
+
+      final loaded = config.importMetadataSelectively(
+        sample.metadata,
+        options: sample.options,
+      );
+
+      expect(loaded, 0, reason: sample.label);
+      expect(config.generationTarget, GenerationTarget.schemeRandom,
+          reason: sample.label);
+      expect(config.importedFixedRevision, revBefore, reason: sample.label);
+      expect(notifications, 0, reason: sample.label);
+      expect(config.fixedProfile.toJson(), fixedBefore, reason: sample.label);
+      expect(config.i2iEnabled, isTrue, reason: sample.label);
+      expect(config.vibeEnabled, isTrue, reason: sample.label);
+      expect(config.preciseReferenceEnabled, isTrue, reason: sample.label);
+    }
   });
 }

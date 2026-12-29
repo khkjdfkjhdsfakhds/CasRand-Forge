@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:math';
 
 import 'package:easy_localization/easy_localization.dart';
 import 'package:flutter/material.dart';
@@ -6,10 +8,12 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:get_it/get_it.dart';
+import 'package:image/image.dart' as img;
 import 'package:nai_casrand/core/constants/parameters.dart';
 import 'package:nai_casrand/data/models/character_config.dart';
 import 'package:nai_casrand/data/models/command_status.dart';
 import 'package:nai_casrand/data/models/generation_profile.dart';
+import 'package:nai_casrand/data/models/image_handoff_coordinator.dart';
 import 'package:nai_casrand/data/models/metadata_import_options.dart';
 import 'package:nai_casrand/data/models/navigation_request.dart';
 import 'package:nai_casrand/data/models/param_config.dart';
@@ -23,6 +27,8 @@ import 'package:nai_casrand/ui/config_page/view_models/config_page_viewmodel.dar
 import 'package:nai_casrand/ui/config_page/widgets/config_page_view.dart';
 import 'package:nai_casrand/ui/core/widgets/medium_effort_notice.dart';
 import 'package:nai_casrand/ui/generation_page/view_models/generation_page_viewmodel.dart';
+import 'package:nai_casrand/ui/navigation/view_models/metadata_drop_area_viewmodel.dart';
+import 'package:nai_casrand/ui/navigation/widgets/image_import_dialog.dart';
 import 'package:nai_casrand/ui/parameters_config/widgets/parameters_conifg_view.dart';
 import 'package:nai_casrand/ui/prompt_config/widgets/prompt_config_view.dart';
 import 'package:nai_casrand/ui/prompt_config/widgets/prompt_search_replace_bar.dart';
@@ -1370,14 +1376,45 @@ void main() {
         }
       }
 
+      final seqIndex = Map<Object, int>.identity();
+      final seqRepeat = Map<Object, int>.identity();
+
+      String? frozenEntryText(String entry) {
+        final promptLines = entry
+            .split(RegExp(r'\r?\n'))
+            .where((line) => !line.trimLeft().startsWith('#'))
+            .toList(growable: false);
+        if (!promptLines.any((line) => line.trim().isNotEmpty)) return null;
+        return promptLines.join('\n');
+      }
+
+      String addFrozenBrackets(
+          String s, Map<String, dynamic> node, Random rng) {
+        final upper = (node['randomBracketsUpper'] as num?)?.toInt() ?? 0;
+        final lower = (node['randomBracketsLower'] as num?)?.toInt() ?? 0;
+        var n = lower + rng.nextInt(upper - lower + 1);
+        final left = n < 0 ? '[' : '{';
+        final right = n < 0 ? ']' : '}';
+        n = n.abs();
+        return '${left * n}$s${right * n}';
+      }
+
       String joinFrozenPrompt(
         Map<String, dynamic>? node,
-        List<Map<String, dynamic>> savedTemplates,
-      ) {
+        List<Map<String, dynamic>> savedTemplates, {
+        Random? rng,
+        Map<Object, int>? customSeqIndex,
+        Map<Object, int>? customSeqRepeat,
+      }) {
         if (node == null || node['enabled'] == false) return '';
+        final activeSeqIndex = customSeqIndex ?? seqIndex;
+        final activeSeqRepeat = customSeqRepeat ?? seqRepeat;
+        final random = rng ?? Random(0);
+        final type = node['type'] as String? ?? 'str';
         final method = node['selectionMethod'] as String? ?? 'all';
-        final strs =
-            (node['strs'] as List<dynamic>? ?? const []).whereType<String>();
+        final shuffled = node['shuffled'] == true;
+        final numLimit = max(1, (node['num'] as num?)?.toInt() ?? 1);
+        final prob = (node['prob'] as num?)?.toDouble() ?? 0.0;
         final refPattern = RegExp(
           r'__([\p{L}0-9_\-（）().\u4e00-\u9fff\uff00-\uffef]+?)__',
           unicode: true,
@@ -1386,26 +1423,83 @@ void main() {
           return text.replaceAllMapped(refPattern, (m) {
             for (final t in savedTemplates) {
               if (t['comment'] == m[1]) {
-                return joinFrozenPrompt(t, const []);
+                return joinFrozenPrompt(t, const [], rng: random);
               }
             }
             return m[0]!;
           });
         }
 
-        final parts = <String>[
-          for (final s in strs)
-            if (s.isNotEmpty) expandRefs(s),
-          for (final child in (node['prompts'] as List<dynamic>? ?? const [])
-              .whereType<Map<String, dynamic>>())
-            if (joinFrozenPrompt(child, savedTemplates).isNotEmpty)
-              joinFrozenPrompt(child, savedTemplates),
+        final candidates = <dynamic>[
+          if (type == 'str')
+            for (final s in (node['strs'] as List<dynamic>? ?? const [])
+                .whereType<String>())
+              if (frozenEntryText(s) case final String usable)
+                usable
+              else if (type == 'config')
+                for (final child
+                    in (node['prompts'] as List<dynamic>? ?? const [])
+                        .whereType<Map<String, dynamic>>())
+                  if (child['enabled'] != false) child,
         ];
-        if (parts.isEmpty) return '';
-        if (method == 'single' || method == 'single_sequential') {
-          return parts.first;
+        List<dynamic> chosen;
+        switch (method) {
+          case 'single':
+            chosen = candidates.isEmpty
+                ? const []
+                : [candidates[random.nextInt(candidates.length)]];
+          case 'all':
+            chosen = List<dynamic>.from(candidates);
+          case 'multiple_prob':
+            chosen = [
+              for (final item in candidates)
+                if (random.nextDouble() < prob) item,
+            ];
+          case 'multiple_num':
+            chosen = List<dynamic>.from(candidates)..shuffle(random);
+            chosen = chosen.take(numLimit).toList();
+          case 'single_sequential':
+            if (candidates.isEmpty) {
+              chosen = const [];
+              break;
+            }
+            var idx = activeSeqIndex[node] ?? 0;
+            var rep = activeSeqRepeat[node] ?? 0;
+            if (idx >= candidates.length) {
+              idx = 0;
+              rep = 0;
+            }
+            chosen = [candidates[idx]];
+            rep++;
+            if (rep >= numLimit) {
+              idx = (idx + 1) % candidates.length;
+              rep = 0;
+            }
+            activeSeqIndex[node] = idx;
+            activeSeqRepeat[node] = rep;
+          default:
+            chosen = List<dynamic>.from(candidates);
         }
-        return parts.join(', ');
+        if (shuffled) chosen.shuffle(random);
+        if (type == 'str') {
+          return chosen
+              .map((entry) =>
+                  addFrozenBrackets(expandRefs(entry as String), node, random))
+              .join(', ');
+        }
+        if (type == 'config') {
+          return chosen
+              .map((child) => joinFrozenPrompt(
+                    child as Map<String, dynamic>,
+                    savedTemplates,
+                    rng: random,
+                    customSeqIndex: activeSeqIndex,
+                    customSeqRepeat: activeSeqRepeat,
+                  ))
+              .where((text) => text.isNotEmpty)
+              .join(', ');
+        }
+        throw UnimplementedError('Unknown frozen prompt type: $type');
       }
 
       Map<String, dynamic> parseFrozenProfile(
@@ -1413,6 +1507,7 @@ void main() {
         required int fallbackCount,
         required int fallbackInterval,
         required bool fallbackLock,
+        required bool fallbackNegativeFromParam,
         List<Map<String, dynamic>>? fallbackSaved,
       }) {
         final rawSaved = src['saved_config'] as List<dynamic>?;
@@ -1431,9 +1526,10 @@ void main() {
               'shuffled': false,
               'comment': '负面内容',
               'strs': [
-                if ((paramMap['negative_prompt'] as String? ?? '')
-                    .trim()
-                    .isNotEmpty)
+                if (fallbackNegativeFromParam &&
+                    (paramMap['negative_prompt'] as String? ?? '')
+                        .trim()
+                        .isNotEmpty)
                   paramMap['negative_prompt'] as String,
               ],
               'prompts': const <dynamic>[],
@@ -1486,6 +1582,7 @@ void main() {
               fallbackCount: defaultCount,
               fallbackInterval: defaultInterval,
               fallbackLock: defaultLock,
+              fallbackNegativeFromParam: true,
               fallbackSaved: topSaved,
             ),
         ];
@@ -1503,6 +1600,7 @@ void main() {
                 fallbackCount: 0,
                 fallbackInterval: 2,
                 fallbackLock: false,
+                fallbackNegativeFromParam: false,
               )
             : schemes[curIdx];
         final savedForExpand = active['saved'] as List<Map<String, dynamic>>;
@@ -1536,10 +1634,14 @@ void main() {
           scheme0Random: joinFrozenPrompt(
             schemes[0]['prompt'] as Map<String, dynamic>,
             schemes[0]['saved'] as List<Map<String, dynamic>>,
+            customSeqIndex: Map<Object, int>.identity(),
+            customSeqRepeat: Map<Object, int>.identity(),
           ),
           scheme1Random: joinFrozenPrompt(
             schemes[1]['prompt'] as Map<String, dynamic>,
             schemes[1]['saved'] as List<Map<String, dynamic>>,
+            customSeqIndex: Map<Object, int>.identity(),
+            customSeqRepeat: Map<Object, int>.identity(),
           ),
         );
       }
@@ -1614,6 +1716,35 @@ void main() {
       expect(v3.count, 8);
       expect(v3.interval, 9);
       expect(v3.charCount, 1);
+
+      // Stripping saved_config from fixed_profile is what prevents v1.06 from
+      // expanding __tmpl__; restoring saved_config onto fixed_profile would leak it.
+      final withLeakedSaved =
+          jsonDecode(jsonEncode(d3)) as Map<String, dynamic>;
+      (withLeakedSaved['fixed_profile']
+              as Map<String, dynamic>)['saved_config'] =
+          (withLeakedSaved['imported_fixed_profile']
+              as Map<String, dynamic>)['saved_config'];
+      expect(parseV106(withLeakedSaved).activePrompt, 'SHOULD_NOT_EXPAND');
+
+      // Frozen single_sequential advances across consecutive calls, and a
+      // fixed_profile missing negative_prompt_config defaults to empty '' like f299595.
+      final seqExport =
+          jsonDecode(jsonEncode(c1.toJson())) as Map<String, dynamic>;
+      seqExport['prompt_config'] = PromptConfig(
+        selectionMethod: 'single_sequential',
+        shuffled: false,
+        strs: ['# comment ignored', 'SEQ1', 'SEQ2'],
+        prompts: [],
+      ).toJson();
+      expect(parseV106(seqExport).activePrompt, 'SEQ1');
+      expect(parseV106(seqExport).activePrompt, 'SEQ2');
+      final missingNegFixed =
+          jsonDecode(jsonEncode(d2)) as Map<String, dynamic>;
+      (missingNegFixed['fixed_profile'] as Map<String, dynamic>)
+        ..remove('negative_prompt_config')
+        ..['param_config']['negative_prompt'] = 'SHOULD_NOT_FALLBACK';
+      expect(parseV106(missingNegFixed).activeNegative, '');
 
       // 4. schemeFixed with legacy saved_config on scheme.fixedProfile also matches v1.06 fixed output.
       final c4 = _fiveTargetConfig()..setPromptSchemeMode(0, PromptMode.fixed);
@@ -2799,6 +2930,21 @@ void main() {
       await tester.pumpAndSettle();
       expect(tester.widget<EditableText>(editableFinder).controller.text,
           'IMPORT_B');
+
+      // T06: Real UndoTextIntent on the focused editor must NEVER revert to
+      // EDITED_IMPORT_A or IMPORT_A across the import boundary.
+      await tester.tap(posField);
+      await tester.pump();
+      final focusContext = FocusManager.instance.primaryFocus?.context;
+      expect(focusContext, isNotNull);
+      Actions.invoke(
+        focusContext!,
+        const UndoTextIntent(SelectionChangedCause.keyboard),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.widget<EditableText>(editableFinder).controller.text,
+          'IMPORT_B');
+
       final payloadB = GeneratePayloadUseCase(payloadConfig: config)().payload;
       expect(payloadB['input'], 'IMPORT_B');
       expect(payloadB['model'], 'nai-diffusion-4-5-full');
@@ -2814,6 +2960,76 @@ void main() {
       expect(payloadA['model'], 'nai-diffusion-5-full');
       expect(payloadA['parameters']['steps'], 17);
       expect(payloadA['parameters']['negative_prompt'], 'A_FIXED_NEG');
+    });
+
+    testWidgets(
+        'T02 E2E UI flow: A_FIXED -> confirm ImageImportDialog -> IMPORTED active -> tap scheme switch -> intact A_FIXED payload',
+        (tester) async {
+      config.selectPromptScheme(0);
+      config.setPromptSchemeMode(0, PromptMode.fixed);
+      config.promptSchemes[0].fixedProfile
+        ..rootPromptConfig = PayloadConfig.fixedPromptConfig('A_FIXED_UI')
+        ..negativePromptConfig =
+            PayloadConfig.fixedPromptConfig('A_FIXED_UI_NEG', negative: true)
+        ..paramConfig.model = 'nai-diffusion-5-full'
+        ..paramConfig.steps = 19;
+      await pumpPage(tester, size: const Size(1200, 1800));
+      expect(config.generationTarget, GenerationTarget.schemeFixed);
+
+      final nav = GetIt.I<NavigationRequest>();
+      final dropVm = MetadataDropAreaViewmodel(
+        payloadConfig: config,
+        imageHandoff: ImageHandoffCoordinator(
+          payloadConfig: config,
+          navigation: nav,
+        ),
+        navigation: nav,
+      );
+      addTearDown(dropVm.dispose);
+      final pngBytes = Uint8List.fromList(
+        img.encodePng(img.Image(width: 8, height: 8)),
+      );
+      final hostContext = tester.element(find.byType(ConfigPageView));
+      unawaited(
+        showImageImportDialog(
+          hostContext,
+          candidate: ImageImportCandidate(
+            bytes: pngBytes,
+            fileName: 'ui_import.png',
+            metadata: const {'steps': 36, 'uc': 'DIALOG_UC'},
+            prompt: 'DIALOG_IMPORTED',
+            model: 'nai-diffusion-4-5-full',
+          ),
+          viewmodel: dropVm,
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final confirmBtn = find.byKey(const Key('metadata-import-confirm'));
+      await tester.ensureVisible(confirmBtn);
+      await tester.pumpAndSettle();
+      await tapAndSettle(tester, confirmBtn);
+      expect(confirmBtn, findsNothing);
+      expect(config.generationTarget, GenerationTarget.importedFixed);
+
+      final importedPayload =
+          GeneratePayloadUseCase(payloadConfig: config)().payload;
+      expect(importedPayload['input'], 'DIALOG_IMPORTED');
+      expect(importedPayload['model'], 'nai-diffusion-4-5-full');
+      expect(importedPayload['parameters']['steps'], 36);
+      expect(importedPayload['parameters']['negative_prompt'], 'DIALOG_UC');
+
+      // Tap Scheme A's switch widget in the list -> restores intact A_FIXED.
+      await tapAndSettle(tester, keyIn(0, 'prompt-scheme-active-switch'));
+      expect(config.generationTarget, GenerationTarget.schemeFixed);
+      expect(config.currentPromptSchemeIndex, 0);
+      final restoredPayload =
+          GeneratePayloadUseCase(payloadConfig: config)().payload;
+      expect(restoredPayload['input'], contains('A_FIXED_UI'));
+      expect(restoredPayload['model'], 'nai-diffusion-5-full');
+      expect(restoredPayload['parameters']['steps'], 19);
+      expect(
+          restoredPayload['parameters']['negative_prompt'], 'A_FIXED_UI_NEG');
     });
 
     testWidgets(

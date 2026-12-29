@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -148,6 +149,7 @@ typedef _UpdateTouches = ({
   bool importedFixedInOps,
   bool legacyFixedInPartialPatch,
   bool importedFixedInPartialPatch,
+  bool legacyFixedSavedConfigTouched,
   bool replacedSchemesInPatchOrOps,
   bool replacedSchemeEntryInOps,
   bool removedFixedProfileInOps,
@@ -183,7 +185,6 @@ class AgentControlService {
   Set<Object>? _runBaseline;
   bool _starting = false;
   int _mutatingConfigDepth = 0;
-  final List<Map<String, dynamic>> _issuedFullConfigSnapshots = [];
   Future<void> _mutationTail = Future<void>.value();
 
   PayloadConfig get _config => _payloadConfig();
@@ -348,23 +349,74 @@ class AgentControlService {
     }
   }
 
-  Future<void> _applyCandidate(
-    Map<String, dynamic> candidate, {
+  bool _isCommitFresh({
+    required PayloadConfig startConfig,
+    required String startUuid,
+    required String startSnapshot,
+  }) =>
+      identical(_config, startConfig) &&
+      _store.currentUuid == startUuid &&
+      jsonEncode(_config.toJson()) == startSnapshot;
+
+  Future<void> _commitCandidate(
+    Map<String, dynamic> candidateJson, {
+    required PayloadConfig startConfig,
+    required String startUuid,
+    required String startSnapshot,
+    void Function(PayloadConfig live)? applyInMemory,
     bool preserveBatchTools = false,
   }) async {
-    final startUuid = _store.currentUuid;
-    final startConfig = _config;
-    await _store.saveConfig(candidate);
-    if (!identical(_config, startConfig) || _store.currentUuid != startUuid) {
+    bool isFresh() => _isCommitFresh(
+          startConfig: startConfig,
+          startUuid: startUuid,
+          startSnapshot: startSnapshot,
+        );
+    try {
+      await _store.saveConfigIfFresh(candidateJson, isFresh: isFresh);
+    } on ConfigSaveStaleException {
       throw const AgentControlException(
         'config_changed',
         'Configuration changed while saving.',
         status: 409,
       );
     }
-    _config.loadJson(candidate, preserveBatchTools: preserveBatchTools);
+    if (!isFresh()) {
+      if (identical(_config, startConfig) && _store.currentUuid == startUuid) {
+        try {
+          await _store.saveConfig(_config.toJson());
+        } catch (_) {
+          // Best-effort repair if a custom store bypassed ConfigService guard.
+        }
+      }
+      throw const AgentControlException(
+        'config_changed',
+        'Configuration changed while saving.',
+        status: 409,
+      );
+    }
+    if (applyInMemory != null) {
+      applyInMemory(_config);
+    } else {
+      _config.loadJson(candidateJson, preserveBatchTools: preserveBatchTools);
+    }
     _config.notifyExternalChange();
     _onConfigReplaced?.call();
+  }
+
+  Future<void> _applyCandidate(
+    Map<String, dynamic> candidate, {
+    bool preserveBatchTools = false,
+  }) {
+    final startConfig = _config;
+    final startUuid = _store.currentUuid;
+    final startSnapshot = jsonEncode(startConfig.toJson());
+    return _commitCandidate(
+      candidate,
+      startConfig: startConfig,
+      startUuid: startUuid,
+      startSnapshot: startSnapshot,
+      preserveBatchTools: preserveBatchTools,
+    );
   }
 
   Map<String, dynamic> _currentSchemeInfo() => {
@@ -465,72 +517,12 @@ class AgentControlService {
     return a == b;
   }
 
-  void _recordIssuedSnapshot(Map<String, dynamic> snapshot) {
-    _issuedFullConfigSnapshots.add(
-      Map<String, dynamic>.from(deepCopyJson(snapshot) as Map),
-    );
-    if (_issuedFullConfigSnapshots.length > 8) {
-      _issuedFullConfigSnapshots.removeAt(0);
-    }
-  }
-
-  bool _isFreshFullGetConfigRoundTrip(
+  _UpdateTouches _inspectUpdateTouches(
     Map<String, dynamic> before,
     Map<String, dynamic>? patchMap,
-  ) {
-    if (patchMap == null) return false;
-    if (!before.keys.every(patchMap.containsKey)) return false;
-    return _issuedFullConfigSnapshots
-        .any((snapshot) => _semanticJsonEquals(snapshot, before));
-  }
-
-  static void _collectSchemeDiffOperations(
-    Object? beforeValue,
-    Object? afterValue,
-    List<Object> pathSegments,
-    List<Map<String, dynamic>> outOps,
-  ) {
-    if (_semanticJsonEquals(beforeValue, afterValue)) return;
-    if (beforeValue is Map && afterValue is Map) {
-      for (final key in beforeValue.keys) {
-        if (!afterValue.containsKey(key)) {
-          outOps.add({
-            'op': 'remove',
-            'path': encodeJsonPointer([...pathSegments, key]),
-          });
-        }
-      }
-      for (final entry in afterValue.entries) {
-        if (!beforeValue.containsKey(entry.key)) {
-          outOps.add({
-            'op': 'set',
-            'path': encodeJsonPointer([...pathSegments, entry.key]),
-            'value': deepCopyJson(entry.value),
-          });
-        } else {
-          _collectSchemeDiffOperations(
-            beforeValue[entry.key],
-            entry.value,
-            [...pathSegments, entry.key],
-            outOps,
-          );
-        }
-      }
-      return;
-    }
-    outOps.add({
-      'op': 'set',
-      'path': encodeJsonPointer(pathSegments),
-      'value': deepCopyJson(afterValue),
-    });
-  }
-
-  _UpdateTouches _inspectUpdateTouches(
-    Map<String, dynamic>? patchMap,
     List<dynamic>? operations,
-    int currentIndex, {
-    required bool isFreshFullRoundTrip,
-  }) {
+    int currentIndex,
+  ) {
     var promptMode = false;
     var useImportedFixed = false;
     var schemeMode = false;
@@ -538,6 +530,7 @@ class AgentControlService {
     var importedFixedInOps = false;
     var legacyFixedInPartialPatch = false;
     var importedFixedInPartialPatch = false;
+    var legacyFixedSavedConfigTouched = false;
     var replacedSchemesInPatchOrOps = false;
     var replacedSchemeEntryInOps = false;
     var removedFixedProfileInOps = false;
@@ -549,21 +542,31 @@ class AgentControlService {
         (schemes[currentIndex] as Map).containsKey('mode');
 
     if (patchMap != null) {
-      promptMode = patchMap.containsKey('prompt_mode');
-      useImportedFixed = patchMap.containsKey('use_imported_fixed');
-      if (patchMap.containsKey('prompt_schemes')) {
-        if (!isFreshFullRoundTrip) {
-          replacedSchemesInPatchOrOps = true;
-        }
+      final isFullDocPatch = before.keys.every(patchMap.containsKey);
+      bool isUntouchedFullDocField(String key) =>
+          isFullDocPatch && _semanticJsonEquals(patchMap[key], before[key]);
+
+      promptMode = patchMap.containsKey('prompt_mode') &&
+          !isUntouchedFullDocField('prompt_mode');
+      useImportedFixed = patchMap.containsKey('use_imported_fixed') &&
+          !isUntouchedFullDocField('use_imported_fixed');
+      if (patchMap.containsKey('prompt_schemes') &&
+          !_semanticJsonEquals(
+              patchMap['prompt_schemes'], before['prompt_schemes'])) {
+        replacedSchemesInPatchOrOps = true;
         if (listSetsCurrentSchemeMode(patchMap['prompt_schemes'])) {
           schemeMode = true;
         }
       }
-      if (!isFreshFullRoundTrip) {
-        legacyFixedInPartialPatch = patchMap.containsKey('fixed_profile');
-        importedFixedInPartialPatch =
-            patchMap.containsKey('imported_fixed_profile');
+      legacyFixedInPartialPatch = patchMap.containsKey('fixed_profile') &&
+          !isUntouchedFullDocField('fixed_profile');
+      if (patchMap['fixed_profile'] is Map &&
+          (patchMap['fixed_profile'] as Map).containsKey('saved_config')) {
+        legacyFixedSavedConfigTouched = true;
       }
+      importedFixedInPartialPatch =
+          patchMap.containsKey('imported_fixed_profile') &&
+              !isUntouchedFullDocField('imported_fixed_profile');
     }
 
     if (operations != null) {
@@ -580,6 +583,12 @@ class AgentControlService {
             if (tokens.length == 1) useImportedFixed = true;
           case 'fixed_profile':
             legacyFixedInOps = true;
+            if ((tokens.length >= 2 && tokens[1] == 'saved_config') ||
+                (tokens.length == 1 &&
+                    raw['value'] is Map &&
+                    (raw['value'] as Map).containsKey('saved_config'))) {
+              legacyFixedSavedConfigTouched = true;
+            }
           case 'imported_fixed_profile':
             importedFixedInOps = true;
           case 'prompt_schemes':
@@ -616,6 +625,7 @@ class AgentControlService {
       importedFixedInOps: importedFixedInOps,
       legacyFixedInPartialPatch: legacyFixedInPartialPatch,
       importedFixedInPartialPatch: importedFixedInPartialPatch,
+      legacyFixedSavedConfigTouched: legacyFixedSavedConfigTouched,
       replacedSchemesInPatchOrOps: replacedSchemesInPatchOrOps,
       replacedSchemeEntryInOps: replacedSchemeEntryInOps,
       removedFixedProfileInOps: removedFixedProfileInOps,
@@ -710,13 +720,18 @@ class AgentControlService {
         !_semanticJsonEquals(edited['fixed_profile'], before['fixed_profile']);
     final importedFixedChanged = !_semanticJsonEquals(
         edited['imported_fixed_profile'], before['imported_fixed_profile']);
+    final comparableImported = Map<String, dynamic>.from(
+      deepCopyJson(edited['imported_fixed_profile']) as Map,
+    );
+    if (!touches.legacyFixedSavedConfigTouched) {
+      comparableImported.remove('saved_config');
+    }
     final touchedBothDifferently =
         ((legacyFixedChanged && importedFixedChanged) ||
                 (touches.legacyFixedInOps && touches.importedFixedInOps) ||
                 (touches.legacyFixedInPartialPatch &&
                     touches.importedFixedInPartialPatch)) &&
-            !_semanticJsonEquals(
-                edited['fixed_profile'], edited['imported_fixed_profile']);
+            !_semanticJsonEquals(edited['fixed_profile'], comparableImported);
     if (touchedBothDifferently) {
       throw const AgentControlException(
         'invalid_edit',
@@ -737,8 +752,17 @@ class AgentControlService {
         throw _ambiguousLegacyFixedEditError();
       }
       if (legacyFixedChanged) {
-        edited['imported_fixed_profile'] =
-            deepCopyJson(edited['fixed_profile']);
+        final merged = Map<String, dynamic>.from(
+          deepCopyJson(edited['fixed_profile']) as Map,
+        );
+        final beforeImported = before['imported_fixed_profile'];
+        if (!touches.legacyFixedSavedConfigTouched &&
+            !merged.containsKey('saved_config') &&
+            beforeImported is Map &&
+            beforeImported['saved_config'] != null) {
+          merged['saved_config'] = deepCopyJson(beforeImported['saved_config']);
+        }
+        edited['imported_fixed_profile'] = merged;
       }
     }
   }
@@ -804,23 +828,20 @@ class AgentControlService {
     _requireIdle();
     return _withConfigMutationLock(() async {
       _requireIdle();
-      final startUuid = _store.currentUuid;
       final startConfig = _config;
-      final candidate = PayloadConfig.fromJson(_config.toJson());
+      final startUuid = _store.currentUuid;
+      final startSnapshot = jsonEncode(startConfig.toJson());
+      final candidate = PayloadConfig.fromJson(startConfig.toJson());
       mutate(candidate);
       final candidateJson = candidate.toJson();
       _store.validateConfigJson(candidateJson);
-      await _store.saveConfig(candidateJson);
-      if (!identical(_config, startConfig) || _store.currentUuid != startUuid) {
-        throw const AgentControlException(
-          'config_changed',
-          'Configuration changed while saving.',
-          status: 409,
-        );
-      }
-      mutate(_config);
-      _config.notifyExternalChange();
-      _onConfigReplaced?.call();
+      await _commitCandidate(
+        candidateJson,
+        startConfig: startConfig,
+        startUuid: startUuid,
+        startSnapshot: startSnapshot,
+        applyInMemory: mutate,
+      );
       return AgentToolResult({'updated': true, ..._schemeList()});
     });
   }
@@ -1311,7 +1332,6 @@ class AgentControlService {
         throw AgentControlException('not_found', error.message, status: 404);
       }
     }
-    _recordIssuedSnapshot(config);
     return AgentToolResult(config);
   }
 
@@ -1337,65 +1357,41 @@ class AgentControlService {
       _requireIdle();
       final before = _shareableConfig();
       var edited = _shareableConfig();
-      final isFreshFullRoundTrip =
-          _isFreshFullGetConfigRoundTrip(before, patchMap);
-      final convertedRoundTripOps = <Map<String, dynamic>>[];
       Map<String, dynamic>? effectivePatch = patchMap;
-      if (isFreshFullRoundTrip && patchMap != null) {
-        effectivePatch = Map<String, dynamic>.from(patchMap);
-        final beforeSchemes = before['prompt_schemes'];
-        final afterSchemes = effectivePatch.remove('prompt_schemes');
-        if (beforeSchemes is! List ||
-            afterSchemes is! List ||
-            beforeSchemes.length != afterSchemes.length) {
+      if (patchMap != null && patchMap.containsKey('prompt_schemes')) {
+        if (!_semanticJsonEquals(
+          patchMap['prompt_schemes'],
+          before['prompt_schemes'],
+        )) {
           throw const AgentControlException(
             'use_scheme_tools',
-            'Use switch_prompt_scheme, create_prompt_scheme, rename_prompt_scheme '
-                'or delete_prompt_scheme to change schemes. The current scheme is '
-                'edited at the top level of the document; its fixed profile is '
-                'under /prompt_schemes/<index>/fixed_profile, and other schemes '
-                'are under /prompt_schemes/<index>.',
+            'Use switch_prompt_scheme, create_prompt_scheme, '
+                'rename_prompt_scheme or delete_prompt_scheme to change '
+                'schemes, and use JSON Pointer operations '
+                '(/prompt_schemes/<index>/...) to edit inside '
+                'prompt_schemes rather than patch.prompt_schemes.',
           );
         }
-        for (var i = 0; i < beforeSchemes.length; i++) {
-          final bEntry = beforeSchemes[i];
-          final aEntry = afterSchemes[i];
-          if (bEntry is! Map || aEntry is! Map) {
-            throw const AgentControlException(
-              'use_scheme_tools',
-              'Use switch_prompt_scheme, create_prompt_scheme, rename_prompt_scheme '
-                  'or delete_prompt_scheme to change schemes.',
-            );
-          }
-          _collectSchemeDiffOperations(
-            bEntry,
-            aEntry,
-            ['prompt_schemes', i],
-            convertedRoundTripOps,
-          );
-        }
+        effectivePatch = Map<String, dynamic>.from(patchMap)
+          ..remove('prompt_schemes');
       }
-      final effectiveOps = [
-        ...convertedRoundTripOps,
-        if (operationList != null) ...operationList,
-      ];
       try {
         if (effectivePatch != null) {
           edited = Map<String, dynamic>.from(
             applyJsonMergePatch(edited, effectivePatch) as Map,
           );
         }
-        if (effectiveOps.isNotEmpty) {
-          applyJsonOperations(edited, effectiveOps);
+        if (operationList != null && operationList.isNotEmpty) {
+          applyJsonOperations(edited, operationList);
         }
       } on JsonEditException catch (error) {
         throw AgentControlException('invalid_edit', error.message);
       }
       final touches = _inspectUpdateTouches(
+        before,
         patchMap,
         operationList,
         before['current_prompt_scheme'] as int,
-        isFreshFullRoundTrip: isFreshFullRoundTrip,
       );
       _requireSchemesUntouched(
         before,
@@ -1481,12 +1477,13 @@ class AgentControlService {
     }
     final strs = changes['strs'];
     if (strs is String) changes['strs'] = strs.split('\n');
-    final edited = _shareableConfig();
-    final pointer = _resolvePromptNode(edited, _string(args, 'node'));
-    final node = getAtJsonPointer(edited, pointer) as Map;
-    node.addAll(deepCopyJson(changes) as Map);
+    final nodeName = _string(args, 'node');
     return _withConfigMutationLock(() async {
       _requireIdle();
+      final edited = _shareableConfig();
+      final pointer = _resolvePromptNode(edited, nodeName);
+      final node = getAtJsonPointer(edited, pointer) as Map;
+      node.addAll(deepCopyJson(changes) as Map);
       await _applyCandidate(
         _candidateFrom(edited),
         preserveBatchTools: true,
@@ -1685,11 +1682,15 @@ class AgentControlService {
       _requireIdle();
       final startUuid = _store.currentUuid;
       final startConfig = _config;
+      final startSnapshot = jsonEncode(startConfig.toJson());
       final bytes = await _readImageFile(path);
       final fileName = path.split(Platform.pathSeparator).last;
-      if (_generatorOccupied ||
-          !identical(_config, startConfig) ||
-          _store.currentUuid != startUuid) {
+      bool canCommit() =>
+          !_generatorOccupied &&
+          identical(_config, startConfig) &&
+          _store.currentUuid == startUuid &&
+          jsonEncode(_config.toJson()) == startSnapshot;
+      if (!canCommit()) {
         throw const AgentControlException(
           'generation_in_progress',
           'State changed while reading image.',
@@ -1734,14 +1735,22 @@ class AgentControlService {
               'prefer_same_outfit must be a boolean.',
             );
           }
-          await config.addPreciseReferenceImage(
+          final added = await config.addPreciseReferenceImage(
             bytes,
             fileName,
             type: type,
             strength: strength,
             fidelity: _optionalDouble(args, 'fidelity') ?? 1.0,
             preferSameOutfit: preferSameOutfit as bool?,
+            canCommit: canCommit,
           );
+          if (!added) {
+            throw const AgentControlException(
+              'generation_in_progress',
+              'State changed while preparing image.',
+              status: 409,
+            );
+          }
         case 'i2i_base':
           final (width, height) = await compute(_imageSize, bytes);
           if (width <= 0 || height <= 0) {
@@ -1753,9 +1762,7 @@ class AgentControlService {
           final preview = width <= 512 && height <= 512
               ? bytes
               : await compute(_createI2iPreview, bytes);
-          if (_generatorOccupied ||
-              !identical(_config, startConfig) ||
-              _store.currentUuid != startUuid) {
+          if (!canCommit()) {
             throw const AgentControlException(
               'generation_in_progress',
               'State changed while preparing image.',
@@ -1892,15 +1899,17 @@ class AgentControlService {
     return AgentToolResult(_referenceSummary());
   }
 
-  Future<AgentToolResult> _startGeneration(Map<String, dynamic> args) async {
-    if (_generatorOccupied || _mutatingConfig) {
+  void _requirePortIdle() {
+    if (_port.isActive || _port.isStopping || _port.isBusy) {
       throw const AgentControlException(
         'generation_in_progress',
         'Generation is already running.',
         status: 409,
       );
     }
-    final config = _config;
+  }
+
+  void _requireApiToken(PayloadConfig config) {
     if (config.settings.effectiveApiTokens.isEmpty &&
         config.settings.apiKey.isEmpty &&
         !config.settings.debugApiEnabled) {
@@ -1910,6 +1919,17 @@ class AgentControlService {
         status: 412,
       );
     }
+  }
+
+  Future<AgentToolResult> _startGeneration(Map<String, dynamic> args) async {
+    if (_generatorOccupied || _mutatingConfig) {
+      throw const AgentControlException(
+        'generation_in_progress',
+        'Generation is already running.',
+        status: 409,
+      );
+    }
+    _requireApiToken(_config);
     final count = _optionalInt(args, 'count', min: 0);
     final timeout = Duration(
       seconds: _optionalInt(args, 'timeout_sec', min: 1, max: 3600) ?? 300,
@@ -1920,11 +1940,29 @@ class AgentControlService {
     try {
       // Let earlier accepted edits finish before the run reads the config.
       await _mutationTail;
-      if (count != null && count != config.generationCount) {
-        config.generationCount = count;
-        await _store.saveConfig(config.toJson());
-        config.notifyExternalChange();
+      _requirePortIdle();
+      final liveBeforeCount = _config;
+      _requireApiToken(liveBeforeCount);
+      if (count != null && count != liveBeforeCount.generationCount) {
+        await _withConfigMutationLock(() async {
+          _requirePortIdle();
+          final startConfig = _config;
+          final startUuid = _store.currentUuid;
+          final startSnapshot = jsonEncode(startConfig.toJson());
+          final candidate = PayloadConfig.fromJson(startConfig.toJson())
+            ..generationCount = count;
+          final candidateJson = candidate.toJson();
+          _store.validateConfigJson(candidateJson);
+          await _commitCandidate(
+            candidateJson,
+            startConfig: startConfig,
+            startUuid: startUuid,
+            startSnapshot: startSnapshot,
+            applyInMemory: (live) => live.generationCount = count,
+          );
+        });
       }
+      _requirePortIdle();
       _runBaseline = _port.results.map((view) => view.identity).toSet();
       _port.start();
     } finally {
@@ -1940,7 +1978,7 @@ class AgentControlService {
       throw AgentControlException('start_failed', reason, status: 409);
     }
     _onActivity?.call('start_generation');
-    final effectiveCount = config.generationCount;
+    final effectiveCount = _config.generationCount;
     if (args['wait'] == true) {
       await _waitUntilIdle(timeout);
       return AgentToolResult({
@@ -2103,8 +2141,10 @@ class AgentControlService {
             '/imported_fixed_profile except while a scheme is in fixed mode, '
             'where /fixed_profile is rejected as ambiguous. Credentials, API '
             'base URL and proxy cannot be changed. Scheme list structure and '
-            'selection are changed with *_prompt_scheme tools. Refused while '
-            'generating.',
+            'selection are changed with *_prompt_scheme tools; edits inside '
+            'prompt_schemes must use JSON Pointer operations '
+            '(/prompt_schemes/<index>/...), never patch.prompt_schemes. '
+            'Refused while generating.',
         inputSchema: schema({
           'patch': {'type': 'object'},
           'operations': {

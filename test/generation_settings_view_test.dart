@@ -1,4 +1,5 @@
 import 'package:nai_casrand/data/models/batch_tool_snapshot.dart';
+import 'package:nai_casrand/data/use_cases/prepare_i2i_request_use_case.dart';
 import 'dart:convert';
 import 'dart:math';
 
@@ -142,6 +143,106 @@ void main() {
     expect(config.promptMode, PromptMode.random);
     expect(tester.takeException(), isNull);
     vm.dispose();
+  });
+
+  testWidgets(
+      'T09 UI cycle: A_FIXED -> Enhance -> Director -> Enhance -> exit restores A_FIXED cleanly',
+      (tester) async {
+    await tester.binding.setSurfaceSize(const Size(900, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final config = GetIt.I<PayloadConfig>();
+    config.setPromptSchemeMode(0, PromptMode.fixed);
+    config.promptSchemes[0].fixedProfile
+      ..rootPromptConfig = PayloadConfig.fixedPromptConfig('A_FIXED_T09')
+      ..negativePromptConfig =
+          PayloadConfig.fixedPromptConfig('A_FIXED_NEG_T09', negative: true)
+      ..paramConfig.steps = 16;
+    config.enhanceBatchTool = BatchToolSnapshot.enhance(
+      enhanceBatch: const I2iRequestBatch(
+        plans: [
+          I2iRequestPlan(
+            imageB64: 'aW1hZ2U=',
+            maskB64: null,
+            width: 512,
+            height: 512,
+            strength: 0.4,
+            noise: 0.0,
+            addOriginalImage: false,
+            composite: null,
+            summary: 'Enhance Batch',
+          ),
+        ],
+        serial: true,
+        summary: 'Enhance Batch',
+      ),
+      parameters: config.paramConfig,
+      upscale: false,
+      outputWidth: 512,
+      outputHeight: 512,
+    );
+    config.directorBatchTool = BatchToolSnapshot.director(
+      payload: const {
+        'req_type': 'lineart',
+        'image': 'source',
+        'width': 1024,
+        'height': 1024,
+      },
+      label: 'Line Art',
+      outputWidth: 1024,
+      outputHeight: 1024,
+    );
+    expect(config.generationTarget, GenerationTarget.schemeFixed);
+
+    final vm = _NoNetworkGenerationPageViewmodel();
+    addTearDown(vm.dispose);
+    await tester.pumpWidget(localizedApp(GenerationPageView(viewmodel: vm)));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('advanced-features-fab')));
+    await tester.pumpAndSettle();
+
+    final enhanceToggle = find.byKey(const Key('batch-enhance-toggle'));
+    final directorToggle = find.byKey(const Key('batch-director-toggle'));
+
+    // 1. A_FIXED -> Enhance
+    await tester.ensureVisible(enhanceToggle);
+    await tester.tap(enhanceToggle);
+    await tester.pumpAndSettle();
+    expect(config.batchToolKind, BatchToolKind.enhance);
+    expect(config.generationTarget, GenerationTarget.importedFixed);
+    expect(tester.widget<SwitchListTile>(enhanceToggle).value, isTrue);
+    expect(tester.widget<SwitchListTile>(directorToggle).value, isFalse);
+
+    // 2. Enhance -> Director
+    await tester.ensureVisible(directorToggle);
+    await tester.tap(directorToggle);
+    await tester.pumpAndSettle();
+    expect(config.batchToolKind, BatchToolKind.director);
+    expect(config.generationTarget, GenerationTarget.importedFixed);
+    expect(tester.widget<SwitchListTile>(enhanceToggle).value, isFalse);
+    expect(tester.widget<SwitchListTile>(directorToggle).value, isTrue);
+
+    // 3. Director -> Enhance
+    await tester.ensureVisible(enhanceToggle);
+    await tester.tap(enhanceToggle);
+    await tester.pumpAndSettle();
+    expect(config.batchToolKind, BatchToolKind.enhance);
+    expect(config.generationTarget, GenerationTarget.importedFixed);
+    expect(tester.widget<SwitchListTile>(enhanceToggle).value, isTrue);
+    expect(tester.widget<SwitchListTile>(directorToggle).value, isFalse);
+
+    // 4. Exit Enhance -> restores intact A_FIXED!
+    await tester.ensureVisible(enhanceToggle);
+    await tester.tap(enhanceToggle);
+    await tester.pumpAndSettle();
+    expect(config.activeBatchTool, isNull);
+    expect(config.batchToolKind, isNull);
+    expect(config.generationTarget, GenerationTarget.schemeFixed);
+    expect(config.currentPromptSchemeIndex, 0);
+    expect(config.rootPromptConfig.strs, ['A_FIXED_T09']);
+    expect(config.negativePromptConfig.strs, ['A_FIXED_NEG_T09']);
+    expect(config.paramConfig.steps, 16);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('Takoma advanced settings enables PR but keeps Vibe disabled',

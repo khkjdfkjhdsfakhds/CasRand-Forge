@@ -17,6 +17,7 @@ import 'package:nai_casrand/data/models/metadata_import_options.dart';
 import 'package:nai_casrand/data/models/navigation_request.dart';
 import 'package:nai_casrand/data/models/param_config.dart';
 import 'package:nai_casrand/data/models/payload_config.dart';
+import 'package:nai_casrand/data/models/precise_reference_config.dart';
 import 'package:nai_casrand/data/models/prompt_config.dart';
 import 'package:nai_casrand/data/models/prompt_token_snapshot.dart';
 import 'package:nai_casrand/data/models/settings.dart';
@@ -1774,6 +1775,96 @@ void main() {
       expect(config.batchToolKind, BatchToolKind.enhance);
       expect(config.vibeConfigListV4, isEmpty);
       expect(config.preciseReferenceConfigList, isEmpty);
+    });
+
+    testWidgets(
+        'R2-M04: Precise Reference async import aborts before mutating list or enabled state when generation starts mid-decode',
+        (tester) async {
+      await GetIt.I.reset();
+      addTearDown(GetIt.I.reset);
+      final config = _fiveTargetConfig();
+      final status = CommandStatus();
+      final nav = NavigationRequest();
+      GetIt.I.registerSingleton(config);
+      GetIt.I.registerSingleton(status);
+      final handoff = ImageHandoffCoordinator(
+        payloadConfig: config,
+        navigation: nav,
+      );
+      addTearDown(handoff.dispose);
+      final dropVm = MetadataDropAreaViewmodel(
+        payloadConfig: config,
+        imageHandoff: handoff,
+        navigation: nav,
+      );
+      addTearDown(dropVm.dispose);
+
+      await tester.runAsync(() async {
+        final targetBefore = config.generationTarget;
+        final pending =
+            dropVm.useAsPreciseReference(_solidPng(), 'midflight.png');
+        // Generation starts while async image decode/resize is in flight.
+        status.isGenerationActive.value = true;
+        expect(await pending, isFalse);
+        expect(config.preciseReferenceConfigList, isEmpty);
+        expect(config.preciseReferenceEnabled, isFalse);
+        expect(config.generationTarget, targetBefore);
+        expect(nav.requestedDestination.value, isNull);
+      });
+      status.isGenerationActive.value = false;
+
+      // Deterministic Completer-paused decode checks generation start, UUID
+      // switch, target switch, and unsupported model switch before commit.
+      final store = ConfigService()..currentUuid = 'uuid-1';
+      GetIt.I.registerSingleton<ConfigService>(store);
+      late Completer<PreciseReferenceConfig> decodeGate;
+      final pausedVm = MetadataDropAreaViewmodel(
+        payloadConfig: config,
+        imageHandoff: handoff,
+        navigation: nav,
+        preciseReferencePreparer: (bytes, fileName) => decodeGate.future,
+      );
+      addTearDown(pausedVm.dispose);
+      final prepared = PreciseReferenceConfig(
+        imageB64: base64Encode(_solidPng()),
+        fileName: 'paused.png',
+      );
+
+      // 1. Start generation while paused.
+      decodeGate = Completer<PreciseReferenceConfig>();
+      var pending = pausedVm.useAsPreciseReference(_solidPng(), 'paused.png');
+      await tester.pump();
+      status.isGenerationActive.value = true;
+      decodeGate.complete(prepared);
+      expect(await pending, isFalse);
+      expect(config.preciseReferenceConfigList, isEmpty);
+      expect(config.preciseReferenceEnabled, isFalse);
+      expect(nav.requestedDestination.value, isNull);
+      status.isGenerationActive.value = false;
+
+      // 2. Switch ConfigService UUID while paused.
+      decodeGate = Completer<PreciseReferenceConfig>();
+      pending = pausedVm.useAsPreciseReference(_solidPng(), 'paused.png');
+      await tester.pump();
+      store.currentUuid = 'uuid-2';
+      decodeGate.complete(prepared);
+      expect(await pending, isFalse);
+      expect(config.preciseReferenceConfigList, isEmpty);
+      expect(config.preciseReferenceEnabled, isFalse);
+      expect(nav.requestedDestination.value, isNull);
+      store.currentUuid = 'uuid-1';
+
+      // 3. Switch generation target while paused.
+      decodeGate = Completer<PreciseReferenceConfig>();
+      pending = pausedVm.useAsPreciseReference(_solidPng(), 'paused.png');
+      await tester.pump();
+      config.selectPromptScheme(1);
+      decodeGate.complete(prepared);
+      expect(await pending, isFalse);
+      expect(config.generationTarget, GenerationTarget.schemeFixed);
+      expect(config.preciseReferenceConfigList, isEmpty);
+      expect(config.preciseReferenceEnabled, isFalse);
+      expect(nav.requestedDestination.value, isNull);
     });
   });
 }

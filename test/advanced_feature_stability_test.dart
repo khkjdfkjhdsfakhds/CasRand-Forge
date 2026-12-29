@@ -87,6 +87,9 @@ GenerationPageViewmodel _testGenerationViewmodel({
 }
 
 class _RecordingFailureApiService extends ApiService {
+  _RecordingFailureApiService({this.onFetch});
+
+  final void Function()? onFetch;
   final List<Map<String, dynamic>> payloads = [];
   final requests = <ApiRequest>[];
 
@@ -96,6 +99,7 @@ class _RecordingFailureApiService extends ApiService {
     payloads.add(
       jsonDecode(jsonEncode(request.payload)) as Map<String, dynamic>,
     );
+    onFetch?.call();
     return ApiResponse(
       status: '500',
       data: Uint8List.fromList(
@@ -1084,7 +1088,12 @@ void main() {
   testWidgets(
       'direct Enhance uses V5 reference preparation for the source model',
       (tester) async {
-    final api = _RecordingFailureApiService();
+    final requestReceived = Completer<void>.sync();
+    final api = _RecordingFailureApiService(
+      onFetch: () {
+        if (!requestReceived.isCompleted) requestReceived.complete();
+      },
+    );
     final viewmodel = _testGenerationViewmodel(apiService: api);
     final config = GetIt.I<PayloadConfig>();
     config.paramConfig.model = 'nai-diffusion-4-5-full';
@@ -1103,11 +1112,9 @@ void main() {
 
     final started = await tester.runAsync(viewmodel.runEnhanceGeneration);
     expect(started, isTrue);
-    await tester.runAsync(() async {
-      for (var i = 0; i < 500 && api.payloads.isEmpty; i++) {
-        await Future<void>.delayed(const Duration(milliseconds: 5));
-      }
-    });
+    await tester.runAsync(
+      () => requestReceived.future.timeout(const Duration(seconds: 5)),
+    );
     await tester.pump();
     expect(api.payloads, hasLength(1),
         reason: viewmodel.currentCommand?.value.info);

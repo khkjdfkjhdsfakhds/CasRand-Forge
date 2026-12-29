@@ -471,19 +471,36 @@ void main() {
   });
 
   test(
-      'M-01: unrecoverable legacy savedConfig is preserved on fallback while recoverable legacy migrates and cleans up',
+      'M-01: unrecoverable legacy savedConfig survives multiple restarts while recoverable legacy backs up before cleanup',
       () async {
     await saveBox.clear();
     const corruptLegacy = '{corrupted legacy';
     await saveBox.put('savedConfig', corruptLegacy);
 
-    final fallbackService = ConfigService();
-    final fallback = await fallbackService.loadSavedConfigFromBox(saveBox);
-    expect(fallback['settings'], isA<Map<String, dynamic>>());
-    // Unrecoverable legacy entry must NOT be deleted!
+    // Boot #1: falls back to default without deleting unmigrated savedConfig.
+    final boot1Service = ConfigService();
+    final boot1 = await boot1Service.loadSavedConfigFromBox(saveBox);
+    expect(boot1['settings'], isA<Map<String, dynamic>>());
     expect(saveBox.get('savedConfig'), corruptLegacy);
 
-    // Recoverable legacy savedConfig migrates cleanly and then removes savedConfig.
+    // Boot #2 after real Hive close/reopen: savedConfig MUST still exist!
+    await Hive.close();
+    Hive.init(temporaryDirectory.path);
+    saveBox = await Hive.openBox<dynamic>('savedBox');
+    final boot2Service = ConfigService();
+    final boot2 = await boot2Service.loadSavedConfigFromBox(saveBox);
+    expect(boot2['settings'], isA<Map<String, dynamic>>());
+    expect(saveBox.get('savedConfig'), corruptLegacy);
+
+    // Boot #3 after another Hive close/reopen: savedConfig STILL exists!
+    await Hive.close();
+    Hive.init(temporaryDirectory.path);
+    saveBox = await Hive.openBox<dynamic>('savedBox');
+    final boot3Service = ConfigService();
+    await boot3Service.loadSavedConfigFromBox(saveBox);
+    expect(saveBox.get('savedConfig'), corruptLegacy);
+
+    // Recoverable damaged legacy savedConfig backs up raw JSON before cleanup.
     await saveBox.clear();
     final legacyBase = json.decode(
       await rootBundle.loadString('assets/json/example.json'),
@@ -500,11 +517,16 @@ void main() {
       'character_config': <dynamic>[42],
       'param_config': legacyBase['param_config'],
     };
-    await saveBox.put('savedConfig', json.encode(legacyBase));
+    final rawLegacy = json.encode(legacyBase);
+    await saveBox.put('savedConfig', rawLegacy);
 
     final migratingService = ConfigService();
     final migrated = await migratingService.loadSavedConfigFromBox(saveBox);
     expect(saveBox.get('savedConfig'), isNull);
+    expect(
+      saveBox.get('savedConfigBackup-${migratingService.currentUuid}'),
+      rawLegacy,
+    );
     final parsed = PayloadConfig.fromJson(migrated);
     expect(parsed.generationTarget, GenerationTarget.importedFixed);
     expect(parsed.fixedProfile.rootPromptConfig.strs, ['LEGACY_IMP']);

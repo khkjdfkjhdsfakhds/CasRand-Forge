@@ -9,10 +9,17 @@ import 'package:nai_casrand/data/models/metadata_import_options.dart';
 import 'package:nai_casrand/data/models/navigation_request.dart';
 import 'package:nai_casrand/data/models/param_config.dart';
 import 'package:nai_casrand/data/models/payload_config.dart';
+import 'package:nai_casrand/data/models/precise_reference_config.dart';
+import 'package:nai_casrand/data/services/config_service.dart';
 import 'package:nai_casrand/ui/core/utils/fixed_metadata_import.dart';
 import 'package:nai_casrand/ui/core/utils/generation_lock.dart';
 
 typedef PreciseReferenceImageImporter = Future<bool> Function(
+  Uint8List bytes,
+  String fileName,
+);
+
+typedef PreciseReferenceImagePreparer = Future<PreciseReferenceConfig> Function(
   Uint8List bytes,
   String fileName,
 );
@@ -22,16 +29,19 @@ class MetadataDropAreaViewmodel extends ChangeNotifier {
   final ImageHandoffCoordinator? _imageHandoff;
   final NavigationRequest? _navigation;
   final PreciseReferenceImageImporter? _preciseReferenceImporter;
+  final PreciseReferenceImagePreparer? _preciseReferencePreparer;
 
   MetadataDropAreaViewmodel({
     PayloadConfig? payloadConfig,
     ImageHandoffCoordinator? imageHandoff,
     NavigationRequest? navigation,
     PreciseReferenceImageImporter? preciseReferenceImporter,
+    PreciseReferenceImagePreparer? preciseReferencePreparer,
   })  : _payloadConfig = payloadConfig,
         _imageHandoff = imageHandoff,
         _navigation = navigation,
-        _preciseReferenceImporter = preciseReferenceImporter;
+        _preciseReferenceImporter = preciseReferenceImporter,
+        _preciseReferencePreparer = preciseReferencePreparer;
 
   PayloadConfig get payloadConfig => _payloadConfig ?? GetIt.I();
   ParamConfig get config => payloadConfig.paramConfig;
@@ -87,15 +97,41 @@ class MetadataDropAreaViewmodel extends ChangeNotifier {
     if (isGenerationBusy()) return false;
     if (!imageImportCapabilities.supportsPreciseReference()) return false;
     final navigation = _navigation ?? GetIt.I<NavigationRequest>();
-    final importer = _preciseReferenceImporter;
-    final bool imported;
-    if (importer != null) {
-      imported = await importer(bytes, fileName);
-    } else {
+    final startConfig = payloadConfig;
+    final configService =
+        GetIt.I.isRegistered<ConfigService>() ? GetIt.I<ConfigService>() : null;
+    final startUuid = configService?.currentUuid;
+    final startTarget = startConfig.generationTarget;
+    final startScheme = startConfig.currentPromptScheme;
+    final startActiveProfile = startConfig.activeProfile;
+    bool canCommit() {
       if (isGenerationBusy()) return false;
-      imported = await payloadConfig.addPreciseReferenceImage(bytes, fileName);
+      if (!identical(payloadConfig, startConfig)) return false;
+      if (configService != null && configService.currentUuid != startUuid) {
+        return false;
+      }
+      if (payloadConfig.generationTarget != startTarget) return false;
+      if (!identical(payloadConfig.currentPromptScheme, startScheme)) {
+        return false;
+      }
+      if (!identical(payloadConfig.activeProfile, startActiveProfile)) {
+        return false;
+      }
+      return imageImportCapabilities.supportsPreciseReference();
     }
-    if (!imported || isGenerationBusy()) return false;
+
+    final importer = _preciseReferenceImporter;
+    if (importer != null) {
+      if (!canCommit()) return false;
+      final imported = await importer(bytes, fileName);
+      if (!imported || !canCommit()) return false;
+    } else {
+      final preparer = _preciseReferencePreparer ??
+          PayloadConfig.preparePreciseReferenceImage;
+      final reference = await preparer(bytes, fileName);
+      if (!canCommit()) return false;
+      payloadConfig.commitPreciseReferenceImage(reference);
+    }
     navigation.goTo(AppDestination.vibeReference);
     notifyListeners();
     return true;

@@ -20,6 +20,7 @@ import 'package:nai_casrand/data/models/character_config.dart';
 import 'package:nai_casrand/data/models/command_status.dart';
 import 'package:nai_casrand/data/models/param_config.dart';
 import 'package:nai_casrand/data/models/payload_config.dart';
+import 'package:nai_casrand/data/models/prompt_config.dart';
 import 'package:nai_casrand/data/services/api_service.dart';
 import 'package:nai_casrand/data/services/config_service.dart';
 import 'package:nai_casrand/data/use_cases/prepare_i2i_request_use_case.dart';
@@ -35,6 +36,7 @@ class _FakeGenerationPort implements AgentGenerationPort {
   bool refuseStart = false;
   int completed = 0;
   int startCalls = 0;
+  int mutationDepth = 0;
   final List<AgentResultView> views = [];
   void Function()? onStart;
 
@@ -65,10 +67,14 @@ class _FakeGenerationPort implements AgentGenerationPort {
   void stop() => active = false;
 
   @override
-  void beginConfigMutation() {}
+  void beginConfigMutation() {
+    mutationDepth++;
+  }
 
   @override
-  void endConfigMutation() {}
+  void endConfigMutation() {
+    mutationDepth--;
+  }
 
   void finishWith(AgentResultView view) {
     views.add(view);
@@ -1558,10 +1564,23 @@ void main() {
             reason: protectedKey,
           );
         }
+        // Full get_config round-trip editing top-level fields (leaving
+        // prompt_schemes untouched) AND JSON Pointer operations on
+        // /prompt_schemes/<idx>/... both preserve protected credentials/proxy.
         final fullDoc = Map<String, dynamic>.from(await call('get_config'));
-        (fullDoc['prompt_schemes'] as List)[0]['fixed_profile']['param_config']
-            ['steps'] = 14;
+        (fullDoc['param_config'] as Map)['steps'] = 29;
         await call('update_config', {'patch': fullDoc});
+        expect(config.promptSchemes[0].profile.paramConfig.steps, 29);
+
+        await call('update_config', {
+          'operations': [
+            {
+              'op': 'set',
+              'path': '/prompt_schemes/0/fixed_profile/param_config/steps',
+              'value': 14,
+            },
+          ],
+        });
         expect(config.promptSchemes[0].fixedProfile.paramConfig.steps, 14);
         expect(config.settings.apiKey, 'pst-secret-token');
         expect(
@@ -1706,7 +1725,10 @@ void main() {
         );
         expect(config.promptSchemes[1].profile.paramConfig.steps, 20);
 
-        // 3. Stale full get_config snapshot edited after another change must be rejected cleanly.
+        // 3. R2-B02 5-step regression: even after a newer get_config read (S2),
+        // submitting an older get_config snapshot (S1) with modified prompt_schemes
+        // via patch MUST reject (use_scheme_tools, 400) and never overwrite B=33!
+        final s1 = Map<String, dynamic>.from(await call('get_config'));
         await call('update_config', {
           'operations': [
             {
@@ -1716,16 +1738,41 @@ void main() {
             },
           ],
         });
-        (snapshot['prompt_schemes'] as List)[0]['fixed_profile']['param_config']
+        // Client B performs another get_config (would poison an unversioned snapshot cache).
+        final s2 = Map<String, dynamic>.from(await call('get_config'));
+        expect((s2['prompt_schemes'] as List)[1]['param_config']['steps'], 33);
+
+        await store.flush();
+        final diskBefore = jsonEncode(await store.loadSavedConfigFromBox(box));
+        (s1['prompt_schemes'] as List)[0]['fixed_profile']['param_config']
             ['steps'] = 18;
         await expectLater(
-          service.call('update_config', {'patch': snapshot}),
+          service.call('update_config', {'patch': s1}),
           throwsA(
-            isA<AgentControlException>().having((e) => e.status, 'status', 400),
+            isA<AgentControlException>()
+                .having((e) => e.code, 'code', 'use_scheme_tools')
+                .having((e) => e.status, 'status', 400),
+          ),
+        );
+        // Even a fresh get_config snapshot (S2) editing prompt_schemes via patch
+        // must be rejected in favor of JSON Pointer operations.
+        (s2['prompt_schemes'] as List)[0]['fixed_profile']['param_config']
+            ['steps'] = 18;
+        await expectLater(
+          service.call('update_config', {'patch': s2}),
+          throwsA(
+            isA<AgentControlException>()
+                .having((e) => e.code, 'code', 'use_scheme_tools')
+                .having((e) => e.status, 'status', 400),
           ),
         );
         expect(config.promptSchemes[1].profile.paramConfig.steps, 33);
         expect(config.promptSchemes[0].fixedProfile.paramConfig.steps, 12);
+        await store.flush();
+        expect(
+          jsonEncode(await store.loadSavedConfigFromBox(box)),
+          diskBefore,
+        );
       });
 
       test(
@@ -1971,6 +2018,338 @@ void main() {
         expect(config.generationTarget, GenerationTarget.schemeFixed);
         expect(config.enhanceBatchTool, isNotNull);
         expect(config.directorBatchTool, isNotNull);
+      });
+
+      test(
+          'R2-B03: legacy /fixed_profile edits preserve imported_fixed_profile saved_config templates across operations, patch, Hive restart, and full-doc round-trip',
+          () async {
+        final tmpl = PromptConfig(
+          comment: 'tmpl',
+          selectionMethod: 'single_sequential',
+          shuffled: false,
+          strs: ['KEEP_TEMPLATE_1', 'KEEP_TEMPLATE_2'],
+          prompts: [],
+        );
+        config.fixedProfile
+          ..rootPromptConfig = PayloadConfig.fixedPromptConfig('IMP __tmpl__')
+          ..savedPromptConfigList = [tmpl]
+          ..paramConfig.steps = 20;
+        await store.saveConfig(config.toJson());
+        await store.flush();
+
+        var stepCounter = 30;
+        for (final target in [
+          GenerationTarget.schemeRandom,
+          GenerationTarget.importedFixed,
+        ]) {
+          for (final viaOps in [false, true]) {
+            if (target == GenerationTarget.schemeRandom) {
+              await call(
+                  'switch_prompt_scheme', {'index': 0, 'mode': 'random'});
+            } else {
+              await call('switch_prompt_scheme', {'imported_fixed': true});
+            }
+            final targetSteps = stepCounter++;
+            final args = viaOps
+                ? {
+                    'operations': [
+                      {
+                        'op': 'set',
+                        'path': '/fixed_profile/param_config/steps',
+                        'value': targetSteps,
+                      },
+                    ],
+                  }
+                : {
+                    'patch': {
+                      'fixed_profile': {
+                        'param_config': {'steps': targetSteps},
+                      },
+                    },
+                  };
+            await call('update_config', args);
+            expect(
+              config.fixedProfile.paramConfig.steps,
+              targetSteps,
+              reason: '$target ops=$viaOps',
+            );
+            expect(
+              config.fixedProfile.savedPromptConfigList
+                  .map((p) => p.toJson())
+                  .toList(),
+              [tmpl.toJson()],
+              reason: '$target ops=$viaOps',
+            );
+
+            // Real Hive close & reopen verifies disk persistence.
+            await store.flush();
+            await Hive.close();
+            Hive.init(directory.path);
+            box = await Hive.openBox<dynamic>('savedBox');
+            store = ConfigService();
+            final reloadedJson = await store.loadSavedConfigFromBox(box);
+            config = PayloadConfig.fromJson(reloadedJson);
+            config.settings.updatePrimaryApiKey('pst-secret-token');
+            config.settings.proxy = 'http://127.0.0.1:7890';
+            expect(
+              config.fixedProfile.paramConfig.steps,
+              targetSteps,
+              reason: 'reloaded $target ops=$viaOps',
+            );
+            expect(
+              config.fixedProfile.savedPromptConfigList
+                  .map((p) => p.toJson())
+                  .toList(),
+              [tmpl.toJson()],
+              reason: 'reloaded $target ops=$viaOps',
+            );
+          }
+        }
+
+        // Untouched full-doc get_config round-trip with saved_config in
+        // imported_fixed_profile must not spuriously conflict.
+        final fullDoc = Map<String, dynamic>.from(await call('get_config'));
+        (fullDoc['param_config'] as Map)['steps'] = 27;
+        await call('update_config', {'patch': fullDoc});
+        expect(config.promptSchemes[0].profile.paramConfig.steps, 27);
+        expect(
+          config.fixedProfile.savedPromptConfigList
+              .map((p) => p.toJson())
+              .toList(),
+          [tmpl.toJson()],
+        );
+
+        // schemeFixed still rejects ambiguous /fixed_profile edits.
+        await call('switch_prompt_scheme', {'index': 0, 'mode': 'fixed'});
+        await expectLater(
+          service.call('update_config', {
+            'operations': [
+              {
+                'op': 'set',
+                'path': '/fixed_profile/param_config/steps',
+                'value': 45,
+              },
+            ],
+          }),
+          throwsA(
+            isA<AgentControlException>()
+                .having((e) => e.code, 'code', 'invalid_edit')
+                .having((e) => e.status, 'status', 400),
+          ),
+        );
+      });
+
+      test(
+          'R2-M02: paused saveConfig rejects intra-object content edits and UUID switches with 409 without overwriting memory or Hive',
+          () async {
+        await call('create_prompt_scheme', {'name': 'b', 'activate': false});
+        final startUuid = store.currentUuid;
+        config.paramConfig.steps = 15;
+        await store.saveConfig(config.toJson());
+        await store.flush();
+
+        // Prepare a second saved UUID for the UUID switch race case.
+        final otherRes = await call('save_config_as', {'title': 'OtherConfig'});
+        final otherUuid = otherRes['uuid'] as String;
+        final otherDiskBefore = box.get('savedConfig-$otherUuid') as String;
+
+        // 1. Intra-object content change (same _config & same currentUuid) during paused update_config.
+        var saveStarted = Completer<void>();
+        var saveGate = Completer<void>();
+        var pausedStore = _PausedSaveConfigService(
+          saveBox: box,
+          currentUuid: startUuid,
+          configIndex: store.configIndex,
+          onSaveStart: () {
+            if (!saveStarted.isCompleted) saveStarted.complete();
+          },
+          gate: saveGate,
+        );
+        var racingService = AgentControlService(
+          payloadConfig: () => config,
+          configService: () => pausedStore,
+          generation: () => port,
+        );
+
+        final pendingUpdate = racingService.call('update_config', {
+          'patch': {
+            'param_config': {'steps': 19},
+          },
+        });
+        await saveStarted.future;
+
+        // Simulate concurrent intra-object edit (and save to Hive) while save is paused.
+        config.paramConfig.steps = 42;
+        await store.saveConfig(config.toJson());
+        await store.flush();
+        final diskWith42 = box.get('savedConfig-$startUuid') as String;
+
+        saveGate.complete();
+        await expectLater(
+          pendingUpdate,
+          throwsA(
+            isA<AgentControlException>()
+                .having((e) => e.code, 'code', 'config_changed')
+                .having((e) => e.status, 'status', 409),
+          ),
+        );
+        await pausedStore.flush();
+        expect(config.paramConfig.steps, 42);
+        expect(box.get('savedConfig-$startUuid'), diskWith42);
+        expect(
+          (json.decode(box.get('savedConfig-$startUuid') as String)
+              as Map)['param_config']['steps'],
+          42,
+        );
+
+        // 2. Intra-object content change during paused scheme tool (rename_prompt_scheme).
+        saveStarted = Completer<void>();
+        saveGate = Completer<void>();
+        pausedStore = _PausedSaveConfigService(
+          saveBox: box,
+          currentUuid: startUuid,
+          configIndex: store.configIndex,
+          onSaveStart: () {
+            if (!saveStarted.isCompleted) saveStarted.complete();
+          },
+          gate: saveGate,
+        );
+        racingService = AgentControlService(
+          payloadConfig: () => config,
+          configService: () => pausedStore,
+          generation: () => port,
+        );
+
+        final pendingRename = racingService.call('rename_prompt_scheme', {
+          'index': 1,
+          'new_name': 'ShouldRejectRename',
+        });
+        await saveStarted.future;
+        config.paramConfig.steps = 44;
+        await store.saveConfig(config.toJson());
+        await store.flush();
+
+        saveGate.complete();
+        await expectLater(
+          pendingRename,
+          throwsA(
+            isA<AgentControlException>()
+                .having((e) => e.code, 'code', 'config_changed')
+                .having((e) => e.status, 'status', 409),
+          ),
+        );
+        await pausedStore.flush();
+        expect(config.paramConfig.steps, 44);
+        expect(config.promptSchemes[1].name, 'b');
+        expect(
+          (json.decode(box.get('savedConfig-$startUuid') as String)
+              as Map)['param_config']['steps'],
+          44,
+        );
+
+        // 3. UUID switch during pause: neither startUuid nor otherUuid gets overwritten!
+        final startDiskBeforeUuidRace =
+            box.get('savedConfig-$startUuid') as String;
+        saveStarted = Completer<void>();
+        saveGate = Completer<void>();
+        pausedStore = _PausedSaveConfigService(
+          saveBox: box,
+          currentUuid: startUuid,
+          configIndex: store.configIndex,
+          onSaveStart: () {
+            if (!saveStarted.isCompleted) saveStarted.complete();
+          },
+          gate: saveGate,
+        );
+        racingService = AgentControlService(
+          payloadConfig: () => config,
+          configService: () => pausedStore,
+          generation: () => port,
+        );
+
+        final pendingUuidRace = racingService.call('update_config', {
+          'patch': {
+            'param_config': {'steps': 77},
+          },
+        });
+        await saveStarted.future;
+        pausedStore.currentUuid = otherUuid;
+        saveGate.complete();
+        await expectLater(
+          pendingUuidRace,
+          throwsA(
+            isA<AgentControlException>()
+                .having((e) => e.code, 'code', 'config_changed')
+                .having((e) => e.status, 'status', 409),
+          ),
+        );
+        await pausedStore.flush();
+        expect(box.get('savedConfig-$startUuid'), startDiskBeforeUuidRace);
+        expect(box.get('savedConfig-$otherUuid'), otherDiskBefore);
+      });
+
+      test(
+          'R2-M03: start_generation(count) rolls back cleanly on save failure in both 1->0 and 0->1 directions without starting or leaking locks',
+          () async {
+        config.settings.debugApiEnabled = true;
+
+        for (final (initialCount, requestedCount) in const [(1, 0), (0, 1)]) {
+          config.generationCount = initialCount;
+          await store.saveConfig(config.toJson());
+          await store.flush();
+          final memBefore = jsonEncode(config.toJson());
+          final diskBefore =
+              jsonEncode(await store.loadSavedConfigFromBox(box));
+          port.startCalls = 0;
+
+          final failingStore = _FailingSaveConfigService(
+            saveBox: box,
+            currentUuid: store.currentUuid,
+            configIndex: store.configIndex,
+          );
+          final failingService = AgentControlService(
+            payloadConfig: () => config,
+            configService: () => failingStore,
+            generation: () => port,
+          );
+
+          await expectLater(
+            failingService.call('start_generation', {'count': requestedCount}),
+            throwsA(isA<StateError>()),
+            reason: '$initialCount -> $requestedCount',
+          );
+          expect(
+            config.generationCount,
+            initialCount,
+            reason: '$initialCount -> $requestedCount',
+          );
+          expect(
+            config.settings.generationCount,
+            initialCount,
+            reason: '$initialCount -> $requestedCount',
+          );
+          expect(
+            jsonEncode(config.toJson()),
+            memBefore,
+            reason: '$initialCount -> $requestedCount',
+          );
+          expect(
+            jsonEncode(await store.loadSavedConfigFromBox(box)),
+            diskBefore,
+            reason: '$initialCount -> $requestedCount',
+          );
+          expect(port.startCalls, 0);
+          expect(port.isActive, isFalse);
+          expect(port.mutationDepth, 0);
+
+          // Subsequent config edit works (locks were released cleanly).
+          await service.call('update_config', {
+            'patch': {
+              'param_config': {'steps': 25 + initialCount},
+            },
+          });
+          expect(config.paramConfig.steps, 25 + initialCount);
+        }
       });
     });
   });

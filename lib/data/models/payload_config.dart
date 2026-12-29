@@ -415,6 +415,29 @@ class PayloadConfig extends ChangeNotifier {
     return 1;
   }
 
+  static Future<PreciseReferenceConfig> preparePreciseReferenceImage(
+    Uint8List bytes,
+    String fileName, {
+    PreciseReferenceType type = PreciseReferenceType.characterAndStyle,
+    double strength = 1.0,
+    double fidelity = 1.0,
+    bool? preferSameOutfit,
+  }) =>
+      PreciseReferenceConfig.fromBytes(
+        bytes,
+        fileName,
+        type: type,
+        strength: strength,
+        fidelity: fidelity,
+        preferSameOutfit: preferSameOutfit,
+      );
+
+  void commitPreciseReferenceImage(PreciseReferenceConfig reference) {
+    final wasEmpty = preciseReferenceConfigList.isEmpty;
+    preciseReferenceConfigList.add(reference);
+    notePreciseReferenceImported(wasEmpty: wasEmpty);
+  }
+
   Future<bool> addPreciseReferenceImage(
     Uint8List bytes,
     String fileName, {
@@ -422,8 +445,9 @@ class PayloadConfig extends ChangeNotifier {
     double strength = 1.0,
     double fidelity = 1.0,
     bool? preferSameOutfit,
+    bool Function()? canCommit,
   }) async {
-    final reference = await PreciseReferenceConfig.fromBytes(
+    final reference = await preparePreciseReferenceImage(
       bytes,
       fileName,
       type: type,
@@ -431,9 +455,10 @@ class PayloadConfig extends ChangeNotifier {
       fidelity: fidelity,
       preferSameOutfit: preferSameOutfit,
     );
-    final wasEmpty = preciseReferenceConfigList.isEmpty;
-    preciseReferenceConfigList.add(reference);
-    notePreciseReferenceImported(wasEmpty: wasEmpty);
+    if (canCommit != null && !canCommit()) {
+      return false;
+    }
+    commitPreciseReferenceImage(reference);
     return true;
   }
 
@@ -1543,18 +1568,20 @@ class PayloadConfig extends ChangeNotifier {
       final imported = source.negativePrompt;
       if (imported != null) {
         final next = _prepareImportedPrompt(imported, options.cleanImports);
-        final value = options.append
-            ? _appendPromptText(
-                _plainPrompt(working.negativePromptConfig),
-                next,
-              )
-            : next;
-        working.negativePromptConfig = fixedPromptConfig(
-          value,
-          negative: true,
-        );
-        working.paramConfig.negativePrompt = value;
-        loadedCount++;
+        if (!options.append || next.isNotEmpty) {
+          final value = options.append
+              ? _appendPromptText(
+                  _plainPrompt(working.negativePromptConfig),
+                  next,
+                )
+              : next;
+          working.negativePromptConfig = fixedPromptConfig(
+            value,
+            negative: true,
+          );
+          working.paramConfig.negativePrompt = value;
+          loadedCount++;
+        }
       } else if (!options.append) {
         final modelDefaults = _metadataDefaultsForModel(
           source.validModel ?? working.paramConfig.model,
@@ -1588,19 +1615,23 @@ class PayloadConfig extends ChangeNotifier {
             );
           }
         }
-        if (options.append) {
-          working.characterConfigList.addAll(imported);
-        } else {
-          working.characterConfigList = imported;
+        if (!options.append || imported.isNotEmpty) {
+          if (options.append) {
+            working.characterConfigList.addAll(imported);
+            loadedCount += imported.length;
+          } else {
+            working.characterConfigList = imported;
+            // Count the category itself when the source explicitly contains an
+            // empty character list; otherwise a characters-only clear would be
+            // mistaken for a no-op and the dialog would reject the import.
+            loadedCount += max(1, imported.length);
+          }
+          final v4Prompt = metadata['v4_prompt'];
+          if (v4Prompt is Map && v4Prompt['use_coords'] is bool) {
+            working.paramConfig.autoPosition =
+                !(v4Prompt['use_coords'] as bool);
+          }
         }
-        final v4Prompt = metadata['v4_prompt'];
-        if (v4Prompt is Map && v4Prompt['use_coords'] is bool) {
-          working.paramConfig.autoPosition = !(v4Prompt['use_coords'] as bool);
-        }
-        // Count the category itself when the source explicitly contains an
-        // empty character list; otherwise a characters-only clear would be
-        // mistaken for a no-op and the dialog would reject the import.
-        loadedCount += max(1, imported.length);
       } else if (!options.append) {
         working.characterConfigList = [];
         loadedCount++;
@@ -1630,10 +1661,13 @@ class PayloadConfig extends ChangeNotifier {
     }
 
     if (options.seed) {
-      final seedJson = source.sourceSeedJson.isNotEmpty
-          ? source.sourceSeedJson
-          : const <String, dynamic>{'random_seed': true};
-      loadedCount += working.paramConfig.loadJson(seedJson);
+      if (source.sourceSeedJson.isNotEmpty) {
+        loadedCount += working.paramConfig.loadJson(source.sourceSeedJson);
+      } else if (!options.append) {
+        loadedCount += working.paramConfig.loadJson(
+          const <String, dynamic>{'random_seed': true},
+        );
+      }
     }
 
     // Resolve the selected model first. Removing an automatic block would
@@ -1648,11 +1682,13 @@ class PayloadConfig extends ChangeNotifier {
           includeCharacters: options.characters,
         );
         final next = _prepareImportedPrompt(normalized, options.cleanImports);
-        final value = options.append
-            ? _appendPromptText(_plainPrompt(working.rootPromptConfig), next)
-            : next;
-        working.rootPromptConfig = fixedPromptConfig(value);
-        loadedCount++;
+        if (!options.append || next.isNotEmpty) {
+          final value = options.append
+              ? _appendPromptText(_plainPrompt(working.rootPromptConfig), next)
+              : next;
+          working.rootPromptConfig = fixedPromptConfig(value);
+          loadedCount++;
+        }
       } else if (!options.append) {
         working.rootPromptConfig = fixedPromptConfig('');
         loadedCount++;
@@ -1758,8 +1794,11 @@ class PayloadConfig extends ChangeNotifier {
     final v4 = json['v4_prompt'];
     if (v4 is Map) {
       final caption = v4['caption'];
-      if (caption is Map && caption['base_caption'] is String) {
-        return caption['base_caption'] as String;
+      if (caption is Map && caption.containsKey('base_caption')) {
+        final baseCaption = caption['base_caption'];
+        if (baseCaption != null) {
+          return baseCaption is String ? baseCaption : null;
+        }
       }
     }
     final input = json['input'];
@@ -1770,11 +1809,17 @@ class PayloadConfig extends ChangeNotifier {
     final v4 = json['v4_negative_prompt'];
     if (v4 is Map) {
       final caption = v4['caption'];
-      if (caption is Map && caption['base_caption'] is String) {
-        return caption['base_caption'] as String;
+      if (caption is Map && caption.containsKey('base_caption')) {
+        final baseCaption = caption['base_caption'];
+        if (baseCaption != null) {
+          return baseCaption is String ? baseCaption : null;
+        }
       }
     }
-    final value = json['negative_prompt'] ?? json['uc'];
+    final value =
+        json.containsKey('negative_prompt') && json['negative_prompt'] != null
+            ? json['negative_prompt']
+            : json['uc'];
     return value is String ? value : null;
   }
 
@@ -1967,8 +2012,10 @@ class PayloadConfig extends ChangeNotifier {
       final y = point is Map ? point['y'] : null;
       characters.add(TextRenderingCharacter(
         prompt: prompt,
-        center:
-            Point(x is num ? x.toDouble() : .5, y is num ? y.toDouble() : .5),
+        center: Point(
+          x is num && x.isFinite ? x.toDouble() : .5,
+          y is num && y.isFinite ? y.toDouble() : .5,
+        ),
       ));
     }
     final useCoords = v4 is Map && v4['use_coords'] == true;
@@ -2009,6 +2056,27 @@ class PayloadConfig extends ChangeNotifier {
     return '$left, $right';
   }
 
+  static ({bool valid, String? value}) _readOptionalCharacterText(
+    Map map,
+    List<String> keys,
+  ) {
+    for (final key in keys) {
+      if (!map.containsKey(key)) continue;
+      final value = map[key];
+      if (value == null) continue;
+      if (value is! String) return (valid: false, value: null);
+      return (valid: true, value: value);
+    }
+    return (valid: true, value: null);
+  }
+
+  static bool _isValidMetadataPointMap(Object? rawPoint) {
+    if (rawPoint is! Map) return false;
+    final x = rawPoint['x'];
+    final y = rawPoint['y'];
+    return x is num && x.isFinite && y is num && y.isFinite;
+  }
+
   static List<CharacterConfig>? _metadataCharacters(
     Map<String, dynamic> json, {
     String? model,
@@ -2030,9 +2098,7 @@ class PayloadConfig extends ChangeNotifier {
       positives = legacyCharacters;
     }
     if (positives == null) return null;
-    if (positives.isNotEmpty && !positives.any((entry) => entry is Map)) {
-      return null;
-    }
+    if (positives.isEmpty) return [];
     // V5 free-positioning metadata stores the character as a continuous
     // normalized point; preserve it as freeCenter instead of quantizing to a
     // legacy grid cell so the point lands back on the free canvas. V4 also
@@ -2043,16 +2109,33 @@ class PayloadConfig extends ChangeNotifier {
     final result = <CharacterConfig>[];
     for (final (index, raw) in positives.indexed) {
       if (raw is! Map) continue;
-      final positive =
-          raw['char_caption'] ?? raw['prompt'] ?? raw['caption'] ?? '';
+      final posRead = _readOptionalCharacterText(
+        raw,
+        const ['char_caption', 'prompt', 'caption'],
+      );
+      if (!posRead.valid) continue;
       final negativeRaw =
           index < (negatives?.length ?? 0) ? negatives![index] : null;
-      final negative = negativeRaw is Map
-          ? negativeRaw['char_caption'] ??
-              negativeRaw['uc'] ??
-              negativeRaw['caption'] ??
-              ''
-          : raw['uc'] ?? '';
+      if (negativeRaw != null && negativeRaw is! Map) continue;
+      final negRead = negativeRaw is Map
+          ? _readOptionalCharacterText(
+              negativeRaw,
+              const ['char_caption', 'uc', 'caption'],
+            )
+          : _readOptionalCharacterText(raw, const ['uc']);
+      if (!negRead.valid) continue;
+      if (posRead.value == null && negRead.value == null) continue;
+      if (raw.containsKey('centers') && raw['centers'] != null) {
+        final centers = raw['centers'];
+        if (centers is! List || !centers.every(_isValidMetadataPointMap)) {
+          continue;
+        }
+      }
+      if (raw.containsKey('center') &&
+          raw['center'] != null &&
+          !_isValidMetadataPointMap(raw['center'])) {
+        continue;
+      }
       final centerRaw =
           raw['centers'] is List && (raw['centers'] as List).isNotEmpty
               ? (raw['centers'] as List).first
@@ -2061,9 +2144,9 @@ class PayloadConfig extends ChangeNotifier {
         CharacterConfig(
           positions: useCoords ? [] : [_positionFromMetadata(centerRaw)],
           freeCenter: useCoords ? _freeCenterFromMetadata(centerRaw) : null,
-          positivePromptConfig: fixedPromptConfig(positive.toString()),
+          positivePromptConfig: fixedPromptConfig(posRead.value ?? ''),
           negativePromptConfig: fixedPromptConfig(
-            negative.toString(),
+            negRead.value ?? '',
             negative: true,
           ),
           gender: CharacterConfig.genderUnset,
@@ -2071,6 +2154,7 @@ class PayloadConfig extends ChangeNotifier {
         ),
       );
     }
+    if (result.isEmpty) return null;
     return result;
   }
 

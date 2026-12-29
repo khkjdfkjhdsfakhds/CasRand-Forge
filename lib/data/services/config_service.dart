@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -61,6 +62,10 @@ class ConfigValidationException implements FormatException {
   String toString() => 'Invalid configuration: $message';
 }
 
+class ConfigSaveStaleException implements Exception {
+  const ConfigSaveStaleException();
+}
+
 class ConfigService {
   late PackageInfo packageInfo;
   late Box saveBox;
@@ -106,7 +111,6 @@ class ConfigService {
       final current = await _tryDecodeOrRecoverSavedConfig(savedUuid);
       if (current != null) {
         currentUuid = savedUuid;
-        await _cleanupLegacyConfig();
         return current;
       }
       _damagedConfigUuids.add(savedUuid);
@@ -123,7 +127,6 @@ class ConfigService {
       }
       currentUuid = entry.key;
       await saveBox.put('savedUuid', entry.key);
-      await _cleanupLegacyConfig();
       return recovered;
     }
 
@@ -132,7 +135,7 @@ class ConfigService {
       try {
         final decoded = json.decode(legacyJson);
         if (decoded is Map<String, dynamic>) {
-          final (migrated, _) = _decodeWithBoundedLocalRecovery(decoded);
+          final (migrated, repaired) = _decodeWithBoundedLocalRecovery(decoded);
           if (migrated != null) {
             currentUuid = const Uuid().v4();
             final updated = _copyIndex()
@@ -140,6 +143,9 @@ class ConfigService {
             await saveBox.putAll({
               'savedUuid': currentUuid,
               'savedConfig-$currentUuid': json.encode(migrated),
+              if (repaired &&
+                  !saveBox.containsKey('savedConfigBackup-$currentUuid'))
+                'savedConfigBackup-$currentUuid': legacyJson,
               'configIndex': _encodeConfigIndex(updated),
             });
             configIndex = updated;
@@ -248,14 +254,35 @@ class ConfigService {
     await saveBox.compact();
   }
 
+  static final Object _writeGuardZoneKey = Object();
+
   Future<void> saveConfig(Map<String, dynamic> jsonData) {
     final targetUuid = currentUuid;
     final snapshot = json.encode(jsonData);
+    final guard = Zone.current[_writeGuardZoneKey] as bool Function()?;
     return _enqueue(() async {
       // Let the initiating UI event finish before writing the config.
       await Future<void>.delayed(Duration.zero);
+      if (guard != null && !guard()) {
+        throw const ConfigSaveStaleException();
+      }
       await _saveConfigByUuid(targetUuid, snapshot);
     });
+  }
+
+  /// Persists [jsonData] only when [isFresh] still holds at the write
+  /// boundary; otherwise throws [ConfigSaveStaleException] without writing.
+  Future<void> saveConfigIfFresh(
+    Map<String, dynamic> jsonData, {
+    required bool Function() isFresh,
+  }) {
+    if (!isFresh()) {
+      return Future<void>.error(const ConfigSaveStaleException());
+    }
+    return runZoned(
+      () => saveConfig(jsonData),
+      zoneValues: {_writeGuardZoneKey: isFresh},
+    );
   }
 
   /// Waits until every persistence operation accepted before this call has
@@ -274,6 +301,7 @@ class ConfigService {
     _operationTail = accepted.then<void>(
       (_) {},
       onError: (Object error, StackTrace stackTrace) {
+        if (error is ConfigSaveStaleException) return;
         _unreportedPersistenceError = error;
         _unreportedPersistenceStackTrace = stackTrace;
       },

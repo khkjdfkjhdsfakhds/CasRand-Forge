@@ -8,6 +8,7 @@ import 'package:nai_casrand/data/models/precise_reference_config.dart';
 import 'package:nai_casrand/data/use_cases/anlas_cost.dart';
 import 'package:nai_casrand/data/use_cases/takoma_generation_request_use_case.dart';
 import 'package:nai_casrand/ui/core/utils/flushbar.dart';
+import 'package:nai_casrand/ui/core/utils/generation_lock.dart';
 import 'package:super_drag_and_drop/super_drag_and_drop.dart';
 
 class PreciseReferenceListViewmodel extends ChangeNotifier {
@@ -103,8 +104,17 @@ class PreciseReferenceListViewmodel extends ChangeNotifier {
   }
 
   Future<void> addReferenceBytes(Uint8List bytes, String fileName) async {
-    if (!isSupported) return;
-    await payloadConfig.addPreciseReferenceImage(bytes, fileName);
+    if (isGenerationBusy() || !isSupported) return;
+    final startConfig = payloadConfig;
+    final added = await startConfig.addPreciseReferenceImage(
+      bytes,
+      fileName,
+      canCommit: () =>
+          !isGenerationBusy() &&
+          identical(payloadConfig, startConfig) &&
+          isSupported,
+    );
+    if (!added) return;
     payloadConfig.notifyExternalChange();
     notifyListeners();
   }

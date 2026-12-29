@@ -4445,8 +4445,12 @@ void main() {
     expect(r3[0].payload['parameters']['steps'], 21);
     expect(r3[0].payload['model'], 'nai-diffusion-5-curated');
 
-    // 4. B_FIXED: count 2 AND verifies non-zero interval (3s) even though settings interval is 0!
+    // 4. B_FIXED: count 2 AND non-zero interval (3s) even when compat settings
+    // are explicitly desynced (count=99, interval=0), proving activeProfile authority.
     config.setPromptSchemeMode(1, PromptMode.fixed);
+    config.settings
+      ..generationIntervalSec = 0
+      ..generationCount = 99;
     final startB = api.requests.length;
     vm.startGeneration();
     await tester.pump(const Duration(seconds: 1));
