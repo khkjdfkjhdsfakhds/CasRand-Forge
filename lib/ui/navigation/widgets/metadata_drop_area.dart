@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:nai_casrand/core/constants/image_formats.dart';
 import 'package:nai_casrand/data/services/image_service.dart';
 import 'package:nai_casrand/ui/core/utils/flushbar.dart';
+import 'package:nai_casrand/ui/core/utils/generation_lock.dart';
 import 'package:nai_casrand/ui/core/utils/platform_support.dart';
 import 'package:nai_casrand/ui/navigation/view_models/metadata_drop_area_viewmodel.dart';
 import 'package:nai_casrand/ui/navigation/widgets/image_import_dialog.dart';
@@ -37,34 +38,51 @@ class _MetadataDropAreaState extends State<MetadataDropArea> {
     final enabled = routeCurrent && TickerMode.valuesOf(context).enabled;
 
     return ListenableBuilder(
-      listenable: widget.viewmodel,
-      builder: (context, _) => DropRegion(
-        formats: Formats.standardFormats,
-        onDropOver: (_) => enabled ? DropOperation.copy : DropOperation.none,
-        onDropEnter: (_) {
-          if (!enabled || _isDragging) return;
-          setState(() {
-            _isDragging = true;
-          });
-        },
-        onDropLeave: (_) {
-          if (!_isDragging) return;
-          setState(() {
-            _isDragging = false;
-          });
-        },
-        onPerformDrop: (event) async {
-          if (!enabled) return;
-          await _handleDropEvent(context, event);
-        },
-        child: Stack(
-          // 使用 Stack 来叠加遮罩层
-          children: [
-            widget.childBuilder(context),
-            getMask(context),
-          ],
-        ),
-      ),
+      listenable: Listenable.merge([
+        widget.viewmodel,
+        generationBusyListenable(),
+      ]),
+      builder: (context, _) {
+        final locked = isGenerationBusy();
+        final dropEnabled = enabled && !locked;
+        return DropRegion(
+          formats: Formats.standardFormats,
+          onDropOver: (_) =>
+              dropEnabled ? DropOperation.copy : DropOperation.none,
+          onDropEnter: (_) {
+            if (!dropEnabled || _isDragging) return;
+            setState(() {
+              _isDragging = true;
+            });
+          },
+          onDropLeave: (_) {
+            if (!_isDragging) return;
+            setState(() {
+              _isDragging = false;
+            });
+          },
+          onPerformDrop: (event) async {
+            if (!enabled) return;
+            if (isGenerationBusy()) {
+              if (_isDragging) {
+                setState(() {
+                  _isDragging = false;
+                });
+              }
+              showGenerationLockedError(context);
+              return;
+            }
+            await _handleDropEvent(context, event);
+          },
+          child: Stack(
+            // 使用 Stack 来叠加遮罩层
+            children: [
+              widget.childBuilder(context),
+              getMask(context),
+            ],
+          ),
+        );
+      },
     );
   }
 
@@ -111,6 +129,10 @@ class _MetadataDropAreaState extends State<MetadataDropArea> {
             fileName: fileName,
           );
           if (!context.mounted) return;
+          if (isGenerationBusy()) {
+            showGenerationLockedError(context);
+            return;
+          }
           await showImageImportDialog(
             context,
             candidate: candidate,

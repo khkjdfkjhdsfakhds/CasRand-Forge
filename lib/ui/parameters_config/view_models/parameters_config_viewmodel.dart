@@ -6,7 +6,7 @@ import 'package:nai_casrand/data/models/generation_profile.dart';
 import 'package:nai_casrand/data/models/param_config.dart';
 import 'package:nai_casrand/data/models/image_import_capabilities.dart';
 import 'package:nai_casrand/data/models/payload_config.dart';
-import 'package:nai_casrand/ui/core/widgets/prompt_mode_switch_button.dart';
+import 'package:nai_casrand/ui/core/utils/fixed_metadata_import.dart';
 
 class ParametersConfigViewmodel extends ChangeNotifier {
   PayloadConfig get payloadConfig => GetIt.I();
@@ -15,8 +15,9 @@ class ParametersConfigViewmodel extends ChangeNotifier {
   /// When set, this view edits that prompt scheme whether or not it is the
   /// one generating. Otherwise it follows the active profile.
   final GenerationProfile? profile;
+  final PromptMode? mode;
 
-  ParametersConfigViewmodel({this.profile});
+  ParametersConfigViewmodel({this.profile, this.mode});
 
   setSteps(double value) {
     config.steps = value.toInt();
@@ -74,7 +75,16 @@ class ParametersConfigViewmodel extends ChangeNotifier {
   }
 
   setNegativePrompt(String value) {
-    payloadConfig.setNegativePromptFromString(value);
+    final boundProfile = profile;
+    if (boundProfile != null) {
+      PayloadConfig.writeNegativePromptToProfile(
+        boundProfile,
+        value,
+        isFixed: mode == PromptMode.fixed,
+      );
+    } else {
+      payloadConfig.setNegativePromptFromString(value);
+    }
     notifyListeners();
   }
 
@@ -84,13 +94,12 @@ class ParametersConfigViewmodel extends ChangeNotifier {
     notifyListeners();
   }
 
-  void setModelFromMetadata(BuildContext context, String value) {
-    payloadConfig.fixedProfile.paramConfig.model = value;
-    payloadConfig.promptMode = PromptMode.fixed;
-    notifyListeners();
-    showFixedModeImportNotice(
+  int setModelFromMetadata(BuildContext context, String value) {
+    return commitFixedMetadataImport(
       context,
-      tr(
+      apply: () => payloadConfig.setImportedFixedModel(value) ? 1 : 0,
+      onApplied: notifyListeners,
+      noticeDetail: (_) => tr(
         'pasted_parameter',
         namedArgs: {'parameter_name': tr('generation_model')},
       ),
@@ -113,50 +122,49 @@ class ParametersConfigViewmodel extends ChangeNotifier {
     notifyListeners();
   }
 
-  void loadAllMetadata(
+  int loadAllMetadata(
     BuildContext context,
     Map<String, dynamic> commentData,
     String? prompt,
     String? model,
   ) {
-    final loadedCount = payloadConfig.importMetadataToFixedProfile(
-      commentData,
-      prompt: prompt,
-      model: model,
+    return commitFixedMetadataImport(
+      context,
+      apply: () => payloadConfig.importMetadataToFixedProfile(
+        commentData,
+        prompt: prompt,
+        model: model,
+      ),
+      onApplied: notifyListeners,
+      noticeDetail: (count) => tr(
+        'loaded_parameters_count',
+        namedArgs: {'num': count.toString()},
+      ),
     );
-    notifyListeners();
-    showFixedModeImportNotice(
-        context,
-        tr(
-          'loaded_parameters_count',
-          namedArgs: {'num': loadedCount.toString()},
-        ));
   }
 
-  void loadSingleImageMetadata(
+  int loadSingleImageMetadata(
       BuildContext context, Map<String, dynamic> commentData, String key) {
-    final loadedCount = payloadConfig.loadParamJson(commentData);
-    if (loadedCount == 0) return;
-    notifyListeners();
-    showFixedModeImportNotice(
-        context,
-        tr(
-          'pasted_parameter',
-          namedArgs: {'parameter_name': key},
-        ));
+    return commitFixedMetadataImport(
+      context,
+      apply: () => payloadConfig.loadParamJson(commentData),
+      onApplied: notifyListeners,
+      noticeDetail: (_) => tr(
+        'pasted_parameter',
+        namedArgs: {'parameter_name': key},
+      ),
+    );
   }
 
-  void setOverridePrompt(BuildContext context, String? prompt) {
-    if (prompt == null) return;
-    payloadConfig.fixedProfile.rootPromptConfig =
-        PayloadConfig.fixedPromptConfig(prompt);
-    payloadConfig.promptMode = PromptMode.fixed;
-    notifyListeners();
-    showFixedModeImportNotice(
-        context,
-        tr(
-          'pasted_parameter',
-          namedArgs: {'parameter_name': tr('prompt')},
-        ));
+  int setOverridePrompt(BuildContext context, String? prompt) {
+    return commitFixedMetadataImport(
+      context,
+      apply: () => payloadConfig.setImportedFixedPrompt(prompt) ? 1 : 0,
+      onApplied: notifyListeners,
+      noticeDetail: (_) => tr(
+        'pasted_parameter',
+        namedArgs: {'parameter_name': tr('prompt')},
+      ),
+    );
   }
 }

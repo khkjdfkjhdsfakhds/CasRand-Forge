@@ -334,6 +334,7 @@ class GenerationPageViewmodel extends ChangeNotifier {
       useCharacterPromptWithOverride: false,
       fixedProfile: toolProfile,
       promptMode: source.promptMode,
+      usingImportedFixedProfile: source.promptMode == PromptMode.fixed,
     );
   }
 
@@ -349,12 +350,27 @@ class GenerationPageViewmodel extends ChangeNotifier {
     _isSendingToolToBatch = true;
     _toolBatchError = null;
     final stopRevision = _stopRevision;
+    final fingerprint = _generationRetryFingerprint();
+    final profile = owner.activeProfile;
+    final enhanceRevision = enhance.imageRevision;
+    final directorRevision = director.requestRevision;
     notifyListeners();
     try {
       await _preparationFeedbackBarrier();
-      if (_disposed || stopRevision != _stopRevision) return false;
-      final fingerprint = _generationRetryFingerprint();
-      final profile = owner.activeProfile;
+      if (_disposed ||
+          stopRevision != _stopRevision ||
+          !identical(payloadConfig, owner) ||
+          !identical(owner.activeProfile, profile) ||
+          fingerprint != _generationRetryFingerprint()) {
+        return false;
+      }
+      if (kind == BatchToolKind.enhance &&
+              (!enhance.hasImage || enhanceRevision != enhance.imageRevision) ||
+          kind == BatchToolKind.director &&
+              (!director.hasImage ||
+                  directorRevision != director.requestRevision)) {
+        return false;
+      }
       late BatchToolSnapshot snapshot;
       Map<String, dynamic>? promptMetadata;
       String? promptText;
@@ -458,9 +474,11 @@ class GenerationPageViewmodel extends ChangeNotifier {
             owner.fixedProfile.savedPromptConfigList;
         owner.fixedProfile = imported.fixedProfile;
         owner.fixedProfile.paramConfig.randomSeed = true;
+        owner.bumpImportedFixedRevision();
       } else {
         owner.fixedProfile.rootPromptConfig =
             PayloadConfig.fixedPromptConfig(promptText);
+        owner.bumpImportedFixedRevision();
       }
       owner.activateBatchTool(snapshot);
       _cachedPayloadResult = null;
@@ -524,10 +542,11 @@ class GenerationPageViewmodel extends ChangeNotifier {
     final request = Map<String, dynamic>.from(tool.directorPayload);
     if (tool.usesPrompt) {
       final config = payloadConfig;
+      final isFixed = config.promptMode == PromptMode.fixed;
       final prompt = config.rootPromptConfig
           .getPrmpts(
-            filterEntryComments: config.promptMode != PromptMode.fixed,
-            savedConfigs: config.savedPromptConfigList,
+            filterEntryComments: !isFixed,
+            savedConfigs: isFixed ? const [] : config.savedPromptConfigList,
           )
           .toPrompt();
       if (tool.directorType == 'emotion') {
@@ -1529,7 +1548,8 @@ class GenerationPageViewmodel extends ChangeNotifier {
           }
         }
         if (toolSnapshot == null) {
-          _applyCurrentVibesToPayload(payloadResult, modelOverride: enhanceModel);
+          _applyCurrentVibesToPayload(payloadResult,
+              modelOverride: enhanceModel);
         }
 
         final parameters = payloadResult.payload['parameters'] as Map?;

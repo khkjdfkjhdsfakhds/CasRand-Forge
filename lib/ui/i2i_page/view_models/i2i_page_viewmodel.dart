@@ -23,7 +23,7 @@ class I2iPageViewmodel extends ChangeNotifier {
   bool loadImageBytes(Uint8List bytes) {
     try {
       if (payloadConfig.batchToolKind == BatchToolKind.enhance) {
-        payloadConfig.deactivateBatchTool();
+        payloadConfig.deactivateBatchTool(restoreI2i: false);
       }
       final replacing = config.hasImage;
       config.setImage(bytes);

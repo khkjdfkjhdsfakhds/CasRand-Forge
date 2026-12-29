@@ -1,7 +1,9 @@
 import 'dart:convert';
 import 'dart:math';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:nai_casrand/data/models/batch_tool_snapshot.dart';
 import 'package:nai_casrand/data/models/character_config.dart';
+import 'package:nai_casrand/data/models/metadata_import_options.dart';
 import 'package:nai_casrand/data/models/payload_config.dart';
 import 'package:nai_casrand/data/models/prompt_token_snapshot.dart';
 import 'package:nai_casrand/data/use_cases/generate_payload_use_case.dart';
@@ -142,7 +144,106 @@ void main() {
     // Same model & same activeProfile instance, but loadParamJson bumps importedFixedRevision.
     config.loadParamJson(const {'uc': 'updated negative'});
     expect(store.latest(config), isNull);
+
+    // Consecutive same-model setImportedFixedPrompt / setImportedFixedModel / importMetadataToFixedProfile / importMetadataSelectively.
+    for (final mutate in <void Function()>[
+      () => config.setImportedFixedPrompt('same-model prompt'),
+      () => config.setImportedFixedModel('nai-diffusion-5-full'),
+      () => config.importMetadataToFixedProfile(
+            const {'steps': 25},
+            prompt: 're-imported',
+            model: 'nai-diffusion-5-full',
+          ),
+      () => config.importMetadataSelectively(
+            const {'uc': 'selective neg'},
+            model: 'nai-diffusion-5-full',
+            options: const MetadataImportOptions(
+              prompt: false,
+              undesiredContent: true,
+              characters: false,
+              settings: true,
+              seed: false,
+            ),
+          ),
+    ]) {
+      final t = store.begin(config);
+      store.record(
+          config, t, GeneratePayloadUseCase(payloadConfig: config)().payload);
+      expect(store.latest(config), isNotNull);
+      mutate();
+      expect(store.latest(config), isNull);
+    }
     store.dispose();
+  });
+
+  test(
+      'PromptTokenTicket invalidates across schemeFixed <-> schemeFixed, schemeFixed <-> importedFixed, and tool enter/exit',
+      () {
+    final config = configFor('nai-diffusion-5-full');
+    config.sharedSavedPromptConfigList.add(
+      PayloadConfig.fixedPromptConfig('expanded')..comment = 'tmpl',
+    );
+    config.createPromptSchemeFromCurrent('B', activate: false);
+    config.setPromptSchemeMode(0, PromptMode.fixed);
+    config.setPromptSchemeMode(1, PromptMode.fixed);
+    config.promptSchemes[0].fixedProfile
+      ..rootPromptConfig = PayloadConfig.fixedPromptConfig('__tmpl__')
+      ..paramConfig.model = 'nai-diffusion-5-full';
+    config.promptSchemes[1].fixedProfile
+      ..rootPromptConfig = PayloadConfig.fixedPromptConfig('B_FIXED')
+      ..paramConfig.model = 'nai-diffusion-5-full';
+    config.fixedProfile
+      ..rootPromptConfig = PayloadConfig.fixedPromptConfig('IMPORTED')
+      ..paramConfig.model = 'nai-diffusion-5-full';
+
+    final store = PromptTokenSnapshots();
+    addTearDown(store.dispose);
+
+    // Fixed snapshot on schemeFixed never expands __tmpl__.
+    expect(PromptTokenSnapshot.fixed(config)!.positive, ['__tmpl__']);
+
+    final t0 = store.begin(config);
+    store.record(
+        config, t0, GeneratePayloadUseCase(payloadConfig: config)().payload);
+    expect(store.latest(config), isNotNull);
+
+    // Cross-fixed switch: scheme 0 fixed -> scheme 1 fixed (even with same model!).
+    config.selectPromptScheme(1);
+    expect(store.latest(config), isNull);
+
+    final t1 = store.begin(config);
+    store.record(
+        config, t1, GeneratePayloadUseCase(payloadConfig: config)().payload);
+    expect(store.latest(config), isNotNull);
+
+    // Cross-fixed switch: scheme 1 fixed -> importedFixed.
+    config.activateImportedFixedProfile();
+    expect(store.latest(config), isNull);
+
+    final t2 = store.begin(config);
+    store.record(
+        config, t2, GeneratePayloadUseCase(payloadConfig: config)().payload);
+    expect(store.latest(config), isNotNull);
+
+    // Tool enter & exit invalidate snapshots cleanly.
+    config.activateBatchTool(BatchToolSnapshot.director(
+      payload: const {
+        'req_type': 'colorize',
+        'image': 'aW1hZ2U=',
+        'width': 512,
+        'height': 512,
+      },
+      label: 'Colorize',
+      outputWidth: 512,
+      outputHeight: 512,
+    ));
+    expect(store.latest(config), isNull);
+    final tTool = store.begin(config);
+    store.record(
+        config, tTool, GeneratePayloadUseCase(payloadConfig: config)().payload);
+    expect(store.latest(config), isNotNull);
+    config.deactivateBatchTool();
+    expect(store.latest(config), isNull);
   });
 
   test(

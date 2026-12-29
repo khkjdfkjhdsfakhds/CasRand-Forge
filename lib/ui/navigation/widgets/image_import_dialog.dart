@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:nai_casrand/core/constants/parameters.dart';
 import 'package:nai_casrand/data/models/image_import_capabilities.dart';
 import 'package:nai_casrand/data/models/metadata_import_options.dart';
+import 'package:nai_casrand/ui/core/utils/generation_lock.dart';
 import 'package:nai_casrand/ui/navigation/view_models/metadata_drop_area_viewmodel.dart';
 
 typedef ImageMetadataExtractor = Future<String?> Function(Uint8List bytes);
@@ -305,8 +306,19 @@ class _ImageImportDialogState extends State<ImageImportDialog> {
     );
   }
 
+  bool _rejectIfLockedWithMetadata() {
+    if (_candidate.metadata != null &&
+        _hasSelectedMetadata &&
+        isGenerationBusy()) {
+      showGenerationLockedError(context);
+      return true;
+    }
+    return false;
+  }
+
   Future<void> _useAsImageToImage() => _runAction(
         () async {
+          if (_rejectIfLockedWithMetadata()) return false;
           await _importSelectedMetadataIfAny();
           return widget.viewmodel.useAsImageToImage(
             _candidate.bytes,
@@ -316,6 +328,7 @@ class _ImageImportDialogState extends State<ImageImportDialog> {
 
   Future<void> _useAsInpaint() => _runAction(
         () async {
+          if (_rejectIfLockedWithMetadata()) return false;
           await _importSelectedMetadataIfAny();
           return widget.viewmodel.useAsInpaint(
             _candidate.bytes,
@@ -325,6 +338,7 @@ class _ImageImportDialogState extends State<ImageImportDialog> {
 
   Future<void> _useAsEnhance() => _runAction(
         () async {
+          if (_rejectIfLockedWithMetadata()) return false;
           await _importSelectedMetadataIfAny();
           return widget.viewmodel.useAsEnhance(
             _candidate.bytes,
@@ -338,6 +352,7 @@ class _ImageImportDialogState extends State<ImageImportDialog> {
 
   Future<void> _useAsDirectorTools() => _runAction(
         () async {
+          if (_rejectIfLockedWithMetadata()) return false;
           await _importSelectedMetadataIfAny();
           return widget.viewmodel.useAsDirectorTools(_candidate.bytes);
         },
@@ -358,6 +373,10 @@ class _ImageImportDialogState extends State<ImageImportDialog> {
       );
 
   Future<void> _importMetadata() => _runAction(() async {
+        if (isGenerationBusy()) {
+          showGenerationLockedError(context);
+          return false;
+        }
         final count = await _importSelectedMetadataIfAny();
         if (count > 0 && _importPrompt) {
           widget.viewmodel.goToGenerationConfig();
@@ -368,127 +387,137 @@ class _ImageImportDialogState extends State<ImageImportDialog> {
   @override
   Widget build(BuildContext context) {
     final capabilities = widget.viewmodel.imageImportCapabilities;
-    return PopScope(
-      canPop: !_busy || _allowClose,
-      child: AlertDialog(
-        title: Text(context.tr('image_import_title')),
-        content: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 620, maxHeight: 720),
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Semantics(
-                  label: context.tr('image_import_preview'),
-                  image: true,
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxHeight: 360),
-                    child: Image.memory(
-                      _candidate.bytes,
-                      key: const Key('image-import-preview'),
-                      fit: BoxFit.contain,
-                      gaplessPlayback: true,
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 20),
-                Wrap(
-                  alignment: WrapAlignment.center,
-                  spacing: 12,
-                  runSpacing: 12,
+    return ListenableBuilder(
+      listenable: generationBusyListenable(),
+      builder: (context, _) {
+        final locked = isGenerationBusy();
+        return PopScope(
+          canPop: !_busy || _allowClose,
+          child: AlertDialog(
+            title: Text(context.tr('image_import_title')),
+            content: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 620, maxHeight: 720),
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    FilledButton.icon(
-                      key: const Key('image-import-enhance'),
-                      onPressed:
-                          _busy || _metadataLoading ? null : _useAsEnhance,
-                      icon: const Icon(Icons.auto_awesome),
-                      label: Text(context.tr('enhance_section')),
-                    ),
-                    FilledButton.icon(
-                      key: const Key('image-import-director'),
-                      onPressed: _busy ? null : _useAsDirectorTools,
-                      icon: const Icon(Icons.movie_filter_outlined),
-                      label: Text(context.tr('director_tool_section')),
-                    ),
-                    if (capabilities.supports(ImageImportAction.imageToImage))
-                      FilledButton.icon(
-                        key: const Key('image-import-i2i'),
-                        onPressed: _busy ? null : _useAsImageToImage,
-                        icon: const Icon(Icons.image_outlined),
-                        label: Text(context.tr('image_import_image_to_image')),
+                    Semantics(
+                      label: context.tr('image_import_preview'),
+                      image: true,
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxHeight: 360),
+                        child: Image.memory(
+                          _candidate.bytes,
+                          key: const Key('image-import-preview'),
+                          fit: BoxFit.contain,
+                          gaplessPlayback: true,
+                        ),
                       ),
-                    if (capabilities.supports(ImageImportAction.inpaint))
-                      FilledButton.icon(
-                        key: const Key('image-import-inpaint'),
-                        onPressed: _busy ? null : _useAsInpaint,
-                        icon: const Icon(Icons.brush_outlined),
-                        label: Text(context.tr('inpaint_section')),
-                      ),
-                    FilledButton.icon(
-                      key: const Key('image-import-vibe'),
-                      onPressed: _busy ? null : _useAsVibeTransfer,
-                      icon: const Icon(Icons.auto_awesome_motion_outlined),
-                      label: Text(context.tr('image_import_vibe_transfer')),
                     ),
-                    if (capabilities.supportsPreciseReference())
-                      FilledButton.icon(
-                        key: const Key('image-import-precise-reference'),
-                        onPressed: _busy ? null : _useAsPreciseReference,
-                        icon: const Icon(Icons.center_focus_strong),
-                        label: Text(context.tr('precise_reference')),
+                    const SizedBox(height: 20),
+                    Wrap(
+                      alignment: WrapAlignment.center,
+                      spacing: 12,
+                      runSpacing: 12,
+                      children: [
+                        FilledButton.icon(
+                          key: const Key('image-import-enhance'),
+                          onPressed:
+                              _busy || _metadataLoading ? null : _useAsEnhance,
+                          icon: const Icon(Icons.auto_awesome),
+                          label: Text(context.tr('enhance_section')),
+                        ),
+                        FilledButton.icon(
+                          key: const Key('image-import-director'),
+                          onPressed: _busy ? null : _useAsDirectorTools,
+                          icon: const Icon(Icons.movie_filter_outlined),
+                          label: Text(context.tr('director_tool_section')),
+                        ),
+                        if (capabilities
+                            .supports(ImageImportAction.imageToImage))
+                          FilledButton.icon(
+                            key: const Key('image-import-i2i'),
+                            onPressed: _busy ? null : _useAsImageToImage,
+                            icon: const Icon(Icons.image_outlined),
+                            label:
+                                Text(context.tr('image_import_image_to_image')),
+                          ),
+                        if (capabilities.supports(ImageImportAction.inpaint))
+                          FilledButton.icon(
+                            key: const Key('image-import-inpaint'),
+                            onPressed: _busy ? null : _useAsInpaint,
+                            icon: const Icon(Icons.brush_outlined),
+                            label: Text(context.tr('inpaint_section')),
+                          ),
+                        FilledButton.icon(
+                          key: const Key('image-import-vibe'),
+                          onPressed: _busy ? null : _useAsVibeTransfer,
+                          icon: const Icon(Icons.auto_awesome_motion_outlined),
+                          label: Text(context.tr('image_import_vibe_transfer')),
+                        ),
+                        if (capabilities.supportsPreciseReference())
+                          FilledButton.icon(
+                            key: const Key('image-import-precise-reference'),
+                            onPressed: _busy ? null : _useAsPreciseReference,
+                            icon: const Icon(Icons.center_focus_strong),
+                            label: Text(context.tr('precise_reference')),
+                          ),
+                      ],
+                    ),
+                    if (_busy) ...[
+                      const SizedBox(height: 12),
+                      const LinearProgressIndicator(
+                        key: Key('image-import-action-loading'),
                       ),
+                    ],
+                    if (_metadataLoading) ...[
+                      const SizedBox(height: 16),
+                      const LinearProgressIndicator(
+                        key: Key('image-import-metadata-loading'),
+                      ),
+                    ],
+                    if (_candidate.hasMetadata &&
+                        _metadataAvailability.hasAny) ...[
+                      const SizedBox(height: 24),
+                      _buildMetadataSection(context, locked: locked),
+                    ],
+                    if (_candidate.metadataError != null) ...[
+                      const SizedBox(height: 16),
+                      Card(
+                        color: Theme.of(context).colorScheme.errorContainer,
+                        child: ListTile(
+                          leading: const Icon(Icons.info_outline),
+                          title:
+                              Text(context.tr('image_import_metadata_invalid')),
+                        ),
+                      ),
+                    ],
+                    if (_error != null) ...[
+                      const SizedBox(height: 16),
+                      Text(
+                        context.tr('image_import_action_failed'),
+                        style: TextStyle(
+                            color: Theme.of(context).colorScheme.error),
+                      ),
+                    ],
                   ],
                 ),
-                if (_busy) ...[
-                  const SizedBox(height: 12),
-                  const LinearProgressIndicator(
-                    key: Key('image-import-action-loading'),
-                  ),
-                ],
-                if (_metadataLoading) ...[
-                  const SizedBox(height: 16),
-                  const LinearProgressIndicator(
-                    key: Key('image-import-metadata-loading'),
-                  ),
-                ],
-                if (_candidate.hasMetadata && _metadataAvailability.hasAny) ...[
-                  const SizedBox(height: 24),
-                  _buildMetadataSection(context),
-                ],
-                if (_candidate.metadataError != null) ...[
-                  const SizedBox(height: 16),
-                  Card(
-                    color: Theme.of(context).colorScheme.errorContainer,
-                    child: ListTile(
-                      leading: const Icon(Icons.info_outline),
-                      title: Text(context.tr('image_import_metadata_invalid')),
-                    ),
-                  ),
-                ],
-                if (_error != null) ...[
-                  const SizedBox(height: 16),
-                  Text(
-                    context.tr('image_import_action_failed'),
-                    style:
-                        TextStyle(color: Theme.of(context).colorScheme.error),
-                  ),
-                ],
-              ],
+              ),
             ),
+            actions: [
+              TextButton(
+                onPressed: _busy ? null : () => Navigator.of(context).pop(),
+                child: Text(context.tr('cancel')),
+              ),
+            ],
           ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: _busy ? null : () => Navigator.of(context).pop(),
-            child: Text(context.tr('cancel')),
-          ),
-        ],
-      ),
+        );
+      },
     );
   }
 
-  Widget _buildMetadataSection(BuildContext context) {
+  Widget _buildMetadataSection(BuildContext context, {required bool locked}) {
     final hasPromptCategories = _metadataAvailability.prompt ||
         _metadataAvailability.undesiredContent ||
         _metadataAvailability.characters;
@@ -525,6 +554,29 @@ class _ImageImportDialogState extends State<ImageImportDialog> {
                 ],
               ),
             ),
+            if (locked) ...[
+              const SizedBox(height: 8),
+              Container(
+                key: const Key('image-import-generation-locked-warning'),
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: Theme.of(context).colorScheme.errorContainer,
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Icon(Icons.lock_outline, size: 20),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        context.tr('prompt_scheme_locked_generating'),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
             if (_candidate.hasUnrecoverableGenerationInputs) ...[
               const SizedBox(height: 8),
               Container(
@@ -576,6 +628,7 @@ class _ImageImportDialogState extends State<ImageImportDialog> {
                 key: const Key('metadata-import-prompt'),
                 label: context.tr('image_import_prompt'),
                 value: _importPrompt,
+                locked: locked,
                 onChanged: (value) => _importPrompt = value,
               ),
             if (_metadataAvailability.undesiredContent)
@@ -583,6 +636,7 @@ class _ImageImportDialogState extends State<ImageImportDialog> {
                 key: const Key('metadata-import-undesired'),
                 label: context.tr('image_import_undesired_content'),
                 value: _importUndesired,
+                locked: locked,
                 onChanged: (value) => _importUndesired = value,
               ),
             if (_metadataAvailability.characters)
@@ -590,6 +644,7 @@ class _ImageImportDialogState extends State<ImageImportDialog> {
                 key: const Key('metadata-import-characters'),
                 label: context.tr('image_import_characters'),
                 value: _importCharacters,
+                locked: locked,
                 onChanged: (value) => _importCharacters = value,
               ),
             if (_metadataAvailability.settings)
@@ -597,6 +652,7 @@ class _ImageImportDialogState extends State<ImageImportDialog> {
                 key: const Key('metadata-import-settings'),
                 label: context.tr('image_import_settings'),
                 value: _importSettings,
+                locked: locked,
                 onChanged: (value) => _importSettings = value,
               ),
             if (_metadataAvailability.seed)
@@ -604,6 +660,7 @@ class _ImageImportDialogState extends State<ImageImportDialog> {
                 key: const Key('metadata-import-seed'),
                 label: context.tr('image_import_seed'),
                 value: _importSeed,
+                locked: locked,
                 onChanged: (value) => _importSeed = value,
               ),
             if (hasPromptCategories) ...[
@@ -612,8 +669,9 @@ class _ImageImportDialogState extends State<ImageImportDialog> {
                 contentPadding: EdgeInsets.zero,
                 title: Text(context.tr('image_import_append')),
                 value: _append,
-                onChanged:
-                    _busy ? null : (value) => setState(() => _append = value),
+                onChanged: _busy || locked
+                    ? null
+                    : (value) => setState(() => _append = value),
               ),
               SwitchListTile(
                 key: const Key('metadata-import-clean'),
@@ -621,7 +679,7 @@ class _ImageImportDialogState extends State<ImageImportDialog> {
                 title: Text(context.tr('image_import_clean_imports')),
                 subtitle: Text(context.tr('image_import_clean_imports_hint')),
                 value: _cleanImports,
-                onChanged: _busy
+                onChanged: _busy || locked
                     ? null
                     : (value) => setState(() => _cleanImports = value),
               ),
@@ -629,8 +687,9 @@ class _ImageImportDialogState extends State<ImageImportDialog> {
             const SizedBox(height: 8),
             FilledButton.icon(
               key: const Key('metadata-import-confirm'),
-              onPressed:
-                  _busy || !_hasSelectedMetadata ? null : _importMetadata,
+              onPressed: _busy || locked || !_hasSelectedMetadata
+                  ? null
+                  : _importMetadata,
               icon: const Icon(Icons.download_done_outlined),
               label: Text(context.tr('image_import_metadata_confirm')),
             ),
@@ -644,6 +703,7 @@ class _ImageImportDialogState extends State<ImageImportDialog> {
     required Key key,
     required String label,
     required bool value,
+    required bool locked,
     required ValueChanged<bool> onChanged,
   }) {
     return CheckboxListTile(
@@ -652,8 +712,9 @@ class _ImageImportDialogState extends State<ImageImportDialog> {
       controlAffinity: ListTileControlAffinity.leading,
       title: Text(label),
       value: value,
-      onChanged:
-          _busy ? null : (next) => setState(() => onChanged(next ?? false)),
+      onChanged: _busy || locked
+          ? null
+          : (next) => setState(() => onChanged(next ?? false)),
     );
   }
 }

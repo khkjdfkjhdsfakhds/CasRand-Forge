@@ -254,7 +254,7 @@ class ImageHandoffCoordinator extends ChangeNotifier {
       switch (action) {
         case ImageHandoffAction.imageToImage:
           if (payloadConfig.batchToolKind != null) {
-            payloadConfig.deactivateBatchTool();
+            payloadConfig.deactivateBatchTool(restoreI2i: false);
           }
           final replacing = payloadConfig.i2iConfig.hasImage;
           payloadConfig.i2iConfig.setPreparedImage(
@@ -289,7 +289,7 @@ class ImageHandoffCoordinator extends ChangeNotifier {
           );
         case ImageHandoffAction.inpaint:
           if (payloadConfig.batchToolKind != null) {
-            payloadConfig.deactivateBatchTool();
+            payloadConfig.deactivateBatchTool(restoreI2i: false);
           }
           final replacing = payloadConfig.i2iConfig.hasImage;
           payloadConfig.i2iConfig.setPreparedImage(

@@ -4,7 +4,7 @@ import 'package:get_it/get_it.dart';
 import 'package:nai_casrand/data/models/generation_profile.dart';
 import 'package:nai_casrand/data/models/payload_config.dart';
 import 'package:nai_casrand/data/services/config_service.dart';
-import 'package:nai_casrand/ui/generation_page/view_models/generation_page_viewmodel.dart';
+import 'package:nai_casrand/ui/core/utils/generation_lock.dart';
 import 'package:nai_casrand/ui/parameters_config/view_models/parameters_config_viewmodel.dart';
 import 'package:nai_casrand/ui/prompt_tab/view_models/prompt_tab_viewmodel.dart';
 
@@ -20,31 +20,13 @@ class ConfigPageViewmodel extends ChangeNotifier {
   late final ParametersConfigViewmodel activeParametersViewmodel =
       ParametersConfigViewmodel();
 
-  GenerationPageViewmodel? get _generation =>
-      GetIt.I.isRegistered<GenerationPageViewmodel>()
-          ? GetIt.I<GenerationPageViewmodel>()
-          : null;
+  Listenable get promptSchemeChanges => Listenable.merge([
+        this,
+        payloadConfig,
+        generationBusyListenable(),
+      ]);
 
-  Listenable get promptSchemeChanges {
-    final generation = _generation;
-    return Listenable.merge([
-      this,
-      payloadConfig,
-      if (generation != null) ...[
-        generation,
-        generation.commandStatus.isGenerationActive,
-        generation.commandStatus.isStopping,
-      ],
-    ]);
-  }
-
-  bool get isGenerating {
-    final generation = _generation;
-    if (generation == null) return false;
-    return generation.commandStatus.isGenerationActive.value ||
-        generation.commandStatus.isStopping.value ||
-        generation.isBusyPreparingOrSingle;
-  }
+  bool get isGenerating => isGenerationBusy();
 
   bool get isFixedMode => payloadConfig.promptMode == PromptMode.fixed;
 

@@ -53,19 +53,19 @@ class PromptTabContent extends StatelessWidget {
       value: viewmodel,
       child: ListenableBuilder(
         listenable: changes,
-        builder: (context, child) => viewmodel.isFixedMode
-            ? _FixedPromptEditor(
-                viewmodel: viewmodel,
-                promptAssistance:
-                    promptAssistance ?? PromptEditingAssistance.shared,
-              )
-            : KeyedSubtree(
-                // Each prompt scheme is a separate document; no editor state
-                // may carry over when the scheme changes.
-                key: ObjectKey(
-                  viewmodel.profile ?? viewmodel.payloadConfig?.activeProfile,
-                ),
-                child: Column(
+        builder: (context, child) => KeyedSubtree(
+          // Each prompt scheme (and imported fixed profile) is a separate
+          // document; no editor state may carry over when the target changes.
+          key: ObjectKey(
+            viewmodel.profile ?? viewmodel.payloadConfig?.activeProfile,
+          ),
+          child: viewmodel.isFixedMode
+              ? _FixedPromptEditor(
+                  viewmodel: viewmodel,
+                  promptAssistance:
+                      promptAssistance ?? PromptEditingAssistance.shared,
+                )
+              : Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     _RootPromptSection(
@@ -106,7 +106,7 @@ class PromptTabContent extends StatelessWidget {
                     ),
                   ],
                 ),
-              ),
+        ),
       ),
     );
   }
@@ -246,14 +246,15 @@ class _FixedPromptEditor extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Card(
-          margin: const EdgeInsets.fromLTRB(8, 8, 8, 4),
-          child: ListTile(
-            leading: const Icon(Icons.push_pin),
-            title: Text(context.tr('prompt_mode_fixed_active')),
-            subtitle: Text(context.tr('prompt_mode_fixed_active_hint')),
+        if (viewmodel.showFixedBanner)
+          Card(
+            margin: const EdgeInsets.fromLTRB(8, 8, 8, 4),
+            child: ListTile(
+              leading: const Icon(Icons.push_pin),
+              title: Text(context.tr('prompt_mode_fixed_active')),
+              subtitle: Text(context.tr('prompt_mode_fixed_active_hint')),
+            ),
           ),
-        ),
         _PromptSectionCard(
           key: const Key('fixed-positive-section'),
           title: context.tr('fixed_positive_prompt'),

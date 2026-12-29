@@ -12,6 +12,8 @@ class PromptTabViewmodel extends ChangeNotifier {
   /// When set, this view edits that prompt scheme whether or not it is the
   /// one generating. Otherwise it follows the active profile.
   final GenerationProfile? profile;
+  final PromptMode? mode;
+  final bool showFixedBanner;
   final PromptConfig? _promptConfig;
   final PromptConfig? _negativePromptConfig;
   final List<CharacterConfig>? _characterConfigList;
@@ -31,13 +33,14 @@ class PromptTabViewmodel extends ChangeNotifier {
       payloadConfig?.characterConfigList ??
       _characterConfigList!;
   List<PromptConfig> get savedConfigList =>
+      payloadConfig?.sharedSavedPromptConfigList ??
       profile?.savedPromptConfigList ??
-      payloadConfig?.savedPromptConfigList ??
       _savedConfigList!;
   ParamConfig get paramConfig =>
       profile?.paramConfig ?? payloadConfig?.paramConfig ?? _paramConfig!;
-  bool get isFixedMode =>
-      profile == null && payloadConfig?.promptMode == PromptMode.fixed;
+  bool get isFixedMode => mode != null
+      ? mode == PromptMode.fixed
+      : (profile == null && payloadConfig?.promptMode == PromptMode.fixed);
   bool get isMediumEffort => isMediumEffortModel(paramConfig.model);
   bool get promptAutocompleteEnabled =>
       payloadConfig?.settings.promptAutocompleteEnabled ?? true;
@@ -61,6 +64,8 @@ class PromptTabViewmodel extends ChangeNotifier {
   PromptTabViewmodel({
     this.payloadConfig,
     this.profile,
+    this.mode,
+    this.showFixedBanner = true,
     PromptConfig? promptConfig,
     PromptConfig? negativePromptConfig,
     List<CharacterConfig>? characterConfigList,
@@ -87,16 +92,17 @@ class PromptTabViewmodel extends ChangeNotifier {
   void notifyConfigChanged() => notifyListeners();
 
   void setFixedPrompt(String value) {
-    if (!isFixedMode) return;
-    payloadConfig!.fixedProfile.rootPromptConfig =
-        PayloadConfig.fixedPromptConfig(value);
+    final target = profile ?? payloadConfig?.activeProfile;
+    if (!isFixedMode || target == null) return;
+    target.rootPromptConfig = PayloadConfig.fixedPromptConfig(value);
   }
 
   void setFixedNegativePrompt(String value) {
-    if (!isFixedMode) return;
-    payloadConfig!.fixedProfile.negativePromptConfig =
+    final target = profile ?? payloadConfig?.activeProfile;
+    if (!isFixedMode || target == null) return;
+    target.negativePromptConfig =
         PayloadConfig.fixedPromptConfig(value, negative: true);
-    payloadConfig!.fixedProfile.paramConfig.negativePrompt = value;
+    target.paramConfig.negativePrompt = value;
   }
 
   void setFixedCharacterPrompt(int index, String value) {
