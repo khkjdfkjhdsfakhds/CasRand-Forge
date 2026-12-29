@@ -847,8 +847,8 @@ class _PromptSchemeCardState extends State<_PromptSchemeCard>
             splashFactory: canChange ? null : NoSplash.splashFactory,
             child: Container(
               padding: EdgeInsets.symmetric(
-                horizontal: dense ? 6 : 10,
-                vertical: dense ? 3 : 4,
+                horizontal: dense ? 6 : 8,
+                vertical: 3,
               ),
               decoration: BoxDecoration(
                 borderRadius: BorderRadius.circular(999),
@@ -861,10 +861,10 @@ class _PromptSchemeCardState extends State<_PromptSchemeCard>
                 children: [
                   Icon(
                     isFixed ? Icons.push_pin_outlined : Icons.shuffle,
-                    size: dense ? 13 : 16,
+                    size: dense ? 13 : 14,
                     color: fg,
                   ),
-                  SizedBox(width: dense ? 2 : 4),
+                  SizedBox(width: dense ? 2 : 3),
                   Text(
                     context.tr(
                       isFixed
@@ -875,7 +875,7 @@ class _PromptSchemeCardState extends State<_PromptSchemeCard>
                     overflow: TextOverflow.ellipsis,
                     style: (dense
                             ? theme.textTheme.labelSmall
-                            : theme.textTheme.labelLarge)
+                            : theme.textTheme.labelMedium)
                         ?.copyWith(
                       color: fg,
                       fontWeight: FontWeight.w600,
@@ -1531,21 +1531,21 @@ class _ModeSegment extends StatelessWidget {
         splashFactory: canChange ? null : NoSplash.splashFactory,
         child: Padding(
           padding: EdgeInsets.symmetric(
-            horizontal: dense ? 5 : 10,
-            vertical: dense ? 4 : 5,
+            horizontal: dense ? 5 : 8,
+            vertical: dense ? 4 : 3,
           ),
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(icon, size: dense ? 13 : 16, color: foreground),
-              SizedBox(width: dense ? 2 : 5),
+              Icon(icon, size: dense ? 13 : 14, color: foreground),
+              SizedBox(width: dense ? 2 : 4),
               Text(
                 label,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: (dense
                         ? theme.textTheme.labelSmall
-                        : theme.textTheme.labelLarge)
+                        : theme.textTheme.labelMedium)
                     ?.copyWith(
                   color: foreground,
                   fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
