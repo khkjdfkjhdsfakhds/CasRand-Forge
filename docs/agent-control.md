@@ -42,15 +42,22 @@ curl -s -H "Authorization: Bearer <口令>" http://127.0.0.1:47823/api/v1/status
 
 | 工具 | 作用 |
 |---|---|
-| `get_status` | 生成状态、进度、当前配置、模型和参考图状态 |
-| `get_config` / `update_config` | 读取或修改整份配置，包括提示词、角色、模型、尺寸、步数、CFG、采样器、种子、数量、提示词模式、输出文件夹和保存格式等。修改方式为 JSON Merge Patch 或按 JSON Pointer 修改 |
-| `get_prompt_tree` / `set_prompt_node` | 列出级联提示词节点，并按注释路径（例如 `测试用/画师`）修改单个节点 |
-| `list_prompt_schemes` / `switch_prompt_scheme` / `create_prompt_scheme` / `rename_prompt_scheme` / `move_prompt_scheme` / `delete_prompt_scheme` | 管理当前配置的随机提示词方案。`get_config`、`get_prompt_tree` 的顶层内容就是当前方案，其他方案在 `/prompt_schemes/<序号>` 下 |
+| `get_status` | 生成状态、进度、当前配置、生效模型、提示词模式（`prompt_mode` / `using_imported_fixed` / `prompt_scheme_mode` / `active_profile_pointer`）和参考图状态 |
+| `get_config` / `update_config` | 读取或修改整份配置，包括随机/固定提示词、角色、模型、尺寸、步数、CFG、采样器、种子、数量、方案模式、独立导入固定区、输出文件夹和保存格式等。修改方式为 JSON Merge Patch 或按 JSON Pointer 修改 |
+| `get_prompt_tree` / `set_prompt_node` | 列出顶层随机区、当前方案固定区（`/prompt_schemes/<cur>/fixed_profile`）和独立导入固定区（`/imported_fixed_profile`）的节点，并按注释路径（例如 `测试用/画师`）或 JSON Pointer 修改单个节点；跨区重名时会返回候选指针 |
+| `list_prompt_schemes` / `switch_prompt_scheme` / `create_prompt_scheme` / `rename_prompt_scheme` / `move_prompt_scheme` / `delete_prompt_scheme` | 管理当前配置的双模式提示词方案及独立导入固定区。每个方案各自持有随机区和固定区并记住自身 `mode`（`random` / `fixed`）。`switch_prompt_scheme` 可传 `index`/`name`（及可选 `mode`）切换方案，或单独传 `imported_fixed: true` 切换到独立导入区（不可与 `index`/`name`/`mode` 混用）。`create_prompt_scheme` 默认 `activate: true`，在方案下创建会复制当前方案的双侧内容与模式，在独立导入区下创建会复制 `/imported_fixed_profile` 生成 `fixed` 模式方案 |
 | `list_configs` / `switch_config` / `save_config_as` / `rename_config` / `delete_config` | 管理已保存的配置 |
 | `export_config` / `import_config` | 整体导出或导入配置 |
 | `add_reference_image` / `clear_reference_images` / `set_reference_feature` / `list_reference_images` | 按文件路径加载图生图原图、Vibe Transfer 和 Precise Reference 参考图，或开关这些功能 |
 | `start_generation` / `stop_generation` / `wait_for_generation` | 开始生成（可指定张数，并等待结束）、停止生成 |
 | `list_results` / `get_result_image` | 结果列表（含保存路径、提示词和参数），以及结果缩略图或原图 |
+
+### 双模式方案与独立导入固定区指针
+
+- **当前记住方案的随机区**：在配置 JSON 顶层（`""`，如 `/prompt_config`、`/param_config/steps`）；其他方案的随机区位于 `/prompt_schemes/<序号>`。
+- **各方案自己的固定区与模式**：无论是否当前生效，每个方案的固定区都在 `/prompt_schemes/<序号>/fixed_profile`，方案自身模式在 `/prompt_schemes/<序号>/mode`（`random` 或 `fixed`）。`get_status` 的 `active_profile_pointer` 会明确给出当前实际生效的指针（`""`、`/prompt_schemes/<序号>/fixed_profile` 或 `/imported_fixed_profile`）。
+- **独立导入固定区**：始终位于 `/imported_fixed_profile`，通过 `use_imported_fixed: true`（或 `switch_prompt_scheme` 传 `imported_fixed: true`）启用，专门承接图片元数据导入与批量工具。
+- **旧版字段兼容与防冲突**：顶层 `/fixed_profile` 仅作 `v1.06` 兼容映射。单次 `update_config` 若同时传入相互矛盾的模式字段（如 `prompt_mode: "random"` 搭配 `use_imported_fixed: true` 或当前方案 `mode: "fixed"`，或同时以不同内容修改 `/fixed_profile` 与 `/imported_fixed_profile`）会被直接拒绝；仅修改 `prompt_mode` 时会按旧版语义翻译（`random` 切回当前方案随机区，`fixed` 切到独立导入区）；仅修改 `/fixed_profile` 在非方案固定模式下会重定向到 `/imported_fixed_profile`，而在方案固定模式下因指向不明确会被拒绝并提示改用 `/imported_fixed_profile` 或 `/prompt_schemes/<序号>/fixed_profile`。
 
 用 `add_reference_image` 添加 `kind: "precise_reference"` 时，`reference_type` 可填 `character`、`style`、`characterAndStyle` 或 `outfit`。`costume` 是 `outfit` 的别名。V5 Full 和 Curated 的角色参考可传布尔值 `prefer_same_outfit`，默认仅 `characterAndStyle` 为 `true`。`strength` 可传任意有限数值，V5 保留原值，V4.5 发请求时限制在 0–1。`fidelity` 在 V4.5 生效。`list_reference_images` 会返回 `prefer_same_outfit` 和按当前模型解析的 `effective_caption`。V4.5 会跳过服装参考，V5 局部重绘会跳过全部参考，V5 Full Medium 不支持 Precise Reference。每个请求最多可用 6 张（Takoma）或 16 张（NovelAI 官方）。直接运行 Enhance 时按源图模型使用参考图。发送到批量出图的 Enhance 快照沿用原有行为，只携带提示词和 Enhance 设置。
 

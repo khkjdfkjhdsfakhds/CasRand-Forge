@@ -15,12 +15,23 @@ const supportedMcpProtocolVersions = <String>[
 ];
 
 const _mcpInstructions = '''
-CasRand Forge is a NovelAI image generator built around cascading random
-prompts. Typical flow: get_status → get_prompt_tree / get_config → edit with
-set_prompt_node or update_config → start_generation (wait=true) →
-get_result_image. Edits are refused while a run is active; stop it first.
-A configuration can hold several random prompt schemes (list_prompt_schemes);
-get_config and get_prompt_tree show the current one at the top level.
+CasRand Forge is a NovelAI image generator built around dual-mode cascading
+prompt schemes plus an independent imported fixed-prompt area. Typical flow:
+get_status → get_prompt_tree / get_config → edit with set_prompt_node or
+update_config → start_generation (wait=true) → get_result_image. Edits are
+refused while a run is active; stop it first.
+A configuration holds multiple schemes (list_prompt_schemes), each owning an
+independent random profile and per-scheme fixed profile (mode: "random" or
+"fixed"), alongside the independent imported fixed area
+(/imported_fixed_profile, using_imported_fixed). get_status reports the
+active target via using_imported_fixed, prompt_scheme, prompt_scheme_mode, and
+active_profile_pointer. get_config places the current scheme's random profile
+at the top level (""), per-scheme fixed profiles at
+/prompt_schemes/<index>/fixed_profile, other schemes at
+/prompt_schemes/<index>, and the imported fixed area at
+/imported_fixed_profile (top-level /fixed_profile is a v1.06 compatibility
+projection). Use switch_prompt_scheme with index/name (plus optional mode) or
+imported_fixed=true to switch generation targets.
 Every generation spends the user's NovelAI Anlas, so generate only what the
 user asked for. Credentials are never exposed.''';
 
