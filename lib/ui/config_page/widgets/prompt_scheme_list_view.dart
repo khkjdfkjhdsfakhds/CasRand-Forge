@@ -786,7 +786,7 @@ class _PromptSchemeCardState extends State<_PromptSchemeCard>
                               _buildModeToggle(
                                 context,
                                 compact: true,
-                                dense: true,
+                                dense: false,
                               ),
                               const Spacer(),
                               _buildCompactMenu(context),
@@ -846,7 +846,10 @@ class _PromptSchemeCardState extends State<_PromptSchemeCard>
                 : () {},
             splashFactory: canChange ? null : NoSplash.splashFactory,
             child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+              padding: EdgeInsets.symmetric(
+                horizontal: dense ? 6 : 10,
+                vertical: dense ? 3 : 4,
+              ),
               decoration: BoxDecoration(
                 borderRadius: BorderRadius.circular(999),
                 border: Border.all(
@@ -858,10 +861,10 @@ class _PromptSchemeCardState extends State<_PromptSchemeCard>
                 children: [
                   Icon(
                     isFixed ? Icons.push_pin_outlined : Icons.shuffle,
-                    size: 13,
+                    size: dense ? 13 : 16,
                     color: fg,
                   ),
-                  const SizedBox(width: 2),
+                  SizedBox(width: dense ? 2 : 4),
                   Text(
                     context.tr(
                       isFixed
@@ -870,7 +873,10 @@ class _PromptSchemeCardState extends State<_PromptSchemeCard>
                     ),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.labelSmall?.copyWith(
+                    style: (dense
+                            ? theme.textTheme.labelSmall
+                            : theme.textTheme.labelLarge)
+                        ?.copyWith(
                       color: fg,
                       fontWeight: FontWeight.w600,
                     ),
@@ -1524,17 +1530,23 @@ class _ModeSegment extends StatelessWidget {
         onTap: canChange ? onTap : () {},
         splashFactory: canChange ? null : NoSplash.splashFactory,
         child: Padding(
-          padding: EdgeInsets.symmetric(horizontal: dense ? 5 : 8, vertical: 4),
+          padding: EdgeInsets.symmetric(
+            horizontal: dense ? 5 : 10,
+            vertical: dense ? 4 : 5,
+          ),
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(icon, size: 13, color: foreground),
-              SizedBox(width: dense ? 2 : 4),
+              Icon(icon, size: dense ? 13 : 16, color: foreground),
+              SizedBox(width: dense ? 2 : 5),
               Text(
                 label,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: theme.textTheme.labelSmall?.copyWith(
+                style: (dense
+                        ? theme.textTheme.labelSmall
+                        : theme.textTheme.labelLarge)
+                    ?.copyWith(
                   color: foreground,
                   fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
                 ),
