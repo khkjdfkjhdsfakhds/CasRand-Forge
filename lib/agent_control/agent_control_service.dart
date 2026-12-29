@@ -140,6 +140,17 @@ Uint8List _createPngPreview((Uint8List, int) request) {
   return (size.width.round(), size.height.round());
 }
 
+typedef _UpdateTouches = ({
+  bool promptMode,
+  bool useImportedFixed,
+  bool schemeMode,
+  bool legacyFixedInOps,
+  bool importedFixedInOps,
+  bool legacyFixedInPartialPatch,
+  bool importedFixedInPartialPatch,
+  bool replacedSchemesArray,
+});
+
 /// Every operation an agent can perform. The MCP and REST endpoints are thin
 /// transports over [tools]; all edits go through [PayloadConfig] and
 /// [ConfigService] exactly like the app's own pages.
@@ -337,35 +348,288 @@ class AgentControlService {
   /// which is always the current scheme, so a generic edit cannot change them.
   void _requireSchemesUntouched(
     Map<String, dynamic> before,
-    Map<String, dynamic> after,
-  ) {
-    List<Object?> names(Map<String, dynamic> json) {
-      final schemes = json['prompt_schemes'];
-      if (schemes is! List) return const [];
-      return [for (final item in schemes) item is Map ? item['name'] : null];
+    Map<String, dynamic> after, {
+    bool replacedSchemesArray = false,
+  }) {
+    final currentIndex = before['current_prompt_scheme'] as int;
+    final beforeSchemes = before['prompt_schemes'] as List;
+    final afterSchemes = after['prompt_schemes'];
+    const allowedCurrentKeys = {'name', 'mode', 'fixed_profile'};
+
+    bool isIntact() {
+      if (after['current_prompt_scheme'] != currentIndex) return false;
+      if (afterSchemes is! List ||
+          afterSchemes.length != beforeSchemes.length) {
+        return false;
+      }
+      for (var i = 0; i < beforeSchemes.length; i++) {
+        final beforeEntry = beforeSchemes[i] as Map;
+        final afterEntry = afterSchemes[i];
+        if (afterEntry is! Map) return false;
+        if (afterEntry['name'] != beforeEntry['name']) return false;
+        final afterFixed = afterEntry['fixed_profile'];
+        if (afterFixed is! Map) return false;
+        if (replacedSchemesArray &&
+            (afterFixed['prompt_config'] is! Map ||
+                afterFixed['negative_prompt_config'] is! Map ||
+                afterFixed['param_config'] is! Map)) {
+          return false;
+        }
+        if (i == currentIndex) {
+          if (!afterEntry.keys.every(allowedCurrentKeys.contains)) return false;
+        } else {
+          if (afterEntry['prompt_config'] is! Map ||
+              afterEntry['negative_prompt_config'] is! Map ||
+              afterEntry['param_config'] is! Map) {
+            return false;
+          }
+        }
+      }
+      return true;
     }
 
-    final currentIndex = before['current_prompt_scheme'] as int;
-    final schemes = after['prompt_schemes'];
-    final beforeNames = names(before);
-    final afterNames = names(after);
-    final currentEntry = schemes is List && currentIndex < schemes.length
-        ? schemes[currentIndex]
-        : null;
-    const allowedCurrentKeys = {'name', 'mode', 'fixed_profile'};
-    if (after['current_prompt_scheme'] != currentIndex ||
-        !listEquals(beforeNames, afterNames) ||
-        currentEntry is! Map ||
-        !currentEntry.keys.every(allowedCurrentKeys.contains) ||
-        (currentEntry.containsKey('fixed_profile') &&
-            currentEntry['fixed_profile'] is! Map)) {
+    if (!isIntact()) {
       throw const AgentControlException(
         'use_scheme_tools',
         'Use switch_prompt_scheme, create_prompt_scheme, rename_prompt_scheme '
             'or delete_prompt_scheme to change schemes. The current scheme is '
-            'edited at the top level of the document; other schemes under '
-            '/prompt_schemes/<index>.',
+            'edited at the top level of the document; its fixed profile is '
+            'under /prompt_schemes/<index>/fixed_profile, and other schemes '
+            'are under /prompt_schemes/<index>.',
       );
+    }
+  }
+
+  static bool _semanticJsonEquals(Object? a, Object? b) {
+    if (identical(a, b)) return true;
+    if (a is Map && b is Map) {
+      final keys = <Object?>{
+        for (final entry in a.entries)
+          if (entry.value != null) entry.key,
+        for (final entry in b.entries)
+          if (entry.value != null) entry.key,
+      };
+      for (final key in keys) {
+        if (!_semanticJsonEquals(a[key], b[key])) return false;
+      }
+      return true;
+    }
+    if (a is List && b is List) {
+      if (a.length != b.length) return false;
+      for (var i = 0; i < a.length; i++) {
+        if (!_semanticJsonEquals(a[i], b[i])) return false;
+      }
+      return true;
+    }
+    return a == b;
+  }
+
+  _UpdateTouches _inspectUpdateTouches(
+    Map<String, dynamic>? patchMap,
+    List<dynamic>? operations,
+    int currentIndex,
+  ) {
+    var promptMode = false;
+    var useImportedFixed = false;
+    var schemeMode = false;
+    var legacyFixedInOps = false;
+    var importedFixedInOps = false;
+    var legacyFixedInPartialPatch = false;
+    var importedFixedInPartialPatch = false;
+    var replacedSchemesArray = false;
+
+    bool listSetsCurrentSchemeMode(Object? schemes) =>
+        schemes is List &&
+        currentIndex < schemes.length &&
+        schemes[currentIndex] is Map &&
+        (schemes[currentIndex] as Map).containsKey('mode');
+
+    if (patchMap != null) {
+      promptMode = patchMap.containsKey('prompt_mode');
+      useImportedFixed = patchMap.containsKey('use_imported_fixed');
+      if (patchMap.containsKey('prompt_schemes')) {
+        replacedSchemesArray = true;
+        if (listSetsCurrentSchemeMode(patchMap['prompt_schemes'])) {
+          schemeMode = true;
+        }
+      }
+      final isFullExportPatch = patchMap.containsKey('prompt_config') &&
+          patchMap.containsKey('prompt_schemes') &&
+          patchMap.containsKey('settings');
+      if (!isFullExportPatch) {
+        legacyFixedInPartialPatch = patchMap.containsKey('fixed_profile');
+        importedFixedInPartialPatch =
+            patchMap.containsKey('imported_fixed_profile');
+      }
+    }
+
+    if (operations != null) {
+      for (final raw in operations) {
+        if (raw is! Map) continue;
+        final path = raw['path'];
+        if (path is! String) continue;
+        final tokens = parseJsonPointer(path);
+        if (tokens.isEmpty) continue;
+        switch (tokens.first) {
+          case 'prompt_mode':
+            if (tokens.length == 1) promptMode = true;
+          case 'use_imported_fixed':
+            if (tokens.length == 1) useImportedFixed = true;
+          case 'fixed_profile':
+            legacyFixedInOps = true;
+          case 'imported_fixed_profile':
+            importedFixedInOps = true;
+          case 'prompt_schemes':
+            if (tokens.length == 1) {
+              replacedSchemesArray = true;
+              if (listSetsCurrentSchemeMode(raw['value'])) {
+                schemeMode = true;
+              }
+            } else if (tokens.length == 2 &&
+                tokens[1] == '$currentIndex' &&
+                raw['value'] is Map &&
+                (raw['value'] as Map).containsKey('mode')) {
+              schemeMode = true;
+            } else if (tokens.length >= 3 &&
+                tokens[1] == '$currentIndex' &&
+                tokens[2] == 'mode') {
+              schemeMode = true;
+            }
+        }
+      }
+    }
+
+    return (
+      promptMode: promptMode,
+      useImportedFixed: useImportedFixed,
+      schemeMode: schemeMode,
+      legacyFixedInOps: legacyFixedInOps,
+      importedFixedInOps: importedFixedInOps,
+      legacyFixedInPartialPatch: legacyFixedInPartialPatch,
+      importedFixedInPartialPatch: importedFixedInPartialPatch,
+      replacedSchemesArray: replacedSchemesArray,
+    );
+  }
+
+  void _validateDualModeTypes(Map<String, dynamic> edited) {
+    if (edited['use_imported_fixed'] is! bool) {
+      throw const AgentControlException(
+        'invalid_edit',
+        'use_imported_fixed must be a boolean.',
+      );
+    }
+    final editedPromptMode = edited['prompt_mode'];
+    if (editedPromptMode != PromptMode.random.name &&
+        editedPromptMode != PromptMode.fixed.name) {
+      throw const AgentControlException(
+        'invalid_edit',
+        'prompt_mode must be "random" or "fixed".',
+      );
+    }
+    for (final entry in edited['prompt_schemes'] as List) {
+      final mode = (entry as Map)['mode'];
+      if (mode != PromptMode.random.name && mode != PromptMode.fixed.name) {
+        throw const AgentControlException(
+          'invalid_edit',
+          'Each scheme mode must be "random" or "fixed".',
+        );
+      }
+    }
+    if (edited['imported_fixed_profile'] is! Map) {
+      throw const AgentControlException(
+        'invalid_edit',
+        'imported_fixed_profile must be an object.',
+      );
+    }
+    if (edited['fixed_profile'] is! Map) {
+      throw const AgentControlException(
+        'invalid_edit',
+        'fixed_profile must be an object.',
+      );
+    }
+  }
+
+  /// Validates mode/target invariants and translates incremental legacy
+  /// `prompt_mode` / `/fixed_profile` edits onto authoritative vNext fields.
+  void _translateAndValidateDualModeUpdate({
+    required Map<String, dynamic> before,
+    required Map<String, dynamic> edited,
+    required _UpdateTouches touches,
+  }) {
+    _validateDualModeTypes(edited);
+    final currentIndex = before['current_prompt_scheme'] as int;
+    final beforeScheme =
+        (before['prompt_schemes'] as List)[currentIndex] as Map;
+    final editedScheme =
+        (edited['prompt_schemes'] as List)[currentIndex] as Map;
+    final editedPromptMode = edited['prompt_mode'];
+
+    final promptModeChanged = editedPromptMode != before['prompt_mode'];
+    final useImportedFixedChanged =
+        edited['use_imported_fixed'] != before['use_imported_fixed'];
+    final schemeModeChanged = editedScheme['mode'] != beforeScheme['mode'];
+    final vNextEffectiveMode = (edited['use_imported_fixed'] == true ||
+            editedScheme['mode'] == PromptMode.fixed.name)
+        ? PromptMode.fixed.name
+        : PromptMode.random.name;
+
+    if (touches.promptMode &&
+        (touches.useImportedFixed || touches.schemeMode) &&
+        editedPromptMode != vNextEffectiveMode) {
+      throw const AgentControlException(
+        'invalid_edit',
+        'Conflicting mode edits: prompt_mode disagrees with '
+            'use_imported_fixed or the current scheme mode.',
+      );
+    }
+
+    if (promptModeChanged &&
+        !touches.useImportedFixed &&
+        !touches.schemeMode &&
+        !useImportedFixedChanged &&
+        !schemeModeChanged) {
+      if (editedPromptMode == PromptMode.random.name) {
+        edited['use_imported_fixed'] = false;
+        editedScheme['mode'] = PromptMode.random.name;
+      } else {
+        edited['use_imported_fixed'] = true;
+      }
+    }
+
+    final legacyFixedChanged =
+        !_semanticJsonEquals(edited['fixed_profile'], before['fixed_profile']);
+    final importedFixedChanged = !_semanticJsonEquals(
+        edited['imported_fixed_profile'], before['imported_fixed_profile']);
+    final touchedBothDifferently =
+        ((legacyFixedChanged && importedFixedChanged) ||
+                (touches.legacyFixedInOps && touches.importedFixedInOps) ||
+                (touches.legacyFixedInPartialPatch &&
+                    touches.importedFixedInPartialPatch)) &&
+            !_semanticJsonEquals(
+                edited['fixed_profile'], edited['imported_fixed_profile']);
+    if (touchedBothDifferently) {
+      throw const AgentControlException(
+        'invalid_edit',
+        'Conflicting edits to /fixed_profile and /imported_fixed_profile.',
+      );
+    }
+
+    final legacyFixedTargeted = (legacyFixedChanged && !importedFixedChanged) ||
+        (touches.legacyFixedInOps && !touches.importedFixedInOps) ||
+        (touches.legacyFixedInPartialPatch &&
+            !touches.importedFixedInPartialPatch);
+    if (legacyFixedTargeted) {
+      final beforeSchemeFixed = before['use_imported_fixed'] != true &&
+          beforeScheme['mode'] == PromptMode.fixed.name;
+      final afterSchemeFixed = edited['use_imported_fixed'] != true &&
+          editedScheme['mode'] == PromptMode.fixed.name;
+      if (beforeSchemeFixed || afterSchemeFixed) {
+        throw _ambiguousLegacyFixedEditError();
+      }
+      if (legacyFixedChanged) {
+        edited['imported_fixed_profile'] =
+            deepCopyJson(edited['fixed_profile']);
+      }
     }
   }
 
@@ -424,20 +688,37 @@ class AgentControlService {
     return AgentToolResult({'updated': true, ..._schemeList()});
   }
 
+  String _activeProfilePointer() {
+    final config = _config;
+    return switch (config.generationTarget) {
+      GenerationTarget.importedFixed => '/imported_fixed_profile',
+      GenerationTarget.schemeFixed =>
+        '/prompt_schemes/${config.currentPromptSchemeIndex}/fixed_profile',
+      GenerationTarget.schemeRandom => '',
+    };
+  }
+
   Map<String, dynamic> _schemeList() {
     final current = _config.currentPromptSchemeIndex;
+    final usingImportedFixed = _config.usingImportedFixedProfile;
     return {
       'prompt_mode': _config.promptMode.name,
+      'using_imported_fixed': usingImportedFixed,
+      'imported_fixed_pointer': '/imported_fixed_profile',
       'current_index': current,
       'schemes': [
         for (final (index, scheme) in _config.promptSchemes.indexed)
           {
             'index': index,
             'name': scheme.name,
-            'current': index == current,
+            'mode': scheme.mode.name,
+            'current': !usingImportedFixed && index == current,
             'pointer': index == current ? '' : '/prompt_schemes/$index',
-            'model': scheme.profile.paramConfig.model,
-            'character_count': scheme.profile.characterConfigList.length,
+            'fixed_pointer': '/prompt_schemes/$index/fixed_profile',
+            'random_model': scheme.profile.paramConfig.model,
+            'fixed_model': scheme.fixedProfile.paramConfig.model,
+            'model': scheme.activeProfile.paramConfig.model,
+            'character_count': scheme.activeProfile.characterConfigList.length,
           },
       ],
     };
@@ -446,11 +727,50 @@ class AgentControlService {
   Future<AgentToolResult> _listPromptSchemes(Map<String, dynamic> _) async =>
       AgentToolResult(_schemeList());
 
+  static bool? _optionalBool(Map<String, dynamic> args, String name) {
+    final value = args[name];
+    if (value == null) return null;
+    if (value is bool) return value;
+    throw AgentControlException(
+      'invalid_argument',
+      '$name must be a boolean.',
+    );
+  }
+
+  static PromptMode? _optionalPromptMode(Map<String, dynamic> args) {
+    final raw = args['mode'];
+    if (raw == null) return null;
+    if (raw == PromptMode.random.name) return PromptMode.random;
+    if (raw == PromptMode.fixed.name) return PromptMode.fixed;
+    throw const AgentControlException(
+      'invalid_argument',
+      "mode must be 'random' or 'fixed'.",
+    );
+  }
+
   Future<AgentToolResult> _switchPromptScheme(
     Map<String, dynamic> args,
   ) async {
     _requireIdle();
-    _config.selectPromptScheme(_schemeIndex(args));
+    final importedFixed = _optionalBool(args, 'imported_fixed');
+    if (importedFixed == true) {
+      if (args['index'] != null ||
+          args['name'] != null ||
+          args['mode'] != null) {
+        throw const AgentControlException(
+          'invalid_argument',
+          'imported_fixed=true cannot be combined with index, name, or mode.',
+        );
+      }
+      _config.activateImportedFixedProfile();
+      return _commitSchemeChange();
+    }
+    final mode = _optionalPromptMode(args);
+    final index = _schemeIndex(args);
+    if (mode != null) {
+      _config.setPromptSchemeMode(index, mode);
+    }
+    _config.selectPromptScheme(index);
     return _commitSchemeChange();
   }
 
@@ -458,14 +778,16 @@ class AgentControlService {
     Map<String, dynamic> args,
   ) async {
     _requireIdle();
+    final activate = _optionalBool(args, 'activate') ?? true;
     final name = args['name'] == null
         ? _config.nextPromptSchemeName()
         : _string(args, 'name');
     _requireSchemeName(name);
-    _config.createPromptSchemeFromCurrent(
-      name,
-      activate: args['activate'] != false,
-    );
+    if (_config.usingImportedFixedProfile) {
+      _config.saveImportedFixedAsScheme(name, activate: activate);
+    } else {
+      _config.createPromptSchemeFromCurrent(name, activate: activate);
+    }
     return _commitSchemeChange();
   }
 
@@ -642,6 +964,16 @@ class AgentControlService {
   // ---------------------------------------------------------------------------
   // Prompt tree
 
+  AgentControlException _ambiguousLegacyFixedEditError() {
+    final cur = _config.currentPromptSchemeIndex;
+    return AgentControlException(
+      'invalid_edit',
+      '/fixed_profile is a legacy compatibility projection and is ambiguous '
+          'while a scheme is in fixed mode. Edit /imported_fixed_profile or '
+          '/prompt_schemes/$cur/fixed_profile instead.',
+    );
+  }
+
   List<Map<String, dynamic>> _promptRoots(Map<String, dynamic> config) {
     final roots = <Map<String, dynamic>>[];
     void add(String pointer, String label) {
@@ -653,10 +985,14 @@ class AgentControlService {
       }
     }
 
-    for (final (prefix, profile) in [
+    final currentIndex = config['current_prompt_scheme'];
+    final prefixes = <(String, String)>[
       ('', 'random'),
-      ('/fixed_profile', 'fixed'),
-    ]) {
+      if (currentIndex is int)
+        ('/prompt_schemes/$currentIndex/fixed_profile', 'scheme fixed'),
+      ('/imported_fixed_profile', 'imported fixed'),
+    ];
+    for (final (prefix, profile) in prefixes) {
       add('$prefix/prompt_config', '$profile: prompt');
       add('$prefix/negative_prompt_config', '$profile: negative prompt');
       dynamic characters;
@@ -720,15 +1056,32 @@ class AgentControlService {
   }
 
   String _resolvePromptNode(Map<String, dynamic> config, String node) {
-    if (node.trim().startsWith('/')) {
-      final value = getAtJsonPointer(config, node);
+    final trimmed = node.trim();
+    if (trimmed.startsWith('/')) {
+      final tokens = parseJsonPointer(trimmed);
+      var pointer = trimmed;
+      if (tokens.isNotEmpty && tokens.first == 'fixed_profile') {
+        if (_config.generationTarget == GenerationTarget.schemeFixed) {
+          throw _ambiguousLegacyFixedEditError();
+        }
+        pointer = encodeJsonPointer([
+          'imported_fixed_profile',
+          ...tokens.skip(1),
+        ]);
+      }
+      final dynamic value;
+      try {
+        value = getAtJsonPointer(config, pointer);
+      } on JsonEditException catch (error) {
+        throw AgentControlException('not_found', error.message, status: 404);
+      }
       if (value is! Map || !value.containsKey('strs')) {
         throw AgentControlException(
           'invalid_argument',
           "'$node' does not point to a prompt node.",
         );
       }
-      return node.trim();
+      return pointer;
     }
     final wanted = node.trim().replaceAll(RegExp(r'^/+|/+$'), '');
     final matches = <String>[];
@@ -782,9 +1135,10 @@ class AgentControlService {
       'lock_to_all_combinations': config.lockToAllCombinations,
       if (combinations != null) 'total_combinations': combinations,
       'prompt_mode': config.promptMode.name,
+      'using_imported_fixed': config.usingImportedFixedProfile,
+      'prompt_scheme_mode': config.currentPromptScheme.mode.name,
       'prompt_scheme': _currentSchemeInfo(),
-      'active_profile_pointer':
-          config.promptMode == PromptMode.fixed ? '/fixed_profile' : '',
+      'active_profile_pointer': _activeProfilePointer(),
       'model': config.paramConfig.model,
       'current_config': _currentConfigInfo(),
       'has_api_token': config.settings.effectiveApiTokens.isNotEmpty ||
@@ -835,25 +1189,41 @@ class AgentControlService {
     }
     final before = _shareableConfig();
     var edited = _shareableConfig();
+    final patchMap = patch == null ? null : _object(patch, 'patch');
+    if (operations != null && operations is! List) {
+      throw const AgentControlException(
+        'invalid_argument',
+        'operations must be a list.',
+      );
+    }
+    final operationList = operations as List?;
     try {
-      if (patch != null) {
+      if (patchMap != null) {
         edited = Map<String, dynamic>.from(
-          applyJsonMergePatch(edited, _object(patch, 'patch')) as Map,
+          applyJsonMergePatch(edited, patchMap) as Map,
         );
       }
-      if (operations != null) {
-        if (operations is! List) {
-          throw const AgentControlException(
-            'invalid_argument',
-            'operations must be a list.',
-          );
-        }
-        applyJsonOperations(edited, operations);
+      if (operationList != null) {
+        applyJsonOperations(edited, operationList);
       }
     } on JsonEditException catch (error) {
       throw AgentControlException('invalid_edit', error.message);
     }
-    _requireSchemesUntouched(before, edited);
+    final touches = _inspectUpdateTouches(
+      patchMap,
+      operationList,
+      before['current_prompt_scheme'] as int,
+    );
+    _requireSchemesUntouched(
+      before,
+      edited,
+      replacedSchemesArray: touches.replacedSchemesArray,
+    );
+    _translateAndValidateDualModeUpdate(
+      before: before,
+      edited: edited,
+      touches: touches,
+    );
     await _applyCandidate(_candidateFrom(edited));
     return AgentToolResult({
       'updated': true,
@@ -873,7 +1243,10 @@ class AgentControlService {
     try {
       return AgentToolResult({
         'prompt_mode': _config.promptMode.name,
+        'using_imported_fixed': _config.usingImportedFixedProfile,
+        'prompt_scheme_mode': _config.currentPromptScheme.mode.name,
         'prompt_scheme': _currentSchemeInfo(),
+        'active_profile_pointer': _activeProfilePointer(),
         'roots': [
           for (final entry in roots)
             {
@@ -1461,7 +1834,9 @@ class AgentControlService {
       AgentTool(
         name: 'get_status',
         description: 'Generation state, progress, current configuration, '
-            'model, prompt mode and reference-image state.',
+            'effective model, prompt_mode, using_imported_fixed, '
+            'prompt_scheme, prompt_scheme_mode, active_profile_pointer, and '
+            'reference-image state.',
         inputSchema: empty,
         handler: _getStatus,
       ),
@@ -1470,9 +1845,14 @@ class AgentControlService {
         description: 'Return the whole current configuration as JSON (the '
             'same document the app exports, without credentials), or the '
             'part at "pointer" (RFC 6901, e.g. /param_config/steps). The '
-            'current random prompt scheme lives at the top level; other '
-            'schemes under /prompt_schemes/<index>; the fixed profile under '
-            '/fixed_profile. prompt_mode selects random or fixed.',
+            'remembered current scheme\'s random profile lives at the top '
+            'level; other schemes\' random profiles under '
+            '/prompt_schemes/<index>; each scheme\'s fixed profile under '
+            '/prompt_schemes/<index>/fixed_profile (and mode under '
+            '/prompt_schemes/<index>/mode); and the independent imported '
+            'fixed area under /imported_fixed_profile (activated by '
+            'use_imported_fixed). Top-level /fixed_profile is a legacy '
+            'v1.06 compatibility projection.',
         inputSchema: schema({
           'pointer': {'type': 'string'},
         }),
@@ -1481,16 +1861,22 @@ class AgentControlService {
       AgentTool(
         name: 'update_config',
         description: 'Edit any part of the current configuration, exactly '
-            'what a user can change in the app (prompts, characters, model, '
-            'sizes, steps, scale, sampler, seed, counts, prompt_mode, '
-            'settings such as output_folder or image_save_format). Pass a '
+            'what a user can change in the app (random or fixed prompts, '
+            'characters, model, sizes, steps, scale, sampler, seed, counts, '
+            'use_imported_fixed, /prompt_schemes/<index>/mode, '
+            '/prompt_schemes/<index>/fixed_profile, /imported_fixed_profile, '
+            'and settings such as output_folder or image_save_format). Pass a '
             'JSON Merge Patch in "patch" and/or pointer edits in '
             '"operations" ([{"op":"set","path":"/param_config/steps",'
             '"value":28}], op is set or remove; "-" appends to a list). '
-            'Changes are validated, saved and shown in the app immediately. '
-            'Credentials, API base URL and proxy cannot be changed. '
-            'The scheme list and selection are changed with the '
-            '*_prompt_scheme tools. Refused while generating.',
+            'Conflicting mode/profile edits in one call are rejected. '
+            'Legacy prompt_mode-only edits translate to random/imported_fixed; '
+            'editing legacy /fixed_profile is redirected to '
+            '/imported_fixed_profile except while a scheme is in fixed mode, '
+            'where /fixed_profile is rejected as ambiguous. Credentials, API '
+            'base URL and proxy cannot be changed. Scheme list structure and '
+            'selection are changed with *_prompt_scheme tools. Refused while '
+            'generating.',
         inputSchema: schema({
           'patch': {'type': 'object'},
           'operations': {
@@ -1514,13 +1900,17 @@ class AgentControlService {
       ),
       AgentTool(
         name: 'get_prompt_tree',
-        description: 'List the cascading prompt nodes of every prompt root '
-            '(current random prompt scheme and fixed profile, negative '
-            'prompts, characters) with their JSON pointer, comment path '
+        description: 'List the cascading prompt nodes across the top-level '
+            'random scheme (""), the current scheme\'s fixed profile '
+            '(/prompt_schemes/<cur>/fixed_profile), and the independent '
+            'imported fixed area (/imported_fixed_profile), including negative '
+            'prompts and characters, with their JSON pointer, comment path '
             '(e.g. "测试用/画师"), type, selectionMethod, enabled and strings. '
-            'Use "root" to limit the listing to one pointer (for another '
-            'scheme, /prompt_schemes/<index>/prompt_config) and '
-            'include_strings=false to omit strings.',
+            'Use "root" to limit the listing to one pointer (e.g. '
+            '/prompt_schemes/<index>/prompt_config, '
+            '/prompt_schemes/<index>/fixed_profile/prompt_config, or '
+            '/imported_fixed_profile/prompt_config) and include_strings=false '
+            'to omit strings.',
         inputSchema: schema({
           'root': {'type': 'string'},
           'include_strings': {'type': 'boolean'},
@@ -1531,12 +1921,13 @@ class AgentControlService {
         name: 'set_prompt_node',
         description: 'Change one prompt node, addressed by its comment path '
             '(as listed by get_prompt_tree, e.g. "测试用/画师"; a unique '
-            'suffix is enough) or by its JSON pointer. "changes" may set '
-            'strs (list, or one string split on newlines), enabled, '
-            'selectionMethod (single, all, multiple_num, multiple_prob, '
-            'single_sequential), num, prob, shuffled, comment, filter, '
-            'randomBracketsLower/Upper, useAsFileNamePrefix, type, prompts. '
-            'Refused while generating.',
+            'suffix is enough, and collisions across random/scheme-fixed/'
+            'imported-fixed return candidate pointers) or by its JSON '
+            'pointer. "changes" may set strs (list, or one string split on '
+            'newlines), enabled, selectionMethod (single, all, multiple_num, '
+            'multiple_prob, single_sequential), num, prob, shuffled, comment, '
+            'filter, randomBracketsLower/Upper, useAsFileNamePrefix, type, '
+            'prompts. Refused while generating.',
         inputSchema: schema({
           'node': {'type': 'string'},
           'changes': {'type': 'object'},
@@ -1549,28 +1940,50 @@ class AgentControlService {
       ),
       AgentTool(
         name: 'list_prompt_schemes',
-        description: 'List the random prompt schemes of the current '
-            'configuration. A scheme owns its prompts, characters, negative '
-            'prompt and generation parameters; saved configs, Vibe and '
-            'reference images are shared. Each entry gives the JSON pointer '
-            'of its content ("" is the top level, for the current scheme).',
+        description: 'List all dual-mode prompt schemes and the independent '
+            'imported fixed area (using_imported_fixed, '
+            'imported_fixed_pointer). Each scheme owns independent random '
+            'and fixed profiles plus its remembered mode ("random" or '
+            '"fixed"), and reports index, name, mode, current, random '
+            'pointer ("" for the remembered current scheme), fixed_pointer, '
+            'random_model, fixed_model, effective model, and character_count. '
+            'Saved configs, Vibe and reference images are shared.',
         inputSchema: empty,
         handler: _listPromptSchemes,
       ),
       AgentTool(
         name: 'switch_prompt_scheme',
-        description: 'Make a prompt scheme current. Pass its "index" or '
-            '"name". Refused while generating.',
-        inputSchema: schema(schemeSelector),
+        description: 'Switch the active generation target: pass "index" or '
+            '"name" (with optional "mode": "random" or "fixed") to select a '
+            'scheme, OR pass imported_fixed=true to activate the independent '
+            'imported fixed area. Mixing imported_fixed=true with index, '
+            'name, or mode is rejected. Refused while generating.',
+        inputSchema: schema({
+          ...schemeSelector,
+          'mode': {
+            'type': 'string',
+            'enum': ['random', 'fixed'],
+            'description': 'Optional mode to set on the selected scheme.',
+          },
+          'imported_fixed': {
+            'type': 'boolean',
+            'description': 'Set true to activate /imported_fixed_profile '
+                'instead of a user scheme (exclusive with index, name, and '
+                'mode).',
+          },
+        }),
         handler: _switchPromptScheme,
         mutates: true,
       ),
       AgentTool(
         name: 'create_prompt_scheme',
-        description: 'Append a copy of the current prompt scheme to the list '
-            'and make the copy current (activate=false keeps the current '
-            'scheme). "name" is optional and must be unique. Refused while '
-            'generating.',
+        description: 'Append a new prompt scheme and activate it by default '
+            '(activate=false keeps the current target active). When a user '
+            'scheme is active, copies both its random and fixed sides and '
+            'mode; when imported_fixed is active, creates a fixed-mode scheme '
+            'copying /imported_fixed_profile into its fixed_profile with a '
+            'clean random profile. "name" is optional and must be unique. '
+            'Refused while generating.',
         inputSchema: schema({
           'name': {'type': 'string'},
           'activate': {'type': 'boolean'},

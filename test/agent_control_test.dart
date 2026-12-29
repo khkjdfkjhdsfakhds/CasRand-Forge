@@ -13,6 +13,8 @@ import 'package:nai_casrand/agent_control/agent_control_server.dart';
 import 'package:nai_casrand/agent_control/agent_control_service.dart';
 import 'package:nai_casrand/agent_control/agent_generation_port.dart';
 import 'package:nai_casrand/agent_control/json_edit.dart';
+import 'package:nai_casrand/data/models/api_token_config.dart';
+import 'package:nai_casrand/data/models/character_config.dart';
 import 'package:nai_casrand/data/models/payload_config.dart';
 import 'package:nai_casrand/data/services/config_service.dart';
 import 'package:nai_casrand/ui/agent_control/agent_control_settings_tiles.dart';
@@ -683,10 +685,673 @@ void main() {
 
         expect(config.promptSchemes.map((s) => s.name), ['方案 1']);
       });
+
+      test(
+          'get_status and list_prompt_schemes expose dual-mode targets, models and pointers',
+          () async {
+        await call('create_prompt_scheme', {'name': 'b', 'activate': false});
+        final scheme0 = config.promptSchemes[0];
+        scheme0.profile.paramConfig.model = 'nai-diffusion-4-5-full';
+        scheme0.profile.characterConfigList = [CharacterConfig.fromEmpty()];
+        scheme0.fixedProfile.paramConfig.model = 'nai-diffusion-5-full';
+        scheme0.fixedProfile.characterConfigList = [
+          CharacterConfig.fromEmpty(),
+          CharacterConfig.fromEmpty(),
+        ];
+
+        final scheme1 = config.promptSchemes[1];
+        scheme1.profile.paramConfig.model = 'nai-diffusion-4-full';
+        scheme1.profile.characterConfigList = [CharacterConfig.fromEmpty()];
+        scheme1.fixedProfile.paramConfig.model = 'nai-diffusion-4-5-curated';
+        scheme1.fixedProfile.characterConfigList = [
+          CharacterConfig.fromEmpty(),
+          CharacterConfig.fromEmpty(),
+          CharacterConfig.fromEmpty(),
+        ];
+        config.setPromptSchemeMode(1, PromptMode.fixed);
+        config.fixedProfile.paramConfig.model = 'nai-diffusion-3';
+        config.fixedProfile.characterConfigList = [];
+
+        // 1. schemeRandom (scheme 0)
+        final randomStatus = await call('get_status');
+        expect(randomStatus['prompt_scheme'],
+            {'index': 0, 'name': '方案 1', 'count': 2});
+        expect(randomStatus['prompt_mode'], 'random');
+        expect(randomStatus['using_imported_fixed'], isFalse);
+        expect(randomStatus['prompt_scheme_mode'], 'random');
+        expect(randomStatus['active_profile_pointer'], '');
+        expect(randomStatus['model'], 'nai-diffusion-4-5-full');
+
+        final randomListed = await call('list_prompt_schemes');
+        expect(randomListed['using_imported_fixed'], isFalse);
+        expect(
+            randomListed['imported_fixed_pointer'], '/imported_fixed_profile');
+        expect(randomListed['schemes'], [
+          {
+            'index': 0,
+            'name': '方案 1',
+            'mode': 'random',
+            'current': true,
+            'pointer': '',
+            'fixed_pointer': '/prompt_schemes/0/fixed_profile',
+            'random_model': 'nai-diffusion-4-5-full',
+            'fixed_model': 'nai-diffusion-5-full',
+            'model': 'nai-diffusion-4-5-full',
+            'character_count': 1,
+          },
+          {
+            'index': 1,
+            'name': 'b',
+            'mode': 'fixed',
+            'current': false,
+            'pointer': '/prompt_schemes/1',
+            'fixed_pointer': '/prompt_schemes/1/fixed_profile',
+            'random_model': 'nai-diffusion-4-full',
+            'fixed_model': 'nai-diffusion-4-5-curated',
+            'model': 'nai-diffusion-4-5-curated',
+            'character_count': 3,
+          },
+        ]);
+
+        // 2. schemeFixed (scheme 1)
+        config.selectPromptScheme(1);
+        final fixedStatus = await call('get_status');
+        expect(fixedStatus['prompt_scheme'],
+            {'index': 1, 'name': 'b', 'count': 2});
+        expect(fixedStatus['prompt_mode'], 'fixed');
+        expect(fixedStatus['using_imported_fixed'], isFalse);
+        expect(fixedStatus['prompt_scheme_mode'], 'fixed');
+        expect(fixedStatus['active_profile_pointer'],
+            '/prompt_schemes/1/fixed_profile');
+        expect(fixedStatus['model'], 'nai-diffusion-4-5-curated');
+
+        final fixedListed = await call('list_prompt_schemes');
+        expect(fixedListed['using_imported_fixed'], isFalse);
+        expect((fixedListed['schemes'] as List)[0]['current'], isFalse);
+        expect((fixedListed['schemes'] as List)[1]['current'], isTrue);
+        expect((fixedListed['schemes'] as List)[1]['pointer'], '');
+
+        // 3. importedFixed (remembered scheme 1 remains fixed)
+        config.activateImportedFixedProfile();
+        final importedStatus = await call('get_status');
+        expect(importedStatus['prompt_scheme'],
+            {'index': 1, 'name': 'b', 'count': 2});
+        expect(importedStatus['prompt_mode'], 'fixed');
+        expect(importedStatus['using_imported_fixed'], isTrue);
+        expect(importedStatus['prompt_scheme_mode'], 'fixed');
+        expect(importedStatus['active_profile_pointer'],
+            '/imported_fixed_profile');
+        expect(importedStatus['model'], 'nai-diffusion-3');
+
+        final importedListed = await call('list_prompt_schemes');
+        expect(importedListed['using_imported_fixed'], isTrue);
+        expect(importedListed['imported_fixed_pointer'],
+            '/imported_fixed_profile');
+        expect((importedListed['schemes'] as List)[0]['current'], isFalse);
+        expect((importedListed['schemes'] as List)[1]['current'], isFalse);
+        expect((importedListed['schemes'] as List)[1]['pointer'], '');
+      });
+
+      test(
+          'switch_prompt_scheme supports mode and imported_fixed and rejects invalid combinations',
+          () async {
+        await call('create_prompt_scheme', {'name': 'b', 'activate': false});
+        config.promptSchemes[0].fixedProfile.paramConfig.steps = 12;
+        config.promptSchemes[1].fixedProfile.paramConfig.steps = 22;
+        config.fixedProfile.paramConfig.steps = 31;
+
+        // Switch to scheme 1 in fixed mode by name.
+        final toB = await call('switch_prompt_scheme', {
+          'name': 'b',
+          'mode': 'fixed',
+        });
+        expect(toB['current_index'], 1);
+        expect(toB['using_imported_fixed'], isFalse);
+        expect(toB['prompt_mode'], 'fixed');
+        expect(config.generationTarget, GenerationTarget.schemeFixed);
+        expect(config.paramConfig.steps, 22);
+
+        // Switch to imported_fixed: true, preserving scheme 1's remembered fixed mode.
+        final toImp =
+            await call('switch_prompt_scheme', {'imported_fixed': true});
+        expect(toImp['using_imported_fixed'], isTrue);
+        expect(toImp['current_index'], 1);
+        expect(config.generationTarget, GenerationTarget.importedFixed);
+        expect(config.paramConfig.steps, 31);
+        expect(config.promptSchemes[1].mode, PromptMode.fixed);
+
+        // Switch back to remembered scheme 1 without mode -> leaves imported_fixed and keeps fixed mode!
+        final backToB = await call('switch_prompt_scheme', {'index': 1});
+        expect(backToB['using_imported_fixed'], isFalse);
+        expect(backToB['current_index'], 1);
+        expect(config.generationTarget, GenerationTarget.schemeFixed);
+        expect(config.paramConfig.steps, 22);
+
+        // Switch to scheme 0 in random mode.
+        final toA = await call('switch_prompt_scheme', {
+          'index': 0,
+          'mode': 'random',
+        });
+        expect(toA['current_index'], 0);
+        expect(toA['prompt_mode'], 'random');
+        expect(config.generationTarget, GenerationTarget.schemeRandom);
+
+        // Invalid selector / conflicting argument combinations must fail with 400 without mutating state.
+        final beforeJson = jsonEncode(config.toJson());
+        for (final bad in <Map<String, dynamic>>[
+          {'imported_fixed': true, 'index': 0},
+          {'imported_fixed': true, 'name': 'b'},
+          {'imported_fixed': true, 'mode': 'fixed'},
+          {'imported_fixed': 'true'},
+          {'imported_fixed': false},
+          {'index': 0, 'mode': 'hybrid'},
+          {'index': 0, 'mode': 123},
+          {},
+        ]) {
+          await expectLater(
+            service.call('switch_prompt_scheme', bad),
+            throwsA(
+              isA<AgentControlException>()
+                  .having((e) => e.code, 'code', 'invalid_argument')
+                  .having((e) => e.status, 'status', 400),
+            ),
+            reason: bad.toString(),
+          );
+        }
+        expect(jsonEncode(config.toJson()), beforeJson);
+
+        // Refused when stopping or busy, not only active.
+        for (final flag in ['active', 'stopping', 'busy']) {
+          port
+            ..active = flag == 'active'
+            ..stopping = flag == 'stopping'
+            ..busy = flag == 'busy';
+          await expectLater(
+            call('switch_prompt_scheme', {'imported_fixed': true}),
+            failsWith('generation_in_progress'),
+            reason: flag,
+          );
+        }
+        port
+          ..active = false
+          ..stopping = false
+          ..busy = false;
+      });
+
+      test(
+          'create_prompt_scheme defaults activate=true from both scheme and imported_fixed',
+          () async {
+        // 1. From a user scheme in fixed mode: copies both sides and mode, activates by default.
+        config.promptSchemes[0].profile.rootPromptConfig =
+            PayloadConfig.fixedPromptConfig('R0');
+        config.promptSchemes[0].fixedProfile.rootPromptConfig =
+            PayloadConfig.fixedPromptConfig('F0');
+        config.setPromptSchemeMode(0, PromptMode.fixed);
+
+        final fromScheme =
+            await call('create_prompt_scheme', {'name': 'SchemeCopy'});
+        expect(fromScheme['current_index'], 1);
+        expect(fromScheme['using_imported_fixed'], isFalse);
+        expect(config.generationTarget, GenerationTarget.schemeFixed);
+        expect(config.currentPromptScheme.name, 'SchemeCopy');
+        expect(
+            config.currentPromptScheme.profile.rootPromptConfig.strs, ['R0']);
+        expect(config.currentPromptScheme.fixedProfile.rootPromptConfig.strs,
+            ['F0']);
+
+        // 2. From imported_fixed: copies imported_fixed_profile into fixed_profile, mode=fixed.
+        config.fixedProfile.rootPromptConfig =
+            PayloadConfig.fixedPromptConfig('IMP_PROMPT');
+        config.fixedProfile.negativePromptConfig =
+            PayloadConfig.fixedPromptConfig('IMP_NEG', negative: true);
+        config.fixedProfile.paramConfig
+          ..steps = 44
+          ..negativePrompt = 'IMP_NEG';
+        await call('switch_prompt_scheme', {'imported_fixed': true});
+
+        final inactive = await call('create_prompt_scheme', {
+          'name': 'FromImportedInactive',
+          'activate': false,
+        });
+        expect(inactive['using_imported_fixed'], isTrue);
+        expect(config.generationTarget, GenerationTarget.importedFixed);
+        expect(config.promptSchemes.last.name, 'FromImportedInactive');
+        expect(config.promptSchemes.last.mode, PromptMode.fixed);
+        expect(config.promptSchemes.last.fixedProfile.rootPromptConfig.strs,
+            ['IMP_PROMPT']);
+        expect(config.promptSchemes.last.fixedProfile.paramConfig.steps, 44);
+        expect(
+            config.promptSchemes.last.profile.rootPromptConfig.strs, isEmpty);
+
+        // Default activate=true leaves imported_fixed and activates the new fixed scheme.
+        final active =
+            await call('create_prompt_scheme', {'name': 'FromImportedActive'});
+        expect(active['using_imported_fixed'], isFalse);
+        expect(active['current_index'], 3);
+        expect(config.generationTarget, GenerationTarget.schemeFixed);
+        expect(config.currentPromptScheme.name, 'FromImportedActive');
+        expect(config.currentPromptScheme.mode, PromptMode.fixed);
+        expect(config.rootPromptConfig.strs, ['IMP_PROMPT']);
+        expect(config.paramConfig.steps, 44);
+
+        final status = await call('get_status');
+        expect(status['active_profile_pointer'],
+            '/prompt_schemes/3/fixed_profile');
+
+        await expectLater(
+          call('create_prompt_scheme', {'name': 'Bad', 'activate': 'false'}),
+          failsWith('invalid_argument'),
+        );
+
+        await store.flush();
+        final persisted = await store.loadSavedConfigFromBox(box);
+        expect(persisted['use_imported_fixed'], isFalse);
+        expect(persisted['current_prompt_scheme'], 3);
+      });
+
+      test(
+          'get_prompt_tree lists random, current scheme fixed and imported fixed roots and preserves ambiguous errors',
+          () async {
+        await call('create_prompt_scheme', {'name': 'b'});
+        config.promptSchemes[1].profile.rootPromptConfig =
+            PayloadConfig.fixedPromptConfig('RAND_B')..comment = 'shared_tag';
+        config.promptSchemes[1].fixedProfile
+          ..rootPromptConfig = (PayloadConfig.fixedPromptConfig('SCH_B_FIXED')
+            ..comment = 'shared_tag')
+          ..characterConfigList = [
+            CharacterConfig.fromEmpty()
+              ..positivePromptConfig =
+                  (PayloadConfig.fixedPromptConfig('SCH_CHAR')
+                    ..comment = 'scheme_char_node'),
+          ];
+        config.fixedProfile
+          ..rootPromptConfig = (PayloadConfig.fixedPromptConfig('IMP_FIXED')
+            ..comment = 'shared_tag')
+          ..negativePromptConfig =
+              (PayloadConfig.fixedPromptConfig('IMP_NEG', negative: true)
+                ..comment = 'imported_only_neg')
+          ..characterConfigList = [
+            CharacterConfig.fromEmpty()
+              ..positivePromptConfig =
+                  (PayloadConfig.fixedPromptConfig('IMP_CHAR')
+                    ..comment = 'imported_char_node'),
+          ];
+        config.setPromptSchemeMode(1, PromptMode.fixed);
+
+        final tree = await call('get_prompt_tree', {'include_strings': false});
+        expect(tree['using_imported_fixed'], isFalse);
+        expect(tree['prompt_scheme_mode'], 'fixed');
+        expect(
+            tree['active_profile_pointer'], '/prompt_schemes/1/fixed_profile');
+        final rootPointers = (tree['roots'] as List)
+            .map((entry) => (entry as Map)['pointer'] as String)
+            .toList();
+        expect(
+          rootPointers,
+          containsAll([
+            '/prompt_config',
+            '/negative_prompt_config',
+            '/prompt_schemes/1/fixed_profile/prompt_config',
+            '/prompt_schemes/1/fixed_profile/negative_prompt_config',
+            '/prompt_schemes/1/fixed_profile/character_config/0/positivePromptConfig',
+            '/imported_fixed_profile/prompt_config',
+            '/imported_fixed_profile/negative_prompt_config',
+            '/imported_fixed_profile/character_config/0/positivePromptConfig',
+          ]),
+        );
+        expect(
+          rootPointers.any((p) => p.startsWith('/fixed_profile')),
+          isFalse,
+        );
+
+        // Unique comment path in imported_fixed works directly.
+        await call('set_prompt_node', {
+          'node': 'imported_only_neg',
+          'changes': {'strs': 'IMP_NEG_UPDATED'},
+        });
+        expect(
+            config.fixedProfile.negativePromptConfig.strs, ['IMP_NEG_UPDATED']);
+
+        // Colliding comment path across regions reports all candidate pointers.
+        await expectLater(
+          call('set_prompt_node', {
+            'node': 'shared_tag',
+            'changes': {'strs': 'X'},
+          }),
+          throwsA(
+            isA<AgentControlException>()
+                .having((e) => e.code, 'code', 'ambiguous')
+                .having(
+                  (e) => e.message,
+                  'message',
+                  allOf(
+                    contains('/prompt_config'),
+                    contains('/prompt_schemes/1/fixed_profile/prompt_config'),
+                    contains('/imported_fixed_profile/prompt_config'),
+                  ),
+                ),
+          ),
+        );
+
+        // Disambiguating with explicit pointer edits only that target.
+        await call('set_prompt_node', {
+          'node': '/prompt_schemes/1/fixed_profile/prompt_config',
+          'changes': {'strs': 'SCH_B_FIXED_UPDATED'},
+        });
+        expect(config.promptSchemes[1].fixedProfile.rootPromptConfig.strs,
+            ['SCH_B_FIXED_UPDATED']);
+        expect(config.fixedProfile.rootPromptConfig.strs, ['IMP_FIXED']);
+        expect(
+            config.promptSchemes[1].profile.rootPromptConfig.strs, ['RAND_B']);
+
+        // Legacy /fixed_profile pointer is rejected when on schemeFixed, and redirected otherwise.
+        await expectLater(
+          call('set_prompt_node', {
+            'node': '/fixed_profile/prompt_config',
+            'changes': {'strs': 'NOPE'},
+          }),
+          throwsA(
+            isA<AgentControlException>()
+                .having((e) => e.code, 'code', 'invalid_edit')
+                .having(
+                  (e) => e.message,
+                  'message',
+                  allOf(
+                    contains('/imported_fixed_profile'),
+                    contains('/prompt_schemes/1/fixed_profile'),
+                  ),
+                ),
+          ),
+        );
+
+        await call('switch_prompt_scheme', {'imported_fixed': true});
+        await call('set_prompt_node', {
+          'node': '/fixed_profile/prompt_config',
+          'changes': {'strs': 'IMP_VIA_LEGACY'},
+        });
+        expect(config.fixedProfile.rootPromptConfig.strs, ['IMP_VIA_LEGACY']);
+        expect(config.promptSchemes[1].fixedProfile.rootPromptConfig.strs,
+            ['SCH_B_FIXED_UPDATED']);
+      });
+
+      test(
+          'update_config enforces scheme guards, translates legacy edits, rejects conflicts and rolls back cleanly',
+          () async {
+        await call('create_prompt_scheme', {'name': 'b', 'activate': false});
+        config.promptSchemes[0].profile.rootPromptConfig =
+            PayloadConfig.fixedPromptConfig('A_RAND');
+        config.promptSchemes[0].fixedProfile
+          ..rootPromptConfig = PayloadConfig.fixedPromptConfig('A_FIXED')
+          ..paramConfig.steps = 12
+          ..generationCount = 4;
+        config.promptSchemes[1].fixedProfile
+          ..rootPromptConfig = PayloadConfig.fixedPromptConfig('B_FIXED')
+          ..paramConfig.steps = 22;
+        config.fixedProfile
+          ..rootPromptConfig = PayloadConfig.fixedPromptConfig('IMP')
+          ..paramConfig.steps = 31
+          ..generationCount = 8;
+        await store.saveConfig(config.toJson());
+        await store.flush();
+
+        Future<void> expectRejected(
+          Map<String, dynamic> args, {
+          String? code,
+          Matcher? messageMatcher,
+        }) async {
+          final memBefore = jsonEncode(config.toJson());
+          final diskBefore =
+              jsonEncode(await store.loadSavedConfigFromBox(box));
+          await expectLater(
+            service.call('update_config', args),
+            throwsA(
+              isA<AgentControlException>()
+                  .having((e) => e.status, 'status', 400)
+                  .having((e) => e.code, 'code', code ?? anything)
+                  .having(
+                      (e) => e.message, 'message', messageMatcher ?? anything),
+            ),
+            reason: args.toString(),
+          );
+          expect(jsonEncode(config.toJson()), memBefore);
+          await store.flush();
+          expect(
+            jsonEncode(await store.loadSavedConfigFromBox(box)),
+            diskBefore,
+          );
+        }
+
+        // 1. _requireSchemesUntouched rejects nulling/removing fixed_profile and destructive array replacements.
+        await expectRejected({
+          'operations': [
+            {
+              'op': 'set',
+              'path': '/prompt_schemes/0/fixed_profile',
+              'value': null,
+            },
+          ],
+        }, code: 'use_scheme_tools');
+        await expectRejected({
+          'operations': [
+            {'op': 'remove', 'path': '/prompt_schemes/0/fixed_profile'},
+          ],
+        }, code: 'use_scheme_tools');
+        await expectRejected({
+          'operations': [
+            {'op': 'remove', 'path': '/prompt_schemes/1/fixed_profile'},
+          ],
+        }, code: 'use_scheme_tools');
+        await expectRejected({
+          'patch': {
+            'prompt_schemes': [
+              {'name': '方案 1', 'mode': 'fixed'},
+              {'name': 'b'},
+            ],
+          },
+        }, code: 'use_scheme_tools');
+
+        // 2. Conflicting mode/profile edits in one call fail cleanly with invalid_edit (400).
+        await expectRejected({
+          'patch': {'prompt_mode': 'random', 'use_imported_fixed': true},
+        }, code: 'invalid_edit');
+        await expectRejected({
+          'patch': {'prompt_mode': 'random'},
+          'operations': [
+            {'op': 'set', 'path': '/prompt_schemes/0/mode', 'value': 'fixed'},
+          ],
+        }, code: 'invalid_edit');
+        await expectRejected({
+          'patch': {'prompt_mode': 'fixed', 'use_imported_fixed': false},
+        }, code: 'invalid_edit');
+        await expectRejected({
+          'operations': [
+            {'op': 'set', 'path': '/prompt_mode', 'value': 'fixed'},
+            {'op': 'set', 'path': '/prompt_schemes/0/mode', 'value': 'random'},
+          ],
+        }, code: 'invalid_edit');
+        await expectRejected({
+          'patch': {
+            'fixed_profile': {
+              'param_config': {'steps': 15}
+            },
+            'imported_fixed_profile': {
+              'param_config': {'steps': 25}
+            },
+          },
+        }, code: 'invalid_edit');
+        await expectRejected({
+          'operations': [
+            {
+              'op': 'set',
+              'path': '/fixed_profile/param_config/steps',
+              'value': 15,
+            },
+            {
+              'op': 'set',
+              'path': '/imported_fixed_profile/param_config/steps',
+              'value': 25,
+            },
+          ],
+        }, code: 'invalid_edit');
+        await expectRejected({
+          'patch': {'imported_fixed_profile': null},
+        }, code: 'invalid_edit');
+        await expectRejected({
+          'patch': {'use_imported_fixed': null},
+        }, code: 'invalid_edit');
+        await expectRejected({
+          'patch': {'prompt_mode': null},
+        }, code: 'invalid_edit');
+
+        // 3. Legacy prompt_mode-only edits translate explicitly without side effects.
+        // From schemeRandom -> prompt_mode: 'fixed' activates importedFixed (scheme 0 stays random).
+        await call('update_config', {
+          'patch': {'prompt_mode': 'fixed'},
+        });
+        expect(config.generationTarget, GenerationTarget.importedFixed);
+        expect(config.promptSchemes[0].mode, PromptMode.random);
+
+        // From importedFixed, legacy /fixed_profile-only edit redirects to imported_fixed_profile.
+        await call('update_config', {
+          'operations': [
+            {
+              'op': 'set',
+              'path': '/fixed_profile/param_config/steps',
+              'value': 39,
+            },
+          ],
+        });
+        expect(config.fixedProfile.paramConfig.steps, 39);
+        expect(config.promptSchemes[0].fixedProfile.paramConfig.steps, 12);
+
+        // From importedFixed -> prompt_mode: 'random' sets use_imported_fixed=false and scheme mode=random.
+        config.setPromptSchemeMode(0, PromptMode.fixed);
+        config.activateImportedFixedProfile();
+        await call('update_config', {
+          'patch': {'prompt_mode': 'random'},
+        });
+        expect(config.generationTarget, GenerationTarget.schemeRandom);
+        expect(config.usingImportedFixedProfile, isFalse);
+        expect(config.promptSchemes[0].mode, PromptMode.random);
+
+        // From schemeRandom -> combined legacy prompt_mode: 'fixed' + /fixed_profile edit redirects cleanly.
+        await call('update_config', {
+          'patch': {
+            'prompt_mode': 'fixed',
+            'fixed_profile': {
+              'param_config': {'steps': 41}
+            },
+          },
+        });
+        expect(config.generationTarget, GenerationTarget.importedFixed);
+        expect(config.fixedProfile.paramConfig.steps, 41);
+
+        // 4. Direct scheme mode & per-scheme fixed_profile edits, plus schemeFixed /fixed_profile guard.
+        await call('update_config', {
+          'operations': [
+            {'op': 'set', 'path': '/use_imported_fixed', 'value': false},
+            {'op': 'set', 'path': '/prompt_schemes/0/mode', 'value': 'fixed'},
+            {
+              'op': 'set',
+              'path': '/prompt_schemes/0/fixed_profile/generation_count',
+              'value': 6,
+            },
+          ],
+        });
+        expect(config.generationTarget, GenerationTarget.schemeFixed);
+        expect(config.generationCount, 6);
+        expect(config.settings.generationCount, 6);
+
+        // On schemeFixed, ambiguous /fixed_profile edit is rejected with clear pointer guidance.
+        await expectRejected(
+          {
+            'operations': [
+              {
+                'op': 'set',
+                'path': '/fixed_profile/param_config/steps',
+                'value': 18,
+              },
+            ],
+          },
+          code: 'invalid_edit',
+          messageMatcher: allOf(
+            contains('/imported_fixed_profile'),
+            contains('/prompt_schemes/0/fixed_profile'),
+          ),
+        );
+
+        // Authoritative /imported_fixed_profile edit succeeds even while on schemeFixed!
+        await call('update_config', {
+          'operations': [
+            {
+              'op': 'set',
+              'path': '/imported_fixed_profile/param_config/steps',
+              'value': 47,
+            },
+          ],
+        });
+        expect(config.generationTarget, GenerationTarget.schemeFixed);
+        expect(config.fixedProfile.paramConfig.steps, 47);
+        expect(config.promptSchemes[0].fixedProfile.paramConfig.steps, 12);
+
+        // Single-scheme destructive prompt_schemes replacement must also be rejected.
+        await call('delete_prompt_scheme', {'index': 1});
+        await expectRejected({
+          'patch': {
+            'prompt_schemes': [
+              {
+                'name': '方案 1',
+                'mode': 'fixed',
+                'fixed_profile': <String, dynamic>{},
+              },
+            ],
+          },
+        }, code: 'use_scheme_tools');
+
+        // Full get_config round-trip editing a single field works on schemeFixed,
+        // while all protected credentials and proxy settings stay intact.
+        config.settings.apiTokens
+            .add(ApiTokenConfig(label: 'extra', token: 'pst-extra'));
+        config.settings.parallelApiEnabled = true;
+        config.settings.apiBaseUrl = 'https://custom.api.example';
+        for (final (protectedKey, value) in const <(String, Object)>[
+          ('api_key', 'evil'),
+          ('api_tokens', <dynamic>[]),
+          ('parallel_api_enabled', false),
+          ('api_base_url', 'https://evil.example'),
+          ('proxy', 'http://127.0.0.1:9999'),
+        ]) {
+          await expectLater(
+            service.call('update_config', {
+              'patch': {
+                'settings': {protectedKey: value},
+              },
+            }),
+            throwsA(isA<AgentControlException>()
+                .having((e) => e.code, 'code', 'protected_setting')),
+            reason: protectedKey,
+          );
+        }
+        final fullDoc = Map<String, dynamic>.from(await call('get_config'));
+        (fullDoc['prompt_schemes'] as List)[0]['fixed_profile']['param_config']
+            ['steps'] = 14;
+        await call('update_config', {'patch': fullDoc});
+        expect(config.promptSchemes[0].fixedProfile.paramConfig.steps, 14);
+        expect(config.settings.apiKey, 'pst-secret-token');
+        expect(
+          config.settings.apiTokens.map((t) => t.token),
+          containsAll(['pst-secret-token', 'pst-extra']),
+        );
+        expect(config.settings.parallelApiEnabled, isTrue);
+        expect(config.settings.apiBaseUrl, 'https://custom.api.example');
+        expect(config.settings.proxy, 'http://127.0.0.1:7890');
+      });
     });
   });
 
   group('AgentControlServer', () {
+    late Directory directory;
+    late ConfigService serverStore;
     late AgentControlServer server;
     late HttpClient client;
     late Uri base;
@@ -696,8 +1361,12 @@ void main() {
       // The test binding replaces HttpClient with a fake; talk to the real
       // loopback server instead.
       HttpOverrides.global = null;
+      directory = await Directory.systemTemp.createTemp('casrand-server-test-');
+      Hive.init(directory.path);
+      final box = await Hive.openBox<dynamic>('savedBox');
       final port = _FakeGenerationPort();
-      final store = ConfigService()
+      serverStore = ConfigService()
+        ..saveBox = box
         ..currentUuid = 'current'
         ..configIndex = {};
       final config = PayloadConfig.fromJson(
@@ -705,7 +1374,7 @@ void main() {
       );
       final service = AgentControlService(
         payloadConfig: () => config,
-        configService: () => store,
+        configService: () => serverStore,
         generation: () => port,
       );
       server = AgentControlServer(
@@ -721,6 +1390,9 @@ void main() {
     tearDown(() async {
       client.close(force: true);
       await server.stop();
+      await serverStore.flush();
+      await Hive.close();
+      await directory.delete(recursive: true);
     });
 
     Future<(int, Object?)> send(
@@ -778,6 +1450,10 @@ void main() {
       expect(initStatus, 200);
       expect((init as Map)['result']['protocolVersion'], '2025-06-18');
       expect(init['result']['capabilities']['tools'], isNotNull);
+      final instructions = init['result']['instructions'] as String;
+      expect(instructions, contains('/imported_fixed_profile'));
+      expect(instructions, contains('/prompt_schemes/<index>/fixed_profile'));
+      expect(instructions, contains('using_imported_fixed'));
 
       final (notifyStatus, _) = await send('POST', '/mcp', body: {
         'jsonrpc': '2.0',
@@ -790,9 +1466,9 @@ void main() {
         'id': 2,
         'method': 'tools/list',
       });
-      final names = ((list as Map)['result']['tools'] as List)
-          .map((tool) => (tool as Map)['name'])
-          .toSet();
+      final toolList = ((list as Map)['result']['tools'] as List)
+          .cast<Map<String, dynamic>>();
+      final names = toolList.map((tool) => tool['name']).toSet();
       expect(
         names,
         containsAll([
@@ -803,6 +1479,13 @@ void main() {
           'get_result_image',
         ]),
       );
+      final switchTool = toolList.firstWhere(
+        (tool) => tool['name'] == 'switch_prompt_scheme',
+      );
+      final switchProps =
+          (switchTool['inputSchema'] as Map)['properties'] as Map;
+      expect(switchProps['mode']['enum'], ['random', 'fixed']);
+      expect(switchProps['imported_fixed']['type'], 'boolean');
 
       final (_, call) = await send('POST', '/mcp', body: {
         'jsonrpc': '2.0',
@@ -813,6 +1496,37 @@ void main() {
       final result = (call as Map)['result'] as Map;
       expect(result['isError'], isFalse);
       expect(result['structuredContent']['generating'], isFalse);
+
+      final (_, switchedFixed) = await send('POST', '/mcp', body: {
+        'jsonrpc': '2.0',
+        'id': 30,
+        'method': 'tools/call',
+        'params': {
+          'name': 'switch_prompt_scheme',
+          'arguments': {'index': 0, 'mode': 'fixed'},
+        },
+      });
+      expect((switchedFixed as Map)['result']['isError'], isFalse);
+      final (_, restStatus) = await send('GET', '/api/v1/status');
+      expect((restStatus as Map)['active_profile_pointer'],
+          '/prompt_schemes/0/fixed_profile');
+      expect(restStatus['prompt_scheme_mode'], 'fixed');
+      expect(restStatus['using_imported_fixed'], isFalse);
+
+      final (_, switchedImported) = await send('POST', '/mcp', body: {
+        'jsonrpc': '2.0',
+        'id': 31,
+        'method': 'tools/call',
+        'params': {
+          'name': 'switch_prompt_scheme',
+          'arguments': {'imported_fixed': true},
+        },
+      });
+      expect((switchedImported as Map)['result']['isError'], isFalse);
+      final (_, importedStatus) = await send('GET', '/api/v1/status');
+      expect((importedStatus as Map)['active_profile_pointer'],
+          '/imported_fixed_profile');
+      expect(importedStatus['using_imported_fixed'], isTrue);
 
       final (_, failed) = await send('POST', '/mcp', body: {
         'jsonrpc': '2.0',
