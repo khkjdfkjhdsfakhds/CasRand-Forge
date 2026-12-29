@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:easy_localization/easy_localization.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -181,12 +183,13 @@ class PromptTabView extends StatelessWidget {
 void openSavedConfigList(
   BuildContext context,
   PromptTabViewmodel viewmodel, {
+  List<PromptConfig>? configList,
   PromptEditingAssistance? promptAssistance,
 }) {
   Navigator.of(context).push(MaterialPageRoute(
     builder: (context) => SavedConfigListView(
       viewmodel: SavedConfigListViewmodel(
-        configList: viewmodel.savedConfigList,
+        configList: configList ?? viewmodel.savedConfigList,
       ),
       promptAssistance: promptAssistance ?? PromptEditingAssistance.shared,
       autocompleteEnabled: viewmodel.promptAutocompleteEnabled,
@@ -812,24 +815,31 @@ class _PromptSectionCard extends StatelessWidget {
                   bottom: BorderSide(color: accentColor.withAlpha(70)),
                 ),
               ),
-              child: Row(
-                children: [
-                  Icon(icon, color: accentColor, size: 20),
-                  const SizedBox(width: 8),
-                  if (expandTrailing) ...[
-                    titleText,
+              child: LayoutBuilder(
+                builder: (context, constraints) => Row(
+                  children: [
+                    Icon(icon, color: accentColor, size: 20),
                     const SizedBox(width: 8),
-                    Expanded(
-                      child: Align(
-                        alignment: Alignment.centerRight,
-                        child: trailing,
+                    if (expandTrailing) ...[
+                      ConstrainedBox(
+                        constraints: BoxConstraints(
+                          maxWidth: math.max(0, constraints.maxWidth - 108),
+                        ),
+                        child: titleText,
                       ),
-                    ),
-                  ] else ...[
-                    Expanded(child: titleText),
-                    if (trailing != null) trailing!,
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Align(
+                          alignment: Alignment.centerRight,
+                          child: trailing,
+                        ),
+                      ),
+                    ] else ...[
+                      Expanded(child: titleText),
+                      if (trailing != null) trailing!,
+                    ],
                   ],
-                ],
+                ),
               ),
             ),
             Visibility(

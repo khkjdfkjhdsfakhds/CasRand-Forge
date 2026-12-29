@@ -11,10 +11,13 @@ import 'package:nai_casrand/ui/prompt_tab/view_models/prompt_tab_viewmodel.dart'
 class ConfigPageViewmodel extends ChangeNotifier {
   PayloadConfig get payloadConfig => GetIt.I();
 
-  ConfigPageViewmodel();
+  ConfigPageViewmodel() {
+    if (GetIt.I.isRegistered<PayloadConfig>()) {
+      _lastSeenImportedFixedRevision = payloadConfig.importedFixedRevision;
+    }
+  }
 
-  /// Follow the active profile; used by the fixed-mode tabs and the page-level
-  /// floating buttons.
+  /// Follow the active profile; used by the page-level floating buttons.
   late final PromptTabViewmodel activePromptViewmodel =
       PromptTabViewmodel(payloadConfig: payloadConfig);
   late final ParametersConfigViewmodel activeParametersViewmodel =
@@ -36,20 +39,112 @@ class ConfigPageViewmodel extends ChangeNotifier {
       canChangePromptSchemes && payloadConfig.promptSchemes.length > 1;
 
   // ---------------------------------------------------------------------------
-  // Which cards are open is view state only, and is keyed by name because a
-  // reloaded configuration replaces every scheme object.
+  // Which cards and tabs are open is view state only; it is keyed by scheme
+  // name and tracked alongside ConfigService.currentUuid (plus object identity
+  // fallback) so reloads preserve open cards while switching saved configs
+  // resets cleanly even when both share identical scheme names.
 
   Set<String>? _expandedNames;
   Set<String> _knownNames = const {};
+  Map<PromptScheme, String> _lastNameByScheme = Map.identity();
+  String? _lastConfigUuid;
+  bool _hasSyncedConfig = false;
   final Map<String, int> _selectedTabs = {};
 
-  /// Opens the active card the first time a configuration is shown.
-  void syncPromptSchemeViewState() {
-    final names = {for (final s in payloadConfig.promptSchemes) s.name};
-    if (_expandedNames == null || names.intersection(_knownNames).isEmpty) {
-      _expandedNames = {payloadConfig.currentPromptScheme.name};
+  bool _importedFixedExpanded = false;
+  int _importedFixedTab = 0;
+  int? _lastSeenImportedFixedRevision;
+  bool _pendingImportedFixedScroll = false;
+
+  bool get isImportedFixedExpanded => _importedFixedExpanded;
+  int get importedFixedTab => _importedFixedTab;
+
+  bool consumePendingImportedFixedScroll() {
+    if (!_pendingImportedFixedScroll) return false;
+    _pendingImportedFixedScroll = false;
+    return true;
+  }
+
+  String? _readConfigUuid() {
+    if (!GetIt.I.isRegistered<ConfigService>()) return null;
+    try {
+      return GetIt.I<ConfigService>().currentUuid;
+    } on Error {
+      // Isolated test fakes may leave `late String currentUuid` uninitialized.
+      return null;
     }
+  }
+
+  void _migrateExternallyRenamedSchemes(List<PromptScheme> schemes) {
+    final expanded = _expandedNames;
+    if (expanded == null || _lastNameByScheme.isEmpty) return;
+    final migratedKnown = Set<String>.from(_knownNames);
+    for (final scheme in schemes) {
+      final previousName = _lastNameByScheme[scheme];
+      if (previousName == null || previousName == scheme.name) continue;
+      if (expanded.remove(previousName)) expanded.add(scheme.name);
+      final tab = _selectedTabs.remove(previousName);
+      if (tab != null) _selectedTabs[scheme.name] = tab;
+      migratedKnown.remove(previousName);
+      migratedKnown.add(scheme.name);
+    }
+    _knownNames = migratedKnown;
+  }
+
+  /// Synchronizes view-only card expansion, tab selection, and imported-card
+  /// auto-reveal with the active configuration.
+  void syncPromptSchemeViewState() {
+    final schemes = payloadConfig.promptSchemes;
+    final names = {for (final s in schemes) s.name};
+    final currentUuid = _readConfigUuid();
+    final revision = payloadConfig.importedFixedRevision;
+
+    final uuidChanged = _hasSyncedConfig &&
+        currentUuid != null &&
+        _lastConfigUuid != null &&
+        currentUuid != _lastConfigUuid;
+
+    if (!uuidChanged && _hasSyncedConfig) {
+      _migrateExternallyRenamedSchemes(schemes);
+    }
+
+    final sharedIdentity = _lastNameByScheme.keys.any(
+      (old) => schemes.any((s) => identical(s, old)),
+    );
+    final namesOverlap = names.intersection(_knownNames).isNotEmpty;
+    final isNewConfig = !_hasSyncedConfig ||
+        _expandedNames == null ||
+        uuidChanged ||
+        (!sharedIdentity && !namesOverlap);
+
+    if (isNewConfig) {
+      final importedWhileDetached = !_hasSyncedConfig &&
+          _lastSeenImportedFixedRevision != null &&
+          _lastSeenImportedFixedRevision != revision &&
+          payloadConfig.usingImportedFixedProfile;
+      _expandedNames = payloadConfig.usingImportedFixedProfile
+          ? {}
+          : {payloadConfig.currentPromptScheme.name};
+      _selectedTabs.clear();
+      _importedFixedExpanded = payloadConfig.usingImportedFixedProfile;
+      _importedFixedTab = 0;
+      _pendingImportedFixedScroll = importedWhileDetached;
+      _lastSeenImportedFixedRevision = revision;
+    } else if (_lastSeenImportedFixedRevision != revision) {
+      _lastSeenImportedFixedRevision = revision;
+      if (payloadConfig.usingImportedFixedProfile) {
+        _importedFixedExpanded = true;
+        _pendingImportedFixedScroll = true;
+      }
+    }
+
+    _hasSyncedConfig = true;
+    _lastConfigUuid = currentUuid;
     _knownNames = names;
+    _lastNameByScheme = Map<PromptScheme, String>.identity();
+    for (final scheme in schemes) {
+      _lastNameByScheme[scheme] = scheme.name;
+    }
   }
 
   bool isPromptSchemeExpanded(PromptScheme scheme) =>
@@ -67,12 +162,33 @@ class ConfigPageViewmodel extends ChangeNotifier {
     _selectedTabs[scheme.name] = tab;
   }
 
+  void toggleImportedFixedExpanded() {
+    _importedFixedExpanded = !_importedFixedExpanded;
+    notifyListeners();
+  }
+
+  void setSelectedImportedFixedTab(int tab) {
+    _importedFixedTab = tab;
+  }
+
   // ---------------------------------------------------------------------------
-  // Scheme list changes
+  // Scheme list and target changes
 
   void activatePromptScheme(int index) {
     if (!canChangePromptSchemes) return;
     payloadConfig.selectPromptScheme(index);
+    _saveAfterFrame();
+  }
+
+  void setPromptSchemeMode(int index, PromptMode mode) {
+    if (!canChangePromptSchemes) return;
+    payloadConfig.setPromptSchemeMode(index, mode);
+    _saveAfterFrame();
+  }
+
+  void activateImportedFixedProfile() {
+    if (!canChangePromptSchemes) return;
+    payloadConfig.activateImportedFixedProfile();
     _saveAfterFrame();
   }
 
@@ -83,16 +199,31 @@ class ConfigPageViewmodel extends ChangeNotifier {
     _saveAfterFrame();
   }
 
+  /// Saves the independent imported fixed area as a collapsed, inactive
+  /// fixed-mode user scheme and returns its saved name, or null if locked.
+  String? saveImportedFixedAsScheme(String name) {
+    if (!canChangePromptSchemes) return null;
+    payloadConfig.saveImportedFixedAsScheme(name, activate: false);
+    _saveAfterFrame();
+    return payloadConfig.promptSchemes.last.name;
+  }
+
   void renamePromptScheme(int index, String name) {
     if (!canChangePromptSchemes) return;
-    final previous = payloadConfig.promptSchemes[index].name;
+    final scheme = payloadConfig.promptSchemes[index];
+    final previous = scheme.name;
     payloadConfig.renamePromptScheme(index, name);
-    final renamed = payloadConfig.promptSchemes[index].name;
+    final renamed = scheme.name;
     if (_expandedNames?.remove(previous) ?? false) {
       _expandedNames!.add(renamed);
     }
     final tab = _selectedTabs.remove(previous);
     if (tab != null) _selectedTabs[renamed] = tab;
+    if (_knownNames.contains(previous)) {
+      _knownNames = (Set<String>.from(_knownNames)..remove(previous))
+        ..add(renamed);
+    }
+    _lastNameByScheme[scheme] = renamed;
     _saveAfterFrame();
   }
 
@@ -104,10 +235,13 @@ class ConfigPageViewmodel extends ChangeNotifier {
 
   void deletePromptScheme(int index) {
     if (!canDeletePromptScheme) return;
-    final removed = payloadConfig.promptSchemes[index].name;
+    final scheme = payloadConfig.promptSchemes[index];
+    final removed = scheme.name;
     payloadConfig.deletePromptScheme(index);
     _expandedNames?.remove(removed);
     _selectedTabs.remove(removed);
+    _lastNameByScheme.remove(scheme);
+    _knownNames = Set<String>.from(_knownNames)..remove(removed);
     _saveAfterFrame();
   }
 

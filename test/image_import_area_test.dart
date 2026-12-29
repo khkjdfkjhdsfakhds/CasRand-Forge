@@ -141,10 +141,14 @@ void main() {
         isTrue,
       );
 
-      // Fixed mode keeps the two page tabs, each with its own import area.
+      // Fixed mode keeps the persistent scheme list inside the same import area.
       GetIt.I<PayloadConfig>().switchPromptMode();
       await tester.pumpAndSettle();
-      expect(importAreaAround(PromptTabView).ignoreWhenTextEditing, isTrue);
+      expect(find.byType(PromptTabView), findsNothing);
+      await tester.tap(find.text('Prompt Config'));
+      await tester.pumpAndSettle();
+      expect(importAreaAround(PromptTabContent).ignoreWhenTextEditing, isTrue);
+      expect(find.byKey(const Key('fixed-positive-prompt')), findsOneWidget);
       await tester.tap(find.text('Generation Parameters'));
       await tester.pumpAndSettle();
       expect(

@@ -288,10 +288,10 @@ void main() {
     tester,
   ) async {
     final config = GetIt.I<PayloadConfig>();
-    config.fixedProfile.rootPromptConfig =
+    config.currentPromptScheme.fixedProfile.rootPromptConfig =
         PayloadConfig.fixedPromptConfig('preserved prompt');
     config.randomProfile.paramConfig.steps = 17;
-    config.fixedProfile.paramConfig.steps = 31;
+    config.currentPromptScheme.fixedProfile.paramConfig.steps = 31;
 
     await tester.pumpWidget(
       localizedApp(
@@ -306,6 +306,10 @@ void main() {
 
     expect(find.text('Switch generation profile'), findsOneWidget);
     expect(
+      find.textContaining(config.currentPromptScheme.name),
+      findsWidgets,
+    );
+    expect(
       find.textContaining('other profile will not be deleted'),
       findsOneWidget,
     );
@@ -313,12 +317,55 @@ void main() {
     await tester.tap(find.byKey(const Key('prompt-mode-confirm-switch')));
     await tester.pumpAndSettle();
 
+    expect(config.generationTarget, GenerationTarget.schemeFixed);
     expect(config.promptMode, PromptMode.fixed);
     expect(find.byIcon(Icons.push_pin), findsOneWidget);
     expect(config.settings.confirmPromptModeSwitch, isFalse);
     expect(config.overridePrompt, 'preserved prompt');
     expect(config.paramConfig.steps, 31);
     expect(config.randomProfile.paramConfig.steps, 17);
+  });
+
+  testWidgets(
+      'prompt mode button dialog names active scheme for schemeFixed and explains returning from importedFixed',
+      (tester) async {
+    final config = GetIt.I<PayloadConfig>();
+    config.renamePromptScheme(0, 'My Main Scheme');
+    config.setPromptSchemeMode(0, PromptMode.fixed);
+
+    await tester.pumpWidget(
+      localizedApp(
+        GenerationPageView(viewmodel: GenerationPageViewmodel()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byIcon(Icons.push_pin), findsOneWidget);
+    await tester.tap(find.byKey(const Key('prompt-mode-switch')));
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('My Main Scheme'), findsWidgets);
+    expect(find.textContaining('return to its random cascade'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('prompt-mode-confirm-switch')));
+    await tester.pumpAndSettle();
+    expect(config.generationTarget, GenerationTarget.schemeRandom);
+    expect(find.byIcon(Icons.shuffle), findsOneWidget);
+
+    // Imported fixed: FAB reacts live and dialog explains leaving imported area back to remembered scheme's random mode.
+    config.activateImportedFixedProfile();
+    await tester.pump();
+    expect(find.byIcon(Icons.push_pin), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('prompt-mode-switch')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Imported Fixed Prompt'), findsWidgets);
+    expect(find.textContaining('My Main Scheme'), findsWidgets);
+    await tester.tap(find.byKey(const Key('prompt-mode-confirm-switch')));
+    await tester.pumpAndSettle();
+
+    expect(config.generationTarget, GenerationTarget.schemeRandom);
+    expect(config.usingImportedFixedProfile, isFalse);
+    expect(find.byIcon(Icons.shuffle), findsOneWidget);
   });
 
   testWidgets('fixed prompt mode exposes its separate prompt fields', (
@@ -1010,7 +1057,7 @@ void main() {
     tester,
   ) async {
     final payloadConfig = GetIt.I<PayloadConfig>();
-    payloadConfig.settings.lockToAllCombinations = true;
+    payloadConfig.lockToAllCombinations = true;
     payloadConfig.rootPromptConfig = PromptConfig(
       selectionMethod: 'all',
       strs: [],

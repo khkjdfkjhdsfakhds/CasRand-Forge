@@ -182,7 +182,8 @@ class _WaitingFanoutApiService extends ApiService {
     Uri url, {
     required String proxy,
     Map<String, String>? headers,
-  }) async => http.Response('', 404);
+  }) async =>
+      http.Response('', 404);
 
   @override
   Future<ApiResponse> fetchData(ApiRequest request) async {
@@ -3192,7 +3193,8 @@ void main() {
     for (var attempt = 0;
         attempt < 1000 && viewmodel.commandStatus.isGenerationActive.value;
         attempt++) {
-      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 3)));
+      await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 3)));
       await tester.pump(const Duration(milliseconds: 4));
     }
     await tester.pump();
@@ -3622,8 +3624,8 @@ void main() {
         fileService: _RecordingFileService(),
         accountService: _FakeAccountService());
     addTearDown(viewmodel.dispose);
-    config.settings
-      ..debugApiEnabled = true
+    config.settings.debugApiEnabled = true;
+    config
       ..generationCount = 85
       ..generationIntervalSec = 0
       ..lockToAllCombinations = true;
@@ -3736,13 +3738,14 @@ void main() {
       addTearDown(viewmodel.dispose);
       config.settings
         ..debugApiEnabled = true
-        ..generationCount = 999
-        ..generationIntervalSec = 0
-        ..lockToAllCombinations = true
         ..rememberSequentialProgress = remember
         ..parallelApiEnabled = true
         ..apiTokens
             .add(ApiTokenConfig(label: 'Second', token: 'local-test-second'));
+      config
+        ..generationCount = 999
+        ..generationIntervalSec = 0
+        ..lockToAllCombinations = true;
       expect(viewmodel.totalCombinations, 6);
       viewmodel.startGeneration();
       for (var attempt = 0;
