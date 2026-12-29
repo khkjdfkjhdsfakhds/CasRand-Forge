@@ -24,6 +24,9 @@ import 'package:nai_casrand/ui/core/widgets/medium_effort_notice.dart';
 import 'package:nai_casrand/ui/generation_page/view_models/generation_page_viewmodel.dart';
 import 'package:nai_casrand/ui/parameters_config/widgets/parameters_conifg_view.dart';
 import 'package:nai_casrand/ui/prompt_config/widgets/prompt_config_view.dart';
+import 'package:nai_casrand/ui/prompt_config/widgets/prompt_search_replace_bar.dart';
+import 'package:nai_casrand/ui/prompt_tab/widgets/prompt_tab_view.dart';
+import 'package:nai_casrand/ui/saved_config_list/widgets/saved_config_list_view.dart';
 
 PromptConfig _prompt(String text, {String comment = 'root'}) => PromptConfig(
       comment: comment,
@@ -1605,6 +1608,7 @@ void main() {
 
   group('scheme cards', () {
     late Map<String, dynamic> translations;
+    late Map<String, dynamic> zhTranslations;
     late PayloadConfig config;
 
     setUpAll(() async {
@@ -1616,6 +1620,9 @@ void main() {
       await EasyLocalization.ensureInitialized();
       translations =
           jsonDecode(await rootBundle.loadString('assets/l10n/en.json'))
+              as Map<String, dynamic>;
+      zhTranslations =
+          jsonDecode(await rootBundle.loadString('assets/l10n/zh-CN.json'))
               as Map<String, dynamic>;
     });
 
@@ -1636,22 +1643,37 @@ void main() {
     Future<void> pumpPage(
       WidgetTester tester, {
       Size size = const Size(1200, 900),
+      Locale locale = const Locale('en'),
+      Brightness brightness = Brightness.light,
+      double textScale = 1.0,
     }) async {
       await tester.binding.setSurfaceSize(size);
       addTearDown(() => tester.binding.setSurfaceSize(null));
+      final dict = locale.languageCode == 'zh' ? zhTranslations : translations;
       await tester.pumpWidget(EasyLocalization(
         key: UniqueKey(),
-        supportedLocales: const [Locale('en')],
+        supportedLocales: [locale],
         path: 'test',
-        assetLoader: _TestAssetLoader(translations),
-        fallbackLocale: const Locale('en'),
-        startLocale: const Locale('en'),
+        assetLoader: _TestAssetLoader(dict),
+        fallbackLocale: locale,
+        startLocale: locale,
         saveLocale: false,
         child: Builder(
           builder: (context) => MaterialApp(
+            theme: ThemeData(
+              useMaterial3: true,
+              colorSchemeSeed: Colors.blue,
+              brightness: brightness,
+            ),
             localizationsDelegates: context.localizationDelegates,
             supportedLocales: context.supportedLocales,
             locale: context.locale,
+            builder: (context, child) => MediaQuery(
+              data: MediaQuery.of(context).copyWith(
+                textScaler: TextScaler.linear(textScale),
+              ),
+              child: child!,
+            ),
             home: ConfigPageView(viewmodel: ConfigPageViewmodel()),
           ),
         ),
@@ -1951,22 +1973,201 @@ void main() {
       GetIt.I<CommandStatus>().isStopping.value = false;
     });
 
-    testWidgets('fixed mode shows its own tabs instead of the cards',
+    testWidgets(
+        'scheme cards stay visible across schemeFixed and importedFixed modes',
         (tester) async {
       await pumpPage(tester);
 
       config.switchPromptMode();
       await tester.pumpAndSettle();
 
-      expect(card(0), findsNothing);
-      expect(find.byKey(const Key('prompt-scheme-add')), findsNothing);
-      expect(find.text('Generation Parameters'), findsOneWidget);
-      expect(find.byKey(const Key('fixed-positive-prompt')), findsOneWidget);
+      expect(card(0), findsOneWidget);
+      expect(card(1), findsOneWidget);
+      expect(find.byKey(const Key('prompt-scheme-add')), findsOneWidget);
+      expect(find.byType(PromptTabView), findsNothing);
+      expect(inCard(1, find.byKey(const Key('fixed-positive-prompt'))),
+          findsOneWidget);
 
       config.switchPromptMode();
       await tester.pumpAndSettle();
       expect(card(1), findsOneWidget);
       expect(rootText(1, 'test positive'), findsWidgets);
+    });
+
+    testWidgets(
+        'header mode toggle switches in place on 16ms frame, keeps inactive edits isolated, and locks during generation',
+        (tester) async {
+      await pumpPage(tester);
+      config.promptSchemes[0].fixedProfile.rootPromptConfig =
+          PayloadConfig.fixedPromptConfig('card0 fixed draft');
+      config.promptSchemes[1].fixedProfile.rootPromptConfig =
+          PayloadConfig.fixedPromptConfig('card1 fixed draft');
+
+      // Expand inactive card 0 in Random mode while card 1 stays active in Random mode.
+      await expand(tester, 0);
+      expect(rootText(0, 'legacy positive'), findsWidgets);
+
+      // Switch inactive card 0 to Fixed mode -> renders on very first 16ms frame without activating card 0!
+      await tester.tap(keyIn(0, 'prompt-scheme-mode-fixed'));
+      await tester.pump(const Duration(milliseconds: 16));
+      expect(
+        inCard(0, find.byKey(const Key('fixed-positive-prompt'))),
+        findsOneWidget,
+      );
+      expect(rootText(0, 'card0 fixed draft'), findsWidgets);
+      expect(config.promptSchemes[0].mode, PromptMode.fixed);
+      expect(config.currentPromptSchemeIndex, 1);
+      expect(config.generationTarget, GenerationTarget.schemeRandom);
+      // Card 1 remains expanded in Random mode side-by-side!
+      expect(rootText(1, 'test positive'), findsWidgets);
+      await tester.pumpAndSettle();
+
+      // Switch card 0 back to Random mode on 16ms frame -> preserved random editor!
+      await tester.tap(keyIn(0, 'prompt-scheme-mode-random'));
+      await tester.pump(const Duration(milliseconds: 16));
+      expect(
+        inCard(0, find.byKey(const Key('base-prompt-section'))),
+        findsOneWidget,
+      );
+      expect(rootText(0, 'legacy positive'), findsWidgets);
+      await tester.pumpAndSettle();
+
+      // Switch back to Fixed and verify fixed character management & model refresh!
+      await tapAndSettle(tester, keyIn(0, 'prompt-scheme-mode-fixed'));
+      await tapAndSettle(tester, keyIn(0, 'prompt-scheme-characters'));
+      await tapAndSettle(
+        tester,
+        find.text(translations['add_character'] as String),
+      );
+      await tapAndSettle(tester, find.text('Confirm'));
+      expect(config.promptSchemes[0].fixedProfile.characterConfigList,
+          hasLength(1));
+      expect(config.promptSchemes[0].profile.characterConfigList, hasLength(1));
+
+      // Fixed model change refreshes fixed prompt tab (MediumEffortNotice).
+      await tapAndSettle(
+        tester,
+        inCard(0, find.text('Generation Parameters')),
+      );
+      final fixedParams = tester.widget<ParametersConfigView>(
+        inCard(0, find.byType(ParametersConfigView)),
+      );
+      fixedParams.viewmodel.setModel(v5FullMediumModel);
+      await tester.pumpAndSettle();
+      await tester.tap(inCard(0, find.text('Prompt Config')));
+      await tester.pump(const Duration(milliseconds: 16));
+      expect(inCard(0, find.byType(MediumEffortNotice)), findsWidgets);
+      await tester.pumpAndSettle();
+
+      // Generation lock blocks header mode toggle!
+      GetIt.I<CommandStatus>().isGenerationActive.value = true;
+      await tester.pump();
+      await tester.tap(keyIn(0, 'prompt-scheme-mode-random'));
+      await tester.pump();
+      expect(config.promptSchemes[0].mode, PromptMode.fixed);
+      GetIt.I<CommandStatus>().isGenerationActive.value = false;
+    });
+
+    testWidgets(
+        'hidden (mode, tab) slots cannot receive keyboard focus or Ctrl+Arrow / Cmd+F shortcuts',
+        (tester) async {
+      await pumpPage(tester);
+      config.promptSchemes[1].fixedProfile.rootPromptConfig =
+          PayloadConfig.fixedPromptConfig('alpha, beta');
+      await tapAndSettle(tester, keyIn(1, 'prompt-scheme-mode-fixed'));
+
+      final fixedField =
+          inCard(1, find.byKey(const Key('fixed-positive-prompt')));
+      final editableFinder =
+          find.descendant(of: fixedField, matching: find.byType(EditableText));
+      await tester.tap(editableFinder);
+      await tester.pump();
+      final controller = tester.widget<EditableText>(editableFinder).controller;
+      controller.selection = const TextSelection.collapsed(offset: 1);
+      expect(tester.widget<EditableText>(editableFinder).focusNode.hasFocus,
+          isTrue);
+
+      // Switch to Random mode (16ms frame) and send Control+ArrowUp & Cmd+F!
+      await tester.tap(keyIn(1, 'prompt-scheme-mode-random'));
+      await tester.pump(const Duration(milliseconds: 16));
+
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyF);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
+      await tester.pump();
+
+      expect(
+        config.promptSchemes[1].fixedProfile.rootPromptConfig.strs,
+        ['alpha, beta'],
+      );
+      expect(
+        inCard(1, find.byType(PromptSearchReplaceBar))
+            .evaluate()
+            .where((e) => (e.widget as PromptSearchReplaceBar).visible),
+        isEmpty,
+      );
+
+      // Also switch back to Fixed, focus again, switch to Parameters tab, and verify shortcuts do nothing.
+      await tapAndSettle(tester, keyIn(1, 'prompt-scheme-mode-fixed'));
+      await tester.tap(editableFinder);
+      await tester.pump();
+      controller.selection = const TextSelection.collapsed(offset: 1);
+
+      await tester.tap(inCard(1, find.text('Generation Parameters')));
+      await tester.pump(const Duration(milliseconds: 16));
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyF);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
+      await tester.pump();
+
+      expect(
+        config.promptSchemes[1].fixedProfile.rootPromptConfig.strs,
+        ['alpha, beta'],
+      );
+    });
+
+    testWidgets(
+        'page floating Saved Configs FAB always opens shared templates and Import FAB locks during generation',
+        (tester) async {
+      await pumpPage(tester);
+      config.setPromptSchemeMode(1, PromptMode.fixed);
+      await tester.pumpAndSettle();
+
+      // Import FAB locks when generating/stopping.
+      FloatingActionButton importFab() => tester.widget<FloatingActionButton>(
+            find.byWidgetPredicate(
+              (w) =>
+                  w is FloatingActionButton && w.heroTag == 'config-fab-import',
+            ),
+          );
+      expect(importFab().onPressed, isNotNull);
+      GetIt.I<CommandStatus>().isGenerationActive.value = true;
+      await tester.pump();
+      expect(importFab().onPressed, isNull);
+      GetIt.I<CommandStatus>().isGenerationActive.value = false;
+      await tester.pump();
+
+      // Saved Configs FAB opens sharedSavedPromptConfigList even while in fixed mode!
+      await tester.tap(
+        find.byWidgetPredicate(
+          (w) => w is FloatingActionButton && w.heroTag == 'config-fab-saved',
+        ),
+      );
+      await tester.pumpAndSettle();
+      final savedView = tester.widget<SavedConfigListView>(
+        find.byType(SavedConfigListView),
+      );
+      expect(
+        savedView.viewmodel.configList,
+        same(config.sharedSavedPromptConfigList),
+      );
+      expect(find.text('shared'), findsOneWidget);
     });
 
     testWidgets('open cards survive a configuration reload', (tester) async {
@@ -2006,5 +2207,685 @@ void main() {
       expect(keyIn(1, 'prompt-scheme-active-badge'), findsOneWidget);
       expect(keyIn(0, 'prompt-scheme-active-badge'), findsNothing);
     });
+
+    testWidgets(
+        'imported fixed card supports mutually-exclusive switch, save as scheme with toast, lazy 16ms tabs, model refresh, and character management',
+        (tester) async {
+      config.fixedProfile.rootPromptConfig =
+          PayloadConfig.fixedPromptConfig('IMPORTED_INIT');
+      config.fixedProfile.negativePromptConfig =
+          PayloadConfig.fixedPromptConfig('IMPORTED_NEG', negative: true);
+      config.fixedProfile.paramConfig.steps = 37;
+      await pumpPage(tester);
+
+      final importedCard = find.byKey(const Key('imported-fixed-scheme-card'));
+      expect(importedCard, findsOneWidget);
+      expect(find.byKey(const Key('imported-fixed-header')), findsOneWidget);
+      expect(find.byKey(const Key('imported-fixed-save-as-scheme')),
+          findsOneWidget);
+      expect(find.byKey(const Key('imported-fixed-active-switch')),
+          findsOneWidget);
+      expect(find.byKey(const Key('imported-fixed-expand')), findsOneWidget);
+
+      // Initially collapsed when scheme 1 is active.
+      expect(
+        find.descendant(
+          of: importedCard,
+          matching: find.byKey(const Key('fixed-positive-prompt')),
+        ),
+        findsNothing,
+      );
+
+      // Switch imported fixed active -> user schemes deactivate, imported badge shows.
+      await tapAndSettle(
+          tester, find.byKey(const Key('imported-fixed-active-switch')));
+      expect(config.usingImportedFixedProfile, isTrue);
+      expect(config.generationTarget, GenerationTarget.importedFixed);
+      expect(activeSwitch(tester, 0).value, isFalse);
+      expect(activeSwitch(tester, 1).value, isFalse);
+      expect(
+        tester
+            .widget<Switch>(
+                find.byKey(const Key('imported-fixed-active-switch')))
+            .value,
+        isTrue,
+      );
+      expect(
+        find.descendant(
+          of: importedCard,
+          matching: find.byKey(const Key('prompt-scheme-active-badge')),
+        ),
+        findsOneWidget,
+      );
+
+      // Turning off active imported switch directly is a no-op (must pick a scheme to leave).
+      await tapAndSettle(
+          tester, find.byKey(const Key('imported-fixed-active-switch')));
+      expect(config.usingImportedFixedProfile, isTrue);
+
+      // Expanding reveals muted hint, tabs, and imported text!
+      await tapAndSettle(
+          tester, find.byKey(const Key('imported-fixed-expand')));
+      expect(
+        find.descendant(
+          of: importedCard,
+          matching: find.text(
+            translations['prompt_scheme_imported_fixed_hint'] as String,
+          ),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: importedCard,
+          matching: find.text('IMPORTED_INIT'),
+        ),
+        findsWidgets,
+      );
+
+      // First-frame 16ms tab switch inside imported fixed card & model refresh!
+      await tester.tap(
+        find.descendant(
+          of: importedCard,
+          matching: find.text('Generation Parameters'),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 16));
+      expect(
+        find.descendant(
+          of: importedCard,
+          matching: find.byKey(const Key('sampling-steps-control')),
+        ),
+        findsOneWidget,
+      );
+      await tester.pumpAndSettle();
+      final importedParams = tester.widget<ParametersConfigView>(
+        find.descendant(
+          of: importedCard,
+          matching: find.byType(ParametersConfigView),
+        ),
+      );
+      importedParams.viewmodel.setModel(v5FullMediumModel);
+      await tester.pumpAndSettle();
+
+      await tester.tap(
+        find.descendant(
+          of: importedCard,
+          matching: find.text('Prompt Config'),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 16));
+      expect(
+        find.descendant(
+          of: importedCard,
+          matching: find.byType(MediumEffortNotice),
+        ),
+        findsOneWidget,
+      );
+      await tester.pumpAndSettle();
+
+      // Save as scheme copies imported fixed into collapsed inactive scheme + shows toast naming it!
+      await tapAndSettle(
+          tester, find.byKey(const Key('imported-fixed-save-as-scheme')));
+      expect(config.promptSchemes.last.name, 'Scheme 3');
+      expect(config.promptSchemes.last.mode, PromptMode.fixed);
+      expect(
+        config.promptSchemes.last.fixedProfile.rootPromptConfig.strs,
+        ['IMPORTED_INIT'],
+      );
+      expect(config.usingImportedFixedProfile, isTrue);
+      expect(find.text('Saved as new scheme “Scheme 3”'), findsOneWidget);
+      // Newly created scheme starts collapsed.
+      expect(
+        inCard(2, find.byKey(const Key('fixed-positive-prompt'))),
+        findsNothing,
+      );
+
+      // Activating user scheme 1 leaves imported fixed cleanly (even if index == remembered 1).
+      await tapAndSettle(tester, keyIn(1, 'prompt-scheme-active-switch'));
+      expect(config.usingImportedFixedProfile, isFalse);
+      expect(config.currentPromptSchemeIndex, 1);
+      expect(activeSwitch(tester, 1).value, isTrue);
+    });
+
+    testWidgets(
+        'imported fixed body resets stale controllers on repeat same-text import while preserving caret/selection on normal rebuilds',
+        (tester) async {
+      config.activateImportedFixedProfile();
+      config.importMetadataToFixedProfile(
+        const {'steps': 28, 'uc': 'NEG_A'},
+        prompt: 'PROMPT_A',
+        model: 'nai-diffusion-5-full',
+      );
+      await pumpPage(tester, size: const Size(1200, 1800));
+
+      final importedCard = find.byKey(const Key('imported-fixed-scheme-card'));
+      final posField = find.descendant(
+        of: importedCard,
+        matching: find.byKey(const Key('fixed-positive-prompt')),
+      );
+      final editableFinder =
+          find.descendant(of: posField, matching: find.byType(EditableText));
+      await tester.enterText(posField, 'USER_LOCAL_EDIT');
+      await tester.pump();
+      final controller = tester.widget<EditableText>(editableFinder).controller;
+      controller.value = controller.value.copyWith(
+        selection: const TextSelection(baseOffset: 0, extentOffset: 4),
+      );
+      final beforeNormalRebuild = controller.value;
+
+      // Normal unrelated rebuild (expand card 0) must NOT reset caret or text!
+      await expand(tester, 0);
+      expect(
+        tester.widget<EditableText>(editableFinder).controller.value,
+        beforeNormalRebuild,
+      );
+      await tapAndSettle(tester, keyIn(0, 'prompt-scheme-mode-fixed'));
+      expect(
+        tester.widget<EditableText>(editableFinder).controller.value,
+        beforeNormalRebuild,
+      );
+
+      // Re-importing the exact same PROMPT_A overwrites local edit immediately!
+      config.importMetadataToFixedProfile(
+        const {'steps': 28, 'uc': 'NEG_A'},
+        prompt: 'PROMPT_A',
+        model: 'nai-diffusion-5-full',
+      );
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<EditableText>(editableFinder).controller.text,
+        'PROMPT_A',
+      );
+
+      // Single-field prompt paste also increments revision and replaces stale text.
+      await tester.enterText(posField, 'STALE_EDIT_2');
+      await tester.pump();
+      config.setImportedFixedPrompt('PROMPT_B');
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<EditableText>(editableFinder).controller.text,
+        'PROMPT_B',
+      );
+    });
+
+    testWidgets(
+        'T08 long list: live metadata import auto-expands and scrolls imported fixed card into view once without stealing scroll later',
+        (tester) async {
+      for (var i = 3; i <= 25; i++) {
+        config.createPromptSchemeFromCurrent('Long $i', activate: false);
+      }
+      config.selectPromptScheme(0);
+      await pumpPage(tester, size: const Size(1100, 650));
+
+      // Top of long list: imported card is far offscreen at bottom.
+      expect(find.byKey(const Key('imported-fixed-scheme-card')), findsNothing);
+      final scrollable = find.byType(Scrollable).first;
+      final scrollState = tester.state<ScrollableState>(scrollable);
+      expect(scrollState.position.pixels, 0);
+
+      // Import metadata -> auto-expands & scrolls imported fixed card into view!
+      config.importMetadataToFixedProfile(
+        const {'steps': 30},
+        prompt: 'LONG_LIST_IMPORTED',
+        model: 'nai-diffusion-5-full',
+      );
+      await tester.pumpAndSettle();
+
+      final importedCard = find.byKey(const Key('imported-fixed-scheme-card'));
+      expect(importedCard, findsOneWidget);
+      expect(
+        find.descendant(
+          of: importedCard,
+          matching: find.text('LONG_LIST_IMPORTED'),
+        ),
+        findsWidgets,
+      );
+      final cardRect = tester.getRect(importedCard);
+      expect(cardRect.top, lessThan(650));
+      expect(cardRect.bottom, greaterThan(0));
+      expect(
+        tester.getRect(find.byKey(const Key('imported-fixed-header'))).top,
+        greaterThanOrEqualTo(0),
+      );
+      expect(scrollState.position.pixels, greaterThan(0));
+
+      // Scroll back to top and perform normal rebuilds -> must NOT steal scroll!
+      scrollState.position.jumpTo(0);
+      await tester.pumpAndSettle();
+      expect(scrollState.position.pixels, 0);
+      await tapAndSettle(tester, keyIn(0, 'prompt-scheme-mode-fixed'));
+      expect(scrollState.position.pixels, 0);
+
+      // Re-importing even while already on importedFixed and manually collapsed re-expands and scrolls back!
+      await tester.scrollUntilVisible(
+        find.byKey(const Key('imported-fixed-expand')),
+        400,
+        scrollable: scrollable,
+      );
+      await tester
+          .ensureVisible(find.byKey(const Key('imported-fixed-expand')));
+      await tester.pumpAndSettle();
+      await tapAndSettle(
+          tester, find.byKey(const Key('imported-fixed-expand')));
+      expect(
+        find.descendant(
+          of: importedCard,
+          matching: find.byKey(const Key('fixed-positive-prompt')),
+        ),
+        findsNothing,
+      );
+      scrollState.position.jumpTo(0);
+      await tester.pumpAndSettle();
+
+      config.importMetadataToFixedProfile(
+        const {'steps': 30},
+        prompt: 'LONG_LIST_IMPORTED',
+        model: 'nai-diffusion-5-full',
+      );
+      await tester.pumpAndSettle();
+      expect(importedCard, findsOneWidget);
+      expect(
+        find.descendant(
+          of: importedCard,
+          matching: find.text('LONG_LIST_IMPORTED'),
+        ),
+        findsWidgets,
+      );
+      expect(scrollState.position.pixels, greaterThan(0));
+    });
+
+    testWidgets(
+        'findChildIndexCallback preserves imported fixed card state across adding & reordering schemes and generation locks imported controls',
+        (tester) async {
+      await pumpPage(tester);
+      final importedCard = find.byKey(const Key('imported-fixed-scheme-card'));
+
+      // Expand imported card and switch to tab 1 (Generation Parameters).
+      await tapAndSettle(
+          tester, find.byKey(const Key('imported-fixed-expand')));
+      await tapAndSettle(
+        tester,
+        find.descendant(
+          of: importedCard,
+          matching: find.text('Generation Parameters'),
+        ),
+      );
+      final stepsBefore = tester.element(
+        find.descendant(
+          of: importedCard,
+          matching: find.byKey(const Key('sampling-steps-control')),
+        ),
+      );
+
+      // Add a new scheme & move scheme 1 up -> imported card keeps tab 1 & same Element!
+      await tapAndSettle(tester, find.byKey(const Key('prompt-scheme-add')));
+      await tapAndSettle(tester, keyIn(1, 'prompt-scheme-move-up'));
+      final stepsAfter = tester.element(
+        find.descendant(
+          of: importedCard,
+          matching: find.byKey(const Key('sampling-steps-control')),
+        ),
+      );
+      expect(stepsAfter, same(stepsBefore));
+
+      // T15: Generation lock disables imported switch and save-as-scheme, while expand stays enabled.
+      GetIt.I<CommandStatus>().isGenerationActive.value = true;
+      await tester.pump();
+      expect(
+        tester
+            .widget<Switch>(
+                find.byKey(const Key('imported-fixed-active-switch')))
+            .onChanged,
+        isNull,
+      );
+      expect(
+        tester
+            .widget<TextButton>(
+                find.byKey(const Key('imported-fixed-save-as-scheme')))
+            .onPressed,
+        isNull,
+      );
+      expect(
+        tester
+            .widget<IconButton>(find.byKey(const Key('imported-fixed-expand')))
+            .onPressed,
+        isNotNull,
+      );
+      GetIt.I<CommandStatus>().isGenerationActive.value = false;
+    });
+
+    testWidgets(
+        'responsive matrix renders without overflow with clickable controls across 360/390/519/520/536/1100, en/zh-CN, light/dark, and enlarged textScaler',
+        (tester) async {
+      // Check key breakpoint widths and locales/themes/text scaling.
+      final cases = <({
+        double width,
+        Locale locale,
+        Brightness brightness,
+        double textScale,
+        bool expectCompactHeader,
+      })>[
+        (
+          width: 360,
+          locale: const Locale('en'),
+          brightness: Brightness.light,
+          textScale: 1.35,
+          expectCompactHeader: true,
+        ),
+        (
+          width: 360,
+          locale: const Locale('zh', 'CN'),
+          brightness: Brightness.dark,
+          textScale: 1.35,
+          expectCompactHeader: true,
+        ),
+        (
+          width: 390,
+          locale: const Locale('en'),
+          brightness: Brightness.dark,
+          textScale: 1.2,
+          expectCompactHeader: true,
+        ),
+        (
+          width: 519,
+          locale: const Locale('zh', 'CN'),
+          brightness: Brightness.light,
+          textScale: 1.2,
+          expectCompactHeader: true,
+        ),
+        (
+          width: 520,
+          locale: const Locale('en'),
+          brightness: Brightness.light,
+          textScale: 1.2,
+          expectCompactHeader: true,
+        ),
+        (
+          width: 536, // card width == 520 (breakpoint >= 520)
+          locale: const Locale('en'),
+          brightness: Brightness.light,
+          textScale: 1.25,
+          expectCompactHeader: false,
+        ),
+        (
+          width: 536,
+          locale: const Locale('zh', 'CN'),
+          brightness: Brightness.dark,
+          textScale: 1.25,
+          expectCompactHeader: false,
+        ),
+        (
+          width: 1100,
+          locale: const Locale('en'),
+          brightness: Brightness.dark,
+          textScale: 1.25,
+          expectCompactHeader: false,
+        ),
+      ];
+
+      for (final c in cases) {
+        final cfg = _twoSchemes()..renamePromptScheme(1, '很长的方案名称' * 6);
+        GetIt.I.unregister<PayloadConfig>();
+        GetIt.I.registerSingleton<PayloadConfig>(cfg);
+
+        await pumpPage(
+          tester,
+          size: Size(c.width, 900),
+          locale: c.locale,
+          brightness: c.brightness,
+          textScale: c.textScale,
+        );
+        expect(
+          tester.takeException(),
+          isNull,
+          reason: 'Scheme header overflow at $c',
+        );
+
+        // Verify scheme card mode toggle renders according to compact breakpoint & works.
+        if (c.expectCompactHeader) {
+          expect(keyIn(1, 'prompt-scheme-mode-toggle'), findsOneWidget);
+          expect(keyIn(1, 'prompt-scheme-mode-random'), findsNothing);
+          await tapAndSettle(tester, keyIn(1, 'prompt-scheme-mode-toggle'));
+          expect(cfg.promptSchemes[1].mode, PromptMode.fixed);
+        } else {
+          expect(keyIn(1, 'prompt-scheme-mode-random'), findsOneWidget);
+          expect(keyIn(1, 'prompt-scheme-mode-fixed'), findsOneWidget);
+          await tapAndSettle(tester, keyIn(1, 'prompt-scheme-mode-fixed'));
+          expect(cfg.promptSchemes[1].mode, PromptMode.fixed);
+        }
+        expect(tester.takeException(), isNull);
+
+        // Scroll imported card clearly above the floating buttons, activate & expand it, and verify zero overflow + readable title + clickable controls!
+        final scrollable = find.byType(Scrollable).first;
+        await tester.scrollUntilVisible(
+          find.byKey(const Key('imported-fixed-header')),
+          400,
+          scrollable: scrollable,
+        );
+        final scrollPos = tester.state<ScrollableState>(scrollable).position;
+        scrollPos.jumpTo(scrollPos.maxScrollExtent);
+        await tester.pumpAndSettle();
+        await tapAndSettle(
+          tester,
+          find.byKey(const Key('imported-fixed-active-switch')),
+        );
+        await tapAndSettle(
+          tester,
+          find.byKey(const Key('imported-fixed-expand')),
+        );
+        expect(cfg.usingImportedFixedProfile, isTrue);
+        expect(
+          tester.takeException(),
+          isNull,
+          reason: 'Active expanded imported card overflow at $c',
+        );
+
+        await tester.ensureVisible(
+          find.byKey(const Key('imported-fixed-header')),
+        );
+        await tester.pumpAndSettle();
+        final dict =
+            c.locale.languageCode == 'zh' ? zhTranslations : translations;
+        final titleText = dict['prompt_scheme_imported_fixed_title'] as String;
+        final titleFinder = find.descendant(
+          of: find.byKey(const Key('imported-fixed-header')),
+          matching: find.text(titleText),
+        );
+        expect(titleFinder, findsOneWidget);
+        expect(tester.getSize(titleFinder).width, greaterThan(40));
+
+        await tapAndSettle(
+          tester,
+          find.byKey(const Key('imported-fixed-save-as-scheme')),
+        );
+        expect(cfg.promptSchemes, hasLength(3));
+        expect(tester.takeException(), isNull);
+      }
+    });
   });
+
+  group('ConfigPageViewmodel view-state hygiene & imported fixed state', () {
+    setUp(() async {
+      await GetIt.instance.reset();
+      GetIt.instance.registerSingleton(CommandStatus());
+      GetIt.instance.registerSingleton(NavigationRequest());
+    });
+
+    tearDown(() async => GetIt.instance.reset());
+
+    test(
+        'initial sync expands only imported fixed when active, otherwise only current scheme',
+        () {
+      final configRandom = _fiveTargetConfig();
+      GetIt.instance.registerSingleton(configRandom);
+      final vmRandom = ConfigPageViewmodel();
+      vmRandom.syncPromptSchemeViewState();
+      expect(vmRandom.isPromptSchemeExpanded(configRandom.promptSchemes[0]),
+          isTrue);
+      expect(vmRandom.isPromptSchemeExpanded(configRandom.promptSchemes[1]),
+          isFalse);
+      expect(vmRandom.isImportedFixedExpanded, isFalse);
+
+      GetIt.instance.unregister<PayloadConfig>();
+      final configImported = _fiveTargetConfig()
+        ..activateImportedFixedProfile();
+      GetIt.instance.registerSingleton(configImported);
+      final vmImported = ConfigPageViewmodel();
+      vmImported.syncPromptSchemeViewState();
+      expect(vmImported.isPromptSchemeExpanded(configImported.promptSchemes[0]),
+          isFalse);
+      expect(vmImported.isPromptSchemeExpanded(configImported.promptSchemes[1]),
+          isFalse);
+      expect(vmImported.isImportedFixedExpanded, isTrue);
+    });
+
+    test(
+        'switching ConfigService.currentUuid resets view state even with identical scheme names, while same-UUID reload & rename preserve open cards',
+        () {
+      final config = PayloadConfig.fromJson(_legacyJson()); // single '方案 1'
+      final store = _RecordingConfigService()..currentUuid = 'uuid-a';
+      GetIt.instance.registerSingleton<PayloadConfig>(config);
+      GetIt.instance.registerSingleton<ConfigService>(store);
+
+      final vm = ConfigPageViewmodel();
+      vm.syncPromptSchemeViewState();
+      expect(vm.isPromptSchemeExpanded(config.promptSchemes[0]), isTrue);
+      vm.setSelectedTab(config.promptSchemes[0], 1);
+      vm.toggleImportedFixedExpanded();
+      vm.setSelectedImportedFixedTab(1);
+      expect(vm.selectedTab(config.promptSchemes[0]), 1);
+      expect(vm.isImportedFixedExpanded, isTrue);
+      expect(vm.importedFixedTab, 1);
+
+      // Same UUID reload (e.g. Agent update_config): preserves open cards & tabs!
+      config.loadJson(jsonDecode(jsonEncode(config.toJson())));
+      vm.syncPromptSchemeViewState();
+      expect(vm.isPromptSchemeExpanded(config.promptSchemes[0]), isTrue);
+      expect(vm.selectedTab(config.promptSchemes[0]), 1);
+      expect(vm.isImportedFixedExpanded, isTrue);
+      expect(vm.importedFixedTab, 1);
+
+      // External single-scheme rename preserves expansion & tab by identity!
+      config.renamePromptScheme(0, 'Renamed Externally');
+      vm.syncPromptSchemeViewState();
+      expect(vm.isPromptSchemeExpanded(config.promptSchemes[0]), isTrue);
+      expect(vm.selectedTab(config.promptSchemes[0]), 1);
+
+      // Switching to a different saved config with the exact same scheme name ('方案 1') resets view state!
+      store.currentUuid = 'uuid-b';
+      config.loadJson(_legacyJson());
+      vm.syncPromptSchemeViewState();
+      expect(vm.isPromptSchemeExpanded(config.promptSchemes[0]), isTrue);
+      expect(vm.selectedTab(config.promptSchemes[0]), 0);
+      expect(vm.isImportedFixedExpanded, isFalse);
+      expect(vm.importedFixedTab, 0);
+      expect(vm.consumePendingImportedFixedScroll(), isFalse);
+    });
+
+    test(
+        'live importedFixedRevision bump expands and requests one-shot scroll even if manually collapsed on importedFixed, while random-mode loadJson does not',
+        () {
+      final config = _fiveTargetConfig();
+      final store = _RecordingConfigService()..currentUuid = 'uuid-a';
+      GetIt.instance.registerSingleton<PayloadConfig>(config);
+      GetIt.instance.registerSingleton<ConfigService>(store);
+
+      final vm = ConfigPageViewmodel();
+      vm.syncPromptSchemeViewState();
+      expect(vm.isImportedFixedExpanded, isFalse);
+      expect(vm.consumePendingImportedFixedScroll(), isFalse);
+
+      // Random-mode in-config loadJson bumps revision internally, must NOT expand/scroll imported card.
+      config.loadJson(jsonDecode(jsonEncode(config.toJson())));
+      vm.syncPromptSchemeViewState();
+      expect(vm.isImportedFixedExpanded, isFalse);
+      expect(vm.consumePendingImportedFixedScroll(), isFalse);
+
+      // Metadata import sets usingImportedFixedProfile = true & bumps revision -> auto-expand + scroll.
+      config.importMetadataToFixedProfile(
+        const {'steps': 25},
+        prompt: 'FIRST_IMPORT',
+        model: 'nai-diffusion-5-full',
+      );
+      vm.syncPromptSchemeViewState();
+      expect(vm.isImportedFixedExpanded, isTrue);
+      expect(vm.consumePendingImportedFixedScroll(), isTrue);
+      expect(vm.consumePendingImportedFixedScroll(), isFalse);
+
+      // User manually collapses while still on importedFixed.
+      vm.toggleImportedFixedExpanded();
+      expect(vm.isImportedFixedExpanded, isFalse);
+
+      // Repeat / same-text import re-expands and raises scroll request again!
+      config.importMetadataToFixedProfile(
+        const {'steps': 25},
+        prompt: 'FIRST_IMPORT',
+        model: 'nai-diffusion-5-full',
+      );
+      vm.syncPromptSchemeViewState();
+      expect(vm.isImportedFixedExpanded, isTrue);
+      expect(vm.consumePendingImportedFixedScroll(), isTrue);
+      expect(vm.consumePendingImportedFixedScroll(), isFalse);
+    });
+
+    testWidgets(
+        'view-only actions never save config, while mutating actions guard generation lock and save',
+        (tester) async {
+      final config = _fiveTargetConfig();
+      final store = _RecordingConfigService()..currentUuid = 'uuid-a';
+      GetIt.instance.registerSingleton<PayloadConfig>(config);
+      GetIt.instance.registerSingleton<ConfigService>(store);
+
+      final vm = ConfigPageViewmodel();
+      vm.syncPromptSchemeViewState();
+
+      // View-only actions must never trigger saveConfig.
+      vm.togglePromptSchemeExpanded(config.promptSchemes[1]);
+      vm.setSelectedTab(config.promptSchemes[1], 1);
+      vm.toggleImportedFixedExpanded();
+      vm.setSelectedImportedFixedTab(1);
+      await tester.pump();
+      await tester.pump();
+      expect(store.saveCount, 0);
+
+      // Mutating actions succeed and save when idle.
+      vm.setPromptSchemeMode(1, PromptMode.random);
+      await tester.pump();
+      expect(config.promptSchemes[1].mode, PromptMode.random);
+      expect(store.saveCount, 1);
+
+      vm.activateImportedFixedProfile();
+      await tester.pump();
+      expect(config.usingImportedFixedProfile, isTrue);
+      expect(store.saveCount, 2);
+
+      final created = vm.saveImportedFixedAsScheme('Saved From Imported');
+      await tester.pump();
+      expect(created, 'Saved From Imported');
+      expect(config.promptSchemes.last.name, 'Saved From Imported');
+      expect(config.promptSchemes.last.mode, PromptMode.fixed);
+      expect(store.saveCount, 3);
+
+      // Mutating actions are blocked during generation.
+      GetIt.instance<CommandStatus>().isGenerationActive.value = true;
+      vm.setPromptSchemeMode(0, PromptMode.fixed);
+      vm.activatePromptScheme(0);
+      final lockedSave = vm.saveImportedFixedAsScheme('Blocked');
+      await tester.pump();
+      expect(lockedSave, isNull);
+      expect(config.promptSchemes[0].mode, PromptMode.random);
+      expect(config.usingImportedFixedProfile, isTrue);
+      expect(store.saveCount, 3);
+    });
+  });
+}
+
+class _RecordingConfigService extends ConfigService {
+  int saveCount = 0;
+
+  @override
+  Future<void> saveConfig(Map<String, dynamic> jsonData) async {
+    saveCount++;
+  }
 }

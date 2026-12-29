@@ -23,13 +23,16 @@ class PromptModeSwitchButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final fixed = payloadConfig.promptMode == PromptMode.fixed;
-    final label = context.tr(
-      fixed ? 'prompt_mode_fixed' : 'prompt_mode_random',
-    );
     return ListenableBuilder(
-      listenable: generationBusyListenable(generation: generationViewmodel),
+      listenable: Listenable.merge([
+        payloadConfig,
+        generationBusyListenable(generation: generationViewmodel),
+      ]),
       builder: (context, _) {
+        final fixed = payloadConfig.promptMode == PromptMode.fixed;
+        final label = context.tr(
+          fixed ? 'prompt_mode_fixed' : 'prompt_mode_random',
+        );
         final locked = isGenerationBusy(generation: generationViewmodel);
         return FloatingActionButton.extended(
           key: const Key('prompt-mode-switch'),
@@ -81,7 +84,40 @@ Future<void> showPromptModeSwitchDialog(
   }
 
   var doNotAskAgain = false;
-  final currentFixed = payloadConfig.promptMode == PromptMode.fixed;
+  final target = payloadConfig.generationTarget;
+  final schemeName = payloadConfig.currentPromptScheme.name;
+  final currentText = switch (target) {
+    GenerationTarget.importedFixed =>
+      context.tr('prompt_mode_current_imported'),
+    GenerationTarget.schemeFixed => context.tr(
+        'prompt_mode_current_scheme',
+        namedArgs: {
+          'name': schemeName,
+          'mode': context.tr('prompt_mode_fixed'),
+        },
+      ),
+    GenerationTarget.schemeRandom => context.tr(
+        'prompt_mode_current_scheme',
+        namedArgs: {
+          'name': schemeName,
+          'mode': context.tr('prompt_mode_random'),
+        },
+      ),
+  };
+  final effectText = switch (target) {
+    GenerationTarget.importedFixed => context.tr(
+        'prompt_mode_switch_imported_to_random_effect',
+        namedArgs: {'name': schemeName},
+      ),
+    GenerationTarget.schemeFixed => context.tr(
+        'prompt_mode_switch_scheme_to_random_effect',
+        namedArgs: {'name': schemeName},
+      ),
+    GenerationTarget.schemeRandom => context.tr(
+        'prompt_mode_switch_scheme_to_fixed_effect',
+        namedArgs: {'name': schemeName},
+      ),
+  };
   final confirmed = await showDialog<bool>(
     context: context,
     builder: (dialogContext) => StatefulBuilder(
@@ -97,26 +133,9 @@ Future<void> showPromptModeSwitchDialog(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(
-                    context.tr(
-                      'prompt_mode_current',
-                      namedArgs: {
-                        'mode': context.tr(
-                          currentFixed
-                              ? 'prompt_mode_fixed'
-                              : 'prompt_mode_random',
-                        ),
-                      },
-                    ),
-                  ),
+                  Text(currentText),
                   const SizedBox(height: 12),
-                  Text(
-                    context.tr(
-                      currentFixed
-                          ? 'prompt_mode_switch_to_random_effect'
-                          : 'prompt_mode_switch_to_fixed_effect',
-                    ),
-                  ),
+                  Text(effectText),
                   const SizedBox(height: 12),
                   Row(
                     crossAxisAlignment: CrossAxisAlignment.start,

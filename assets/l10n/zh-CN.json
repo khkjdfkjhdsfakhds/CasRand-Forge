@@ -734,5 +734,18 @@
     "prompt_scheme_activate": "设为生效方案",
     "prompt_scheme_more": "更多操作",
     "prompt_scheme_delete_active_note": "这是当前生效的方案，删除后相邻的方案将生效。",
-    "prompt_scheme_locked_generating": "生成进行中，不能修改方案"
+    "prompt_scheme_locked_generating": "生成进行中，不能修改方案",
+    "prompt_scheme_mode_random_short": "随机",
+    "prompt_scheme_mode_fixed_short": "固定",
+    "prompt_scheme_mode_switch_tooltip": "切换本方案的提示词模式（随机 / 固定）",
+    "prompt_scheme_imported_fixed_title": "独立固定提示词（导入区）",
+    "prompt_scheme_imported_fixed_hint": "图片元数据导入、Enhance 与 Director Tools 会写入此处，不覆盖任何用户方案。",
+    "prompt_scheme_save_as_scheme": "另存为方案",
+    "prompt_scheme_save_imported_saved": "已另存为新方案“{name}”",
+    "prompt_scheme_imported_active_hint": "当前生成使用导入区。打开任意用户方案即可切换",
+    "prompt_mode_current_scheme": "当前方案：“{name}”（{mode}）",
+    "prompt_mode_current_imported": "当前目标：独立固定提示词（导入区）",
+    "prompt_mode_switch_scheme_to_fixed_effect": "切换后，方案“{name}”会使用它自己的固定提示词与固定生成参数；其他方案的当前模式不会改变。",
+    "prompt_mode_switch_scheme_to_random_effect": "切换后，方案“{name}”会恢复使用它自己的随机级联提示词与生成参数；其他方案的当前模式不会改变。",
+    "prompt_mode_switch_imported_to_random_effect": "切换后，将离开独立固定提示词（导入区），切回方案“{name}”的随机提示词模式；其他方案的当前模式不会改变。"
 }

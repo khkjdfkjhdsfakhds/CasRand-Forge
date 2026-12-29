@@ -734,5 +734,18 @@
     "prompt_scheme_activate": "Make this the active scheme",
     "prompt_scheme_more": "More actions",
     "prompt_scheme_delete_active_note": "This is the active scheme. A neighboring scheme will become active.",
-    "prompt_scheme_locked_generating": "Schemes cannot be changed during generation"
+    "prompt_scheme_locked_generating": "Schemes cannot be changed during generation",
+    "prompt_scheme_mode_random_short": "Random",
+    "prompt_scheme_mode_fixed_short": "Fixed",
+    "prompt_scheme_mode_switch_tooltip": "Switch this scheme between Random and Fixed",
+    "prompt_scheme_imported_fixed_title": "Imported Fixed Prompt",
+    "prompt_scheme_imported_fixed_hint": "Image metadata imports, Enhance, and Director Tools write here without overwriting user schemes.",
+    "prompt_scheme_save_as_scheme": "Save as scheme",
+    "prompt_scheme_save_imported_saved": "Saved as new scheme “{name}”",
+    "prompt_scheme_imported_active_hint": "Generation uses this imported area. Turn on any scheme to switch",
+    "prompt_mode_current_scheme": "Current scheme: “{name}” ({mode})",
+    "prompt_mode_current_imported": "Current target: Imported Fixed Prompt",
+    "prompt_mode_switch_scheme_to_fixed_effect": "After switching, scheme “{name}” will use its own fixed prompts and parameters. Other schemes keep their current modes.",
+    "prompt_mode_switch_scheme_to_random_effect": "After switching, scheme “{name}” will return to its random cascade prompts and parameters. Other schemes keep their current modes.",
+    "prompt_mode_switch_imported_to_random_effect": "After switching, generation will leave the Imported Fixed Prompt area and return to scheme “{name}” in random mode. Other schemes keep their current modes."
 }

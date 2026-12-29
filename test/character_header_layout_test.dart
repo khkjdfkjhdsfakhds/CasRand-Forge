@@ -335,7 +335,9 @@ void main() {
     final restored = PayloadConfig.fromJson(config.toJson());
     expect(restored.randomProfile.characterConfigList.single.name, '中文角色');
     expect(
-        restored.fixedProfile.characterConfigList.single.name, 'Fixed label');
+        restored
+            .currentPromptScheme.fixedProfile.characterConfigList.single.name,
+        'Fixed label');
     vm.removeCharacter(0);
     vm.addCharacter();
     await tester.pumpAndSettle();
