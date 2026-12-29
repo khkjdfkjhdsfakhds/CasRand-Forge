@@ -747,5 +747,6 @@
     "prompt_mode_current_imported": "Current target: Imported Fixed Prompt",
     "prompt_mode_switch_scheme_to_fixed_effect": "After switching, scheme “{name}” will use its own fixed prompts and parameters. Other schemes keep their current modes.",
     "prompt_mode_switch_scheme_to_random_effect": "After switching, scheme “{name}” will return to its random cascade prompts and parameters. Other schemes keep their current modes.",
-    "prompt_mode_switch_imported_to_random_effect": "After switching, generation will leave the Imported Fixed Prompt area and return to scheme “{name}” in random mode. Other schemes keep their current modes."
+    "prompt_mode_switch_imported_to_random_effect": "After switching, generation will leave the Imported Fixed Prompt area and return to scheme “{name}” in random mode. Other schemes keep their current modes.",
+    "prompt_mode_target_changed": "The active scheme or mode changed before confirming. Reopen to switch."
 }

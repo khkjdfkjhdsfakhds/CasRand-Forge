@@ -65,6 +65,8 @@ class ConfigPageViewmodel extends ChangeNotifier {
     return true;
   }
 
+  String? get currentConfigUuid => _readConfigUuid();
+
   String? _readConfigUuid() {
     if (!GetIt.I.isRegistered<ConfigService>()) return null;
     try {
@@ -174,22 +176,25 @@ class ConfigPageViewmodel extends ChangeNotifier {
   // ---------------------------------------------------------------------------
   // Scheme list and target changes
 
-  void activatePromptScheme(int index) {
-    if (!canChangePromptSchemes) return;
-    payloadConfig.selectPromptScheme(index);
+  bool activatePromptScheme(int index) {
+    if (!canChangePromptSchemes) return false;
+    if (!payloadConfig.selectPromptScheme(index)) return false;
     _saveAfterFrame();
+    return true;
   }
 
-  void setPromptSchemeMode(int index, PromptMode mode) {
-    if (!canChangePromptSchemes) return;
-    payloadConfig.setPromptSchemeMode(index, mode);
+  bool setPromptSchemeMode(int index, PromptMode mode) {
+    if (!canChangePromptSchemes) return false;
+    if (!payloadConfig.setPromptSchemeMode(index, mode)) return false;
     _saveAfterFrame();
+    return true;
   }
 
-  void activateImportedFixedProfile() {
-    if (!canChangePromptSchemes) return;
-    payloadConfig.activateImportedFixedProfile();
+  bool activateImportedFixedProfile() {
+    if (!canChangePromptSchemes) return false;
+    if (!payloadConfig.activateImportedFixedProfile()) return false;
     _saveAfterFrame();
+    return true;
   }
 
   /// Appends a copy of the active scheme, collapsed and not yet active.
@@ -208,11 +213,11 @@ class ConfigPageViewmodel extends ChangeNotifier {
     return payloadConfig.promptSchemes.last.name;
   }
 
-  void renamePromptScheme(int index, String name) {
-    if (!canChangePromptSchemes) return;
+  bool renamePromptScheme(int index, String name) {
+    if (!canChangePromptSchemes) return false;
     final scheme = payloadConfig.promptSchemes[index];
     final previous = scheme.name;
-    payloadConfig.renamePromptScheme(index, name);
+    if (!payloadConfig.renamePromptScheme(index, name)) return false;
     final renamed = scheme.name;
     if (_expandedNames?.remove(previous) ?? false) {
       _expandedNames!.add(renamed);
@@ -225,12 +230,14 @@ class ConfigPageViewmodel extends ChangeNotifier {
     }
     _lastNameByScheme[scheme] = renamed;
     _saveAfterFrame();
+    return true;
   }
 
-  void movePromptScheme(int from, int to) {
-    if (!canChangePromptSchemes) return;
-    payloadConfig.movePromptScheme(from, to);
+  bool movePromptScheme(int from, int to) {
+    if (!canChangePromptSchemes) return false;
+    if (!payloadConfig.movePromptScheme(from, to)) return false;
     _saveAfterFrame();
+    return true;
   }
 
   bool deletePromptScheme(int index) {

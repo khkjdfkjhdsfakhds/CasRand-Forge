@@ -207,7 +207,7 @@ void main() {
           'heapAfter': memory.heapUsage,
           'externalAfter': memory.externalUsage
         }));
-    payload.settings.generationCount = 1;
+    payload.generationCount = 1;
     vm.startGeneration();
     await waitBatch(status);
     await svc.getAllocationProfile(isolate, gc: true);

@@ -55,7 +55,7 @@ class InfoCard extends StatelessWidget {
                 : Text(commandStatus.tokenLabelFor(command)!),
             title: Text(commandStatus.requestingLabel(
               command,
-              configuredTotal: settings.generationCount,
+              configuredTotal: GetIt.I<PayloadConfig>().generationCount,
             )),
           );
         } else {

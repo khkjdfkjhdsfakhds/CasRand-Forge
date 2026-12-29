@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import 'package:easy_localization/easy_localization.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:get_it/get_it.dart';
 import 'package:nai_casrand/data/models/generation_profile.dart';
 import 'package:nai_casrand/ui/config_page/view_models/config_page_viewmodel.dart';
@@ -14,6 +15,20 @@ import 'package:nai_casrand/ui/parameters_config/view_models/parameters_config_v
 import 'package:nai_casrand/ui/parameters_config/widgets/parameters_conifg_view.dart';
 import 'package:nai_casrand/ui/prompt_tab/view_models/prompt_tab_viewmodel.dart';
 import 'package:nai_casrand/ui/prompt_tab/widgets/prompt_tab_view.dart';
+
+/// Card inner width threshold switching header actions and mode segmented pills
+/// to compact layout. With 8 px horizontal padding on each side of the list,
+/// 520 px card width corresponds to a 536 px viewport width.
+const double _compactCardWidthBreakpoint = 520.0;
+
+/// Card inner width threshold switching header actions (move/delete/save-as)
+/// into compact controls so the title and active badge keep readable room.
+const double _compactActionButtonsCardWidth = 600.0;
+
+/// Narrow phone card inner width threshold below which the card header wraps
+/// action controls onto a second row so the title and active badge stay
+/// readable without truncation even under enlarged text scaling.
+const double _twoRowPhoneHeaderCardWidth = 440.0;
 
 /// Every user prompt scheme and the dedicated imported fixed-prompt area as
 /// cards. Expanding a card only shows it for viewing and editing; the active
@@ -30,31 +45,73 @@ class PromptSchemeListView extends StatefulWidget {
 class _PromptSchemeListViewState extends State<PromptSchemeListView> {
   final ScrollController _scrollController = ScrollController();
   final GlobalKey _importedCardKey = GlobalKey();
-  bool _scrollRevealScheduled = false;
+  int _scrollRevealToken = 0;
+  bool _hasActiveReveal = false;
+  String? _revealConfigUuid;
+  int? _revealRevision;
 
   @override
   void dispose() {
+    _cancelScrollReveal();
     _scrollController.dispose();
     super.dispose();
   }
 
-  void _scheduleScrollToImportedCard({int attempts = 0}) {
-    if (_scrollRevealScheduled && attempts == 0) return;
-    _scrollRevealScheduled = true;
+  void _cancelScrollReveal() {
+    _scrollRevealToken++;
+    _hasActiveReveal = false;
+    _revealConfigUuid = null;
+    _revealRevision = null;
+  }
+
+  void _scheduleScrollToImportedCard({
+    required String? configUuid,
+    required int revision,
+    int? token,
+    int attempts = 0,
+    int stalledFrames = 0,
+    double? prevMaxExtent,
+  }) {
+    final activeToken = token ?? ++_scrollRevealToken;
+    if (token == null) {
+      _hasActiveReveal = true;
+      _revealConfigUuid = configUuid;
+      _revealRevision = revision;
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) {
-        _scrollRevealScheduled = false;
+      if (!mounted || !_hasActiveReveal || activeToken != _scrollRevealToken) {
+        return;
+      }
+      final viewmodel = widget.viewmodel;
+      if (viewmodel.currentConfigUuid != _revealConfigUuid ||
+          viewmodel.payloadConfig.importedFixedRevision != _revealRevision ||
+          !viewmodel.payloadConfig.usingImportedFixedProfile) {
+        _cancelScrollReveal();
         return;
       }
       final cardContext = _importedCardKey.currentContext;
       if (cardContext != null && cardContext.mounted) {
-        _scrollRevealScheduled = false;
         final renderBox = cardContext.findRenderObject() as RenderBox?;
+        if (renderBox == null || !renderBox.hasSize) {
+          if (attempts >= 64) {
+            _cancelScrollReveal();
+            return;
+          }
+          _scheduleScrollToImportedCard(
+            configUuid: configUuid,
+            revision: revision,
+            token: activeToken,
+            attempts: attempts + 1,
+            stalledFrames: stalledFrames,
+            prevMaxExtent: prevMaxExtent,
+          );
+          return;
+        }
+        _cancelScrollReveal();
         final scrollable = Scrollable.maybeOf(cardContext);
         final viewportHeight =
             scrollable?.position.viewportDimension ?? double.infinity;
-        final tallerThanViewport =
-            renderBox != null && renderBox.size.height > viewportHeight;
+        final tallerThanViewport = renderBox.size.height > viewportHeight;
         Scrollable.ensureVisible(
           cardContext,
           duration: const Duration(milliseconds: 250),
@@ -66,15 +123,58 @@ class _PromptSchemeListViewState extends State<PromptSchemeListView> {
         );
         return;
       }
-      if (!_scrollController.hasClients || attempts >= 8) {
-        _scrollRevealScheduled = false;
+      if (!_scrollController.hasClients) {
+        if (stalledFrames >= 4 || attempts >= 64) {
+          _cancelScrollReveal();
+          return;
+        }
+        _scheduleScrollToImportedCard(
+          configUuid: configUuid,
+          revision: revision,
+          token: activeToken,
+          attempts: attempts + 1,
+          stalledFrames: stalledFrames + 1,
+          prevMaxExtent: prevMaxExtent,
+        );
         return;
       }
-      final maxExtent = _scrollController.position.maxScrollExtent;
-      if (_scrollController.offset < maxExtent) {
+      final position = _scrollController.position;
+      if (!position.hasContentDimensions) {
+        if (stalledFrames >= 8 || attempts >= 64) {
+          _cancelScrollReveal();
+          return;
+        }
+        _scheduleScrollToImportedCard(
+          configUuid: configUuid,
+          revision: revision,
+          token: activeToken,
+          attempts: attempts + 1,
+          stalledFrames: stalledFrames + 1,
+          prevMaxExtent: prevMaxExtent,
+        );
+        return;
+      }
+      final maxExtent = position.maxScrollExtent;
+      final offset = _scrollController.offset;
+      final madeProgress = prevMaxExtent == null ||
+          maxExtent > prevMaxExtent + 0.5 ||
+          offset < maxExtent - 0.5;
+      if (offset < maxExtent) {
         _scrollController.jumpTo(maxExtent);
       }
-      _scheduleScrollToImportedCard(attempts: attempts + 1);
+      final nextStalled = madeProgress ? 0 : stalledFrames + 1;
+      if (nextStalled >= 3 || attempts >= 64) {
+        _cancelScrollReveal();
+        return;
+      }
+      _scheduleScrollToImportedCard(
+        configUuid: configUuid,
+        revision: revision,
+        token: activeToken,
+        attempts: attempts + 1,
+        stalledFrames: nextStalled,
+        prevMaxExtent: maxExtent,
+      );
     });
   }
 
@@ -89,73 +189,98 @@ class _PromptSchemeListViewState extends State<PromptSchemeListView> {
           listenable: viewmodel.promptSchemeChanges,
           builder: (context, _) {
             viewmodel.syncPromptSchemeViewState();
-            if (viewmodel.consumePendingImportedFixedScroll()) {
-              _scheduleScrollToImportedCard();
-            }
             final config = viewmodel.payloadConfig;
+            final currentUuid = viewmodel.currentConfigUuid;
+            final revision = config.importedFixedRevision;
+            if (viewmodel.consumePendingImportedFixedScroll()) {
+              _scheduleScrollToImportedCard(
+                configUuid: currentUuid,
+                revision: revision,
+              );
+            } else if (_hasActiveReveal &&
+                (_revealConfigUuid != currentUuid ||
+                    _revealRevision != revision ||
+                    !config.usingImportedFixedProfile)) {
+              _cancelScrollReveal();
+            }
             final schemes = config.promptSchemes;
-            return ListView.builder(
-              key: const PageStorageKey('prompt-scheme-list'),
-              controller: _scrollController,
-              padding: const EdgeInsets.fromLTRB(8, 8, 8, 232),
-              itemCount: schemes.length + 3,
-              findChildIndexCallback: (key) {
-                if (key is ObjectKey) {
-                  final index = schemes.indexWhere(
-                    (scheme) => identical(scheme.profile, key.value),
-                  );
-                  return index < 0 ? null : index;
+            return NotificationListener<ScrollNotification>(
+              onNotification: (notification) {
+                if (!_hasActiveReveal) return false;
+                if (notification is ScrollStartNotification &&
+                    notification.dragDetails != null) {
+                  _cancelScrollReveal();
+                } else if (notification is UserScrollNotification &&
+                    notification.direction != ScrollDirection.idle) {
+                  _cancelScrollReveal();
                 }
-                if (key == const ValueKey<String>('prompt-scheme-add-item')) {
-                  return schemes.length;
-                }
-                if (key ==
-                    const ValueKey<String>('prompt-scheme-imported-divider')) {
-                  return schemes.length + 1;
-                }
-                if (key == const ValueKey<String>('imported-fixed-card-item')) {
-                  return schemes.length + 2;
-                }
-                return null;
+                return false;
               },
-              itemBuilder: (context, index) {
-                if (index == schemes.length) {
-                  return _NewSchemeButton(
-                    key: const ValueKey<String>('prompt-scheme-add-item'),
-                    viewmodel: viewmodel,
-                  );
-                }
-                if (index == schemes.length + 1) {
-                  return const _ImportedFixedDivider(
-                    key: ValueKey<String>('prompt-scheme-imported-divider'),
-                  );
-                }
-                if (index == schemes.length + 2) {
-                  return KeyedSubtree(
-                    key: const ValueKey<String>('imported-fixed-card-item'),
-                    child: _ImportedFixedSchemeCard(
-                      cardKey: _importedCardKey,
+              child: ListView.builder(
+                key: const PageStorageKey('prompt-scheme-list'),
+                controller: _scrollController,
+                padding: const EdgeInsets.fromLTRB(8, 8, 8, 232),
+                itemCount: schemes.length + 3,
+                findChildIndexCallback: (key) {
+                  if (key is ObjectKey) {
+                    final index = schemes.indexWhere(
+                      (scheme) => identical(scheme.profile, key.value),
+                    );
+                    return index < 0 ? null : index;
+                  }
+                  if (key == const ValueKey<String>('prompt-scheme-add-item')) {
+                    return schemes.length;
+                  }
+                  if (key ==
+                      const ValueKey<String>(
+                          'prompt-scheme-imported-divider')) {
+                    return schemes.length + 1;
+                  }
+                  if (key ==
+                      const ValueKey<String>('imported-fixed-card-item')) {
+                    return schemes.length + 2;
+                  }
+                  return null;
+                },
+                itemBuilder: (context, index) {
+                  if (index == schemes.length) {
+                    return _NewSchemeButton(
+                      key: const ValueKey<String>('prompt-scheme-add-item'),
                       viewmodel: viewmodel,
-                      isActive: config.usingImportedFixedProfile,
-                      isExpanded: viewmodel.isImportedFixedExpanded,
-                      canChange: viewmodel.canChangePromptSchemes,
-                    ),
+                    );
+                  }
+                  if (index == schemes.length + 1) {
+                    return const _ImportedFixedDivider(
+                      key: ValueKey<String>('prompt-scheme-imported-divider'),
+                    );
+                  }
+                  if (index == schemes.length + 2) {
+                    return KeyedSubtree(
+                      key: const ValueKey<String>('imported-fixed-card-item'),
+                      child: _ImportedFixedSchemeCard(
+                        cardKey: _importedCardKey,
+                        viewmodel: viewmodel,
+                        isActive: config.usingImportedFixedProfile,
+                        isExpanded: viewmodel.isImportedFixedExpanded,
+                        canChange: viewmodel.canChangePromptSchemes,
+                      ),
+                    );
+                  }
+                  final scheme = schemes[index];
+                  return _PromptSchemeCard(
+                    key: ObjectKey(scheme.profile),
+                    viewmodel: viewmodel,
+                    scheme: scheme,
+                    index: index,
+                    isLast: index == schemes.length - 1,
+                    isActive: !config.usingImportedFixedProfile &&
+                        index == config.currentPromptSchemeIndex,
+                    isExpanded: viewmodel.isPromptSchemeExpanded(scheme),
+                    canChange: viewmodel.canChangePromptSchemes,
+                    canDelete: viewmodel.canDeletePromptScheme,
                   );
-                }
-                final scheme = schemes[index];
-                return _PromptSchemeCard(
-                  key: ObjectKey(scheme.profile),
-                  viewmodel: viewmodel,
-                  scheme: scheme,
-                  index: index,
-                  isLast: index == schemes.length - 1,
-                  isActive: !config.usingImportedFixedProfile &&
-                      index == config.currentPromptSchemeIndex,
-                  isExpanded: viewmodel.isPromptSchemeExpanded(scheme),
-                  canChange: viewmodel.canChangePromptSchemes,
-                  canDelete: viewmodel.canDeletePromptScheme,
-                );
-              },
+                },
+              ),
             );
           },
         ),
@@ -445,12 +570,28 @@ class _PromptSchemeCardState extends State<_PromptSchemeCard>
       showGenerationLockedError(context);
       return;
     }
+    final targetScheme = widget.scheme;
+    final initialUuid = widget.viewmodel.currentConfigUuid;
+    int targetIndex() {
+      if (widget.viewmodel.currentConfigUuid != initialUuid) return -1;
+      return widget.viewmodel.payloadConfig.promptSchemes.indexWhere(
+        (s) => identical(s, targetScheme),
+      );
+    }
+
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => ListenableBuilder(
-        listenable: generationBusyListenable(),
+        listenable: Listenable.merge([
+          generationBusyListenable(),
+          widget.viewmodel.promptSchemeChanges,
+        ]),
         builder: (dialogContext, _) {
           final locked = isGenerationBusy();
+          final liveIndex = targetIndex();
+          final canDeleteNow = liveIndex >= 0 &&
+              widget.viewmodel.payloadConfig.promptSchemes.length > 1;
+          final targetChanged = !canDeleteNow;
           return AlertDialog(
             title: Text(dialogContext.tr('prompt_scheme_delete')),
             content: ConstrainedBox(
@@ -462,7 +603,7 @@ class _PromptSchemeCardState extends State<_PromptSchemeCard>
                   Text([
                     dialogContext.tr(
                       'prompt_scheme_delete_confirm',
-                      namedArgs: {'name': widget.scheme.name},
+                      namedArgs: {'name': targetScheme.name},
                     ),
                     if (widget.isActive)
                       dialogContext.tr('prompt_scheme_delete_active_note'),
@@ -471,6 +612,14 @@ class _PromptSchemeCardState extends State<_PromptSchemeCard>
                     const SizedBox(height: 12),
                     Text(
                       dialogContext.tr('prompt_scheme_locked_generating'),
+                      style: TextStyle(
+                        color: Theme.of(dialogContext).colorScheme.error,
+                      ),
+                    ),
+                  ] else if (targetChanged) ...[
+                    const SizedBox(height: 12),
+                    Text(
+                      dialogContext.tr('prompt_mode_target_changed'),
                       style: TextStyle(
                         color: Theme.of(dialogContext).colorScheme.error,
                       ),
@@ -486,16 +635,22 @@ class _PromptSchemeCardState extends State<_PromptSchemeCard>
               ),
               Tooltip(
                 message: dialogContext.tr(
-                  locked ? 'prompt_scheme_locked_generating' : 'delete',
+                  locked
+                      ? 'prompt_scheme_locked_generating'
+                      : targetChanged
+                          ? 'prompt_mode_target_changed'
+                          : 'delete',
                 ),
                 child: FilledButton(
                   key: const Key('prompt-scheme-delete-confirm'),
-                  onPressed: locked
+                  onPressed: (locked || targetChanged)
                       ? null
                       : () {
-                          if (isGenerationBusy()) {
+                          if (isGenerationBusy() || targetIndex() < 0) {
                             Navigator.of(dialogContext).pop(false);
-                            if (mounted) showGenerationLockedError(context);
+                            if (mounted) {
+                              showGenerationLockedError(context);
+                            }
                             return;
                           }
                           Navigator.of(dialogContext).pop(true);
@@ -513,7 +668,12 @@ class _PromptSchemeCardState extends State<_PromptSchemeCard>
       showGenerationLockedError(context);
       return;
     }
-    widget.viewmodel.deletePromptScheme(widget.index);
+    final liveIndex = targetIndex();
+    if (liveIndex < 0 ||
+        widget.viewmodel.payloadConfig.promptSchemes.length <= 1) {
+      return;
+    }
+    widget.viewmodel.deletePromptScheme(liveIndex);
   }
 
   VoidCallback? get _moveUp => widget.canChange && widget.index > 0
@@ -571,77 +731,121 @@ class _PromptSchemeCardState extends State<_PromptSchemeCard>
         onTap: _toggleExpanded,
         child: LayoutBuilder(
           builder: (context, constraints) {
-            final compact = constraints.maxWidth < 520;
+            final compactMode =
+                constraints.maxWidth < _compactCardWidthBreakpoint;
+            final compactChrome =
+                constraints.maxWidth < _compactActionButtonsCardWidth;
+            final twoRow = constraints.maxWidth < _twoRowPhoneHeaderCardWidth;
+            final titleRow = Row(
+              children: [
+                Icon(
+                  active ? Icons.layers : Icons.layers_outlined,
+                  size: compactChrome ? 18 : 20,
+                  color: active ? colors.primary : colors.onSurfaceVariant,
+                ),
+                SizedBox(width: compactChrome ? 4 : 10),
+                Expanded(
+                  child: _HeaderTitleWithBadge(
+                    title: _buildNameField(theme, foreground),
+                    isActive: active,
+                    compact: compactChrome,
+                  ),
+                ),
+                if (!twoRow) ...[
+                  SizedBox(width: compactChrome ? 2 : 8),
+                  _buildModeToggle(
+                    context,
+                    compact: compactMode,
+                    dense: compactChrome,
+                  ),
+                  SizedBox(width: compactChrome ? 2 : 4),
+                  if (compactChrome)
+                    _buildCompactMenu(context)
+                  else ...[
+                    _HeaderButton(
+                      buttonKey: const Key('prompt-scheme-move-up'),
+                      tooltip: 'prompt_scheme_move_up',
+                      icon: Icons.arrow_upward,
+                      onPressed: _moveUp,
+                    ),
+                    _HeaderButton(
+                      buttonKey: const Key('prompt-scheme-move-down'),
+                      tooltip: 'prompt_scheme_move_down',
+                      icon: Icons.arrow_downward,
+                      onPressed: _moveDown,
+                    ),
+                  ],
+                  _SchemeActiveSwitch(
+                    switchKey: const Key('prompt-scheme-active-switch'),
+                    isActive: active,
+                    canChange: widget.canChange,
+                    compact: compactChrome,
+                    activeTooltipKey: 'prompt_scheme_active_hint',
+                    onActivate: () =>
+                        widget.viewmodel.activatePromptScheme(widget.index),
+                  ),
+                  if (!compactChrome)
+                    _HeaderButton(
+                      buttonKey: const Key('prompt-scheme-delete'),
+                      tooltip: 'delete',
+                      icon: Icons.delete_outline,
+                      onPressed: _deleteAction,
+                    ),
+                ],
+                _HeaderButton(
+                  buttonKey: const Key('prompt-scheme-expand'),
+                  tooltip: widget.isExpanded
+                      ? 'prompt_scheme_collapse'
+                      : 'prompt_scheme_expand',
+                  icon:
+                      widget.isExpanded ? Icons.expand_less : Icons.expand_more,
+                  compact: compactChrome,
+                  onPressed: _toggleExpanded,
+                ),
+              ],
+            );
             return Padding(
               padding: EdgeInsets.fromLTRB(
-                compact ? 10 : 14,
+                compactChrome ? 8 : 14,
                 6,
-                compact ? 4 : 6,
+                compactChrome ? 4 : 6,
                 6,
               ),
               child: IconTheme.merge(
                 data: IconThemeData(color: colors.onSurfaceVariant),
-                child: Row(
-                  children: [
-                    Icon(
-                      active ? Icons.layers : Icons.layers_outlined,
-                      size: 20,
-                      color: active ? colors.primary : colors.onSurfaceVariant,
-                    ),
-                    SizedBox(width: compact ? 6 : 10),
-                    Expanded(
-                      child: _HeaderTitleWithBadge(
-                        title: _buildNameField(theme, foreground),
-                        isActive: active,
-                        compact: compact,
+                child: !twoRow
+                    ? titleRow
+                    : Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          titleRow,
+                          const SizedBox(height: 2),
+                          Row(
+                            children: [
+                              const SizedBox(width: 22),
+                              _buildModeToggle(
+                                context,
+                                compact: true,
+                                dense: true,
+                              ),
+                              const Spacer(),
+                              _buildCompactMenu(context),
+                              _SchemeActiveSwitch(
+                                switchKey: const Key(
+                                  'prompt-scheme-active-switch',
+                                ),
+                                isActive: active,
+                                canChange: widget.canChange,
+                                compact: true,
+                                activeTooltipKey: 'prompt_scheme_active_hint',
+                                onActivate: () => widget.viewmodel
+                                    .activatePromptScheme(widget.index),
+                              ),
+                            ],
+                          ),
+                        ],
                       ),
-                    ),
-                    SizedBox(width: compact ? 4 : 8),
-                    _buildModeToggle(context, compact: compact),
-                    SizedBox(width: compact ? 2 : 4),
-                    if (compact)
-                      _buildCompactMenu(context)
-                    else ...[
-                      _HeaderButton(
-                        buttonKey: const Key('prompt-scheme-move-up'),
-                        tooltip: 'prompt_scheme_move_up',
-                        icon: Icons.arrow_upward,
-                        onPressed: _moveUp,
-                      ),
-                      _HeaderButton(
-                        buttonKey: const Key('prompt-scheme-move-down'),
-                        tooltip: 'prompt_scheme_move_down',
-                        icon: Icons.arrow_downward,
-                        onPressed: _moveDown,
-                      ),
-                    ],
-                    _SchemeActiveSwitch(
-                      switchKey: const Key('prompt-scheme-active-switch'),
-                      isActive: active,
-                      canChange: widget.canChange,
-                      activeTooltipKey: 'prompt_scheme_active_hint',
-                      onActivate: () =>
-                          widget.viewmodel.activatePromptScheme(widget.index),
-                    ),
-                    if (!compact)
-                      _HeaderButton(
-                        buttonKey: const Key('prompt-scheme-delete'),
-                        tooltip: 'delete',
-                        icon: Icons.delete_outline,
-                        onPressed: _deleteAction,
-                      ),
-                    _HeaderButton(
-                      buttonKey: const Key('prompt-scheme-expand'),
-                      tooltip: widget.isExpanded
-                          ? 'prompt_scheme_collapse'
-                          : 'prompt_scheme_expand',
-                      icon: widget.isExpanded
-                          ? Icons.expand_less
-                          : Icons.expand_more,
-                      onPressed: _toggleExpanded,
-                    ),
-                  ],
-                ),
               ),
             );
           },
@@ -650,7 +854,11 @@ class _PromptSchemeCardState extends State<_PromptSchemeCard>
     );
   }
 
-  Widget _buildModeToggle(BuildContext context, {required bool compact}) {
+  Widget _buildModeToggle(
+    BuildContext context, {
+    required bool compact,
+    bool dense = false,
+  }) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     final isFixed = widget.scheme.mode == PromptMode.fixed;
@@ -679,7 +887,7 @@ class _PromptSchemeCardState extends State<_PromptSchemeCard>
                 : () {},
             splashFactory: canChange ? null : NoSplash.splashFactory,
             child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
               decoration: BoxDecoration(
                 borderRadius: BorderRadius.circular(999),
                 border: Border.all(
@@ -694,7 +902,7 @@ class _PromptSchemeCardState extends State<_PromptSchemeCard>
                     size: 13,
                     color: fg,
                   ),
-                  const SizedBox(width: 3),
+                  const SizedBox(width: 2),
                   Text(
                     context.tr(
                       isFixed
@@ -740,6 +948,7 @@ class _PromptSchemeCardState extends State<_PromptSchemeCard>
                 selected: !isFixed,
                 accent: colors.primary,
                 canChange: canChange,
+                dense: dense,
                 onTap: () => widget.viewmodel.setPromptSchemeMode(
                   widget.index,
                   PromptMode.random,
@@ -752,6 +961,7 @@ class _PromptSchemeCardState extends State<_PromptSchemeCard>
                 selected: isFixed,
                 accent: colors.tertiary,
                 canChange: canChange,
+                dense: dense,
                 onTap: () => widget.viewmodel.setPromptSchemeMode(
                   widget.index,
                   PromptMode.fixed,
@@ -818,8 +1028,8 @@ class _PromptSchemeCardState extends State<_PromptSchemeCard>
       icon: const Icon(Icons.more_horiz, size: 20),
       padding: EdgeInsets.zero,
       style: IconButton.styleFrom(
-        minimumSize: const Size(32, 36),
-        fixedSize: const Size(32, 36),
+        minimumSize: const Size(30, 36),
+        fixedSize: const Size(30, 36),
         padding: EdgeInsets.zero,
         tapTargetSize: MaterialTapTargetSize.shrinkWrap,
       ),
@@ -845,7 +1055,7 @@ class _PromptSchemeCardState extends State<_PromptSchemeCard>
         children: [
           _CardTabHeader(
             tabController: _tabController,
-            compact: constraints.maxWidth < 520,
+            compact: constraints.maxWidth < _compactCardWidthBreakpoint,
             showCharacters: _shownTab == 0,
             characterButtonKey: const Key('prompt-scheme-characters'),
             promptViewmodel: widget.scheme.mode == PromptMode.fixed
@@ -971,62 +1181,99 @@ class _ImportedFixedSchemeCard extends StatelessWidget {
         onTap: viewmodel.toggleImportedFixedExpanded,
         child: LayoutBuilder(
           builder: (context, constraints) {
-            final compact = constraints.maxWidth < 520;
+            final compactChrome =
+                constraints.maxWidth < _compactActionButtonsCardWidth;
+            final twoRow = constraints.maxWidth < _twoRowPhoneHeaderCardWidth;
+            final titleRow = Row(
+              children: [
+                Icon(
+                  isActive ? Icons.push_pin : Icons.push_pin_outlined,
+                  size: compactChrome ? 18 : 20,
+                  color: isActive ? colors.primary : colors.onSurfaceVariant,
+                ),
+                SizedBox(width: compactChrome ? 4 : 10),
+                Expanded(
+                  child: _HeaderTitleWithBadge(
+                    title: Text(
+                      context.tr('prompt_scheme_imported_fixed_title'),
+                      maxLines: compactChrome ? 3 : 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.titleMedium?.copyWith(
+                        color: foreground,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    isActive: isActive,
+                    compact: compactChrome,
+                  ),
+                ),
+                if (!twoRow) ...[
+                  SizedBox(width: compactChrome ? 2 : 8),
+                  _buildSaveAsSchemeButton(
+                    context,
+                    compact: compactChrome,
+                  ),
+                  _SchemeActiveSwitch(
+                    switchKey: const Key('imported-fixed-active-switch'),
+                    isActive: isActive,
+                    canChange: canChange,
+                    compact: compactChrome,
+                    activeTooltipKey: 'prompt_scheme_imported_active_hint',
+                    onActivate: viewmodel.activateImportedFixedProfile,
+                  ),
+                ],
+                _HeaderButton(
+                  buttonKey: const Key('imported-fixed-expand'),
+                  tooltip: isExpanded
+                      ? 'prompt_scheme_collapse'
+                      : 'prompt_scheme_expand',
+                  icon: isExpanded ? Icons.expand_less : Icons.expand_more,
+                  compact: compactChrome,
+                  onPressed: viewmodel.toggleImportedFixedExpanded,
+                ),
+              ],
+            );
             return Padding(
               padding: EdgeInsets.fromLTRB(
-                compact ? 10 : 14,
+                compactChrome ? 8 : 14,
                 6,
-                compact ? 4 : 6,
+                compactChrome ? 4 : 6,
                 6,
               ),
               child: IconTheme.merge(
                 data: IconThemeData(color: colors.onSurfaceVariant),
-                child: Row(
-                  children: [
-                    Icon(
-                      isActive ? Icons.push_pin : Icons.push_pin_outlined,
-                      size: 20,
-                      color:
-                          isActive ? colors.primary : colors.onSurfaceVariant,
-                    ),
-                    SizedBox(width: compact ? 6 : 10),
-                    Expanded(
-                      child: _HeaderTitleWithBadge(
-                        title: Text(
-                          context.tr('prompt_scheme_imported_fixed_title'),
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: theme.textTheme.titleMedium?.copyWith(
-                            color: foreground,
-                            fontWeight: FontWeight.w600,
+                child: !twoRow
+                    ? titleRow
+                    : Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          titleRow,
+                          const SizedBox(height: 2),
+                          Row(
+                            children: [
+                              const SizedBox(width: 22),
+                              _buildSaveAsSchemeButton(
+                                context,
+                                compact: true,
+                              ),
+                              const Spacer(),
+                              _SchemeActiveSwitch(
+                                switchKey: const Key(
+                                  'imported-fixed-active-switch',
+                                ),
+                                isActive: isActive,
+                                canChange: canChange,
+                                compact: true,
+                                activeTooltipKey:
+                                    'prompt_scheme_imported_active_hint',
+                                onActivate:
+                                    viewmodel.activateImportedFixedProfile,
+                              ),
+                            ],
                           ),
-                        ),
-                        isActive: isActive,
-                        compact: compact,
+                        ],
                       ),
-                    ),
-                    SizedBox(width: compact ? 4 : 8),
-                    _buildSaveAsSchemeButton(
-                      context,
-                      compact: constraints.maxWidth < 600,
-                    ),
-                    _SchemeActiveSwitch(
-                      switchKey: const Key('imported-fixed-active-switch'),
-                      isActive: isActive,
-                      canChange: canChange,
-                      activeTooltipKey: 'prompt_scheme_imported_active_hint',
-                      onActivate: viewmodel.activateImportedFixedProfile,
-                    ),
-                    _HeaderButton(
-                      buttonKey: const Key('imported-fixed-expand'),
-                      tooltip: isExpanded
-                          ? 'prompt_scheme_collapse'
-                          : 'prompt_scheme_expand',
-                      icon: isExpanded ? Icons.expand_less : Icons.expand_more,
-                      onPressed: viewmodel.toggleImportedFixedExpanded,
-                    ),
-                  ],
-                ),
               ),
             );
           },
@@ -1184,7 +1431,7 @@ class _ImportedFixedCardBodyState extends State<_ImportedFixedCardBody>
           ),
           _CardTabHeader(
             tabController: _tabController,
-            compact: constraints.maxWidth < 520,
+            compact: constraints.maxWidth < _compactCardWidthBreakpoint,
             showCharacters: _shownTab == 0,
             characterButtonKey: const Key('imported-fixed-characters'),
             promptViewmodel: _promptViewmodel,
@@ -1287,6 +1534,7 @@ class _ModeSegment extends StatelessWidget {
     required this.accent,
     required this.canChange,
     required this.onTap,
+    this.dense = false,
   });
 
   final Key segmentKey;
@@ -1296,6 +1544,7 @@ class _ModeSegment extends StatelessWidget {
   final Color accent;
   final bool canChange;
   final VoidCallback onTap;
+  final bool dense;
 
   @override
   Widget build(BuildContext context) {
@@ -1316,12 +1565,12 @@ class _ModeSegment extends StatelessWidget {
         onTap: canChange ? onTap : () {},
         splashFactory: canChange ? null : NoSplash.splashFactory,
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+          padding: EdgeInsets.symmetric(horizontal: dense ? 5 : 8, vertical: 4),
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
               Icon(icon, size: 13, color: foreground),
-              const SizedBox(width: 4),
+              SizedBox(width: dense ? 2 : 4),
               Text(
                 label,
                 maxLines: 1,
@@ -1345,12 +1594,14 @@ class _HeaderButton extends StatelessWidget {
     required this.tooltip,
     required this.icon,
     required this.onPressed,
+    this.compact = false,
   });
 
   final Key buttonKey;
   final String tooltip;
   final IconData icon;
   final VoidCallback? onPressed;
+  final bool compact;
 
   @override
   Widget build(BuildContext context) {
@@ -1359,7 +1610,8 @@ class _HeaderButton extends StatelessWidget {
       tooltip: context.tr(tooltip),
       onPressed: onPressed,
       icon: Icon(icon, size: 20),
-      constraints: const BoxConstraints.tightFor(width: 36, height: 36),
+      constraints:
+          BoxConstraints.tightFor(width: compact ? 32 : 36, height: 36),
       padding: EdgeInsets.zero,
       color: IconTheme.of(context).color,
       style: IconButton.styleFrom(
@@ -1390,12 +1642,13 @@ class _HeaderTitleWithBadge extends StatelessWidget {
           children: [
             Flexible(child: title),
             if (isActive) ...[
-              SizedBox(width: compact ? 6 : 8),
+              SizedBox(width: compact ? 4 : 8),
               ConstrainedBox(
                 constraints: BoxConstraints(
-                  maxWidth: math.max(0, constraints.maxWidth - 28),
+                  maxWidth:
+                      math.max(0, constraints.maxWidth - (compact ? 4 : 8)),
                 ),
-                child: const _ActiveBadge(),
+                child: _ActiveBadge(compact: compact),
               ),
             ],
           ],
@@ -1412,6 +1665,7 @@ class _SchemeActiveSwitch extends StatelessWidget {
     required this.canChange,
     required this.activeTooltipKey,
     required this.onActivate,
+    this.compact = false,
   });
 
   final Key switchKey;
@@ -1419,6 +1673,7 @@ class _SchemeActiveSwitch extends StatelessWidget {
   final bool canChange;
   final String activeTooltipKey;
   final VoidCallback onActivate;
+  final bool compact;
 
   @override
   Widget build(BuildContext context) {
@@ -1431,20 +1686,24 @@ class _SchemeActiveSwitch extends StatelessWidget {
                 : 'prompt_scheme_locked_generating',
       ),
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 2),
-        child: Transform.scale(
-          scale: 0.8,
-          child: Switch(
-            key: switchKey,
-            value: isActive,
-            materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-            // One target always stays active: turning off the active switch
-            // is a no-op and keeps its full color instead of looking disabled.
-            onChanged: isActive
-                ? (_) {}
-                : canChange
-                    ? (_) => onActivate()
-                    : null,
+        padding: EdgeInsets.symmetric(horizontal: compact ? 0 : 2),
+        child: SizedBox(
+          width: compact ? 44 : 48,
+          height: 32,
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Switch(
+              key: switchKey,
+              value: isActive,
+              materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              // One target always stays active: turning off the active switch
+              // is a no-op and keeps its full color instead of looking disabled.
+              onChanged: isActive
+                  ? (_) {}
+                  : canChange
+                      ? (_) => onActivate()
+                      : null,
+            ),
           ),
         ),
       ),
@@ -1453,14 +1712,19 @@ class _SchemeActiveSwitch extends StatelessWidget {
 }
 
 class _ActiveBadge extends StatelessWidget {
-  const _ActiveBadge();
+  const _ActiveBadge({this.compact = false});
+
+  final bool compact;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     return Container(
       key: const Key('prompt-scheme-active-badge'),
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+      padding: EdgeInsets.symmetric(
+        horizontal: compact ? 5 : 8,
+        vertical: compact ? 1 : 2,
+      ),
       decoration: BoxDecoration(
         color: theme.colorScheme.primary.withAlpha(28),
         borderRadius: BorderRadius.circular(999),

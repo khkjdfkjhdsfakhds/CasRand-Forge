@@ -10,6 +10,7 @@ import 'package:nai_casrand/data/models/navigation_request.dart';
 import 'package:nai_casrand/data/models/param_config.dart';
 import 'package:nai_casrand/data/models/payload_config.dart';
 import 'package:nai_casrand/ui/core/utils/fixed_metadata_import.dart';
+import 'package:nai_casrand/ui/core/utils/generation_lock.dart';
 
 typedef PreciseReferenceImageImporter = Future<bool> Function(
   Uint8List bytes,
@@ -38,6 +39,7 @@ class MetadataDropAreaViewmodel extends ChangeNotifier {
       ImageImportCapabilities.forModel(config.model);
 
   bool useAsImageToImage(Uint8List bytes) {
+    if (isGenerationBusy()) return false;
     final handoff = _imageHandoff ?? GetIt.I<ImageHandoffCoordinator>();
     return handoff.useAsBaseImage(bytes);
   }
@@ -48,17 +50,20 @@ class MetadataDropAreaViewmodel extends ChangeNotifier {
     String? prompt,
     String? model,
   }) {
+    if (isGenerationBusy()) return false;
     final handoff = _imageHandoff ?? GetIt.I<ImageHandoffCoordinator>();
     return handoff.sendToEnhance(bytes,
         metadata: metadata, prompt: prompt, model: model);
   }
 
   bool useAsDirectorTools(Uint8List bytes) {
+    if (isGenerationBusy()) return false;
     final handoff = _imageHandoff ?? GetIt.I<ImageHandoffCoordinator>();
     return handoff.sendToDirectorTools(bytes);
   }
 
   bool useAsInpaint(Uint8List bytes) {
+    if (isGenerationBusy()) return false;
     if (!imageImportCapabilities.supports(ImageImportAction.inpaint)) {
       return false;
     }
@@ -67,6 +72,7 @@ class MetadataDropAreaViewmodel extends ChangeNotifier {
   }
 
   Future<bool> useAsVibeTransfer(Uint8List bytes, String fileName) async {
+    if (isGenerationBusy()) return false;
     if (payloadConfig.addVibeImage(bytes, fileName) == 0) return false;
     (_navigation ?? GetIt.I<NavigationRequest>())
         .goTo(AppDestination.vibeReference);
@@ -78,11 +84,18 @@ class MetadataDropAreaViewmodel extends ChangeNotifier {
     Uint8List bytes,
     String fileName,
   ) async {
+    if (isGenerationBusy()) return false;
     if (!imageImportCapabilities.supportsPreciseReference()) return false;
     final navigation = _navigation ?? GetIt.I<NavigationRequest>();
-    final imported = await (_preciseReferenceImporter?.call(bytes, fileName) ??
-        payloadConfig.addPreciseReferenceImage(bytes, fileName));
-    if (!imported) return false;
+    final importer = _preciseReferenceImporter;
+    final bool imported;
+    if (importer != null) {
+      imported = await importer(bytes, fileName);
+    } else {
+      if (isGenerationBusy()) return false;
+      imported = await payloadConfig.addPreciseReferenceImage(bytes, fileName);
+    }
+    if (!imported || isGenerationBusy()) return false;
     navigation.goTo(AppDestination.vibeReference);
     notifyListeners();
     return true;

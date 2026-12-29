@@ -480,7 +480,7 @@ void main() {
     config.paramConfig.model = 'nai-diffusion-4-5-full';
     config.paramConfig.steps = 50;
     config.enhanceConfig.removeImage();
-    config.settings
+    config
       ..generationCount = 2
       ..generationIntervalSec = 0;
     vm.startGeneration();
@@ -528,7 +528,7 @@ void main() {
       'width': 1024,
       'height': 1024,
     }, label: 'Remove Background', outputWidth: 1024, outputHeight: 1024));
-    config.settings
+    config
       ..generationCount = 2
       ..generationIntervalSec = 0;
     vm.startGeneration();
@@ -578,7 +578,7 @@ void main() {
     expect(
         await tester.runAsync(() => vm.sendToolToBatch(BatchToolKind.enhance)),
         isTrue);
-    config.settings
+    config
       ..generationCount = 1
       ..generationIntervalSec = 0;
     vm.startGeneration();
@@ -1081,7 +1081,8 @@ void main() {
     });
   }
 
-  testWidgets('direct Enhance uses V5 reference preparation for the source model',
+  testWidgets(
+      'direct Enhance uses V5 reference preparation for the source model',
       (tester) async {
     final api = _RecordingFailureApiService();
     final viewmodel = _testGenerationViewmodel(apiService: api);
@@ -1091,9 +1092,12 @@ void main() {
       ..setPreparedImage(_solidPng(20, 80, 60), width: 64, height: 64)
       ..setSourceMetadata(model: 'nai-diffusion-5-curated');
     final source = _solidPng(80, 20, 60);
-    final reference = await tester.runAsync(() => PreciseReferenceConfig.fromBytes(
-      source, 'outfit.png', type: PreciseReferenceType.outfit,
-    ));
+    final reference =
+        await tester.runAsync(() => PreciseReferenceConfig.fromBytes(
+              source,
+              'outfit.png',
+              type: PreciseReferenceType.outfit,
+            ));
     config.preciseReferenceConfigList.add(reference!);
     config.setPreciseReferenceEnabled(true);
 
@@ -1105,12 +1109,14 @@ void main() {
       }
     });
     await tester.pump();
-    expect(api.payloads, hasLength(1), reason: viewmodel.currentCommand?.value.info);
+    expect(api.payloads, hasLength(1),
+        reason: viewmodel.currentCommand?.value.info);
     final payload = api.payloads.single;
     expect(payload['model'], 'nai-diffusion-5-curated');
     expect(payload['action'], 'img2img');
     final parameters = _parameters(payload);
-    final imageB64 = (parameters['director_reference_images'] as List).single as String;
+    final imageB64 =
+        (parameters['director_reference_images'] as List).single as String;
     final pixels = img.decodePng(base64Decode(imageB64))!;
     expect((pixels.width, pixels.height), (1024, 1024));
     expect(parameters['reference_image_multiple'] ?? const [], isEmpty);

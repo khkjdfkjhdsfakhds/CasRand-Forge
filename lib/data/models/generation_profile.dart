@@ -55,26 +55,32 @@ class GenerationProfile {
     int defaultGenerationIntervalSec = 2,
     bool defaultLockToAllCombinations = false,
   }) {
-    final characters = (json['character_config'] as List<dynamic>? ?? [])
+    final rawChars = json['character_config'];
+    final characters = (rawChars is List ? rawChars : const <dynamic>[])
         .whereType<Map<String, dynamic>>()
         .map(CharacterConfig.fromJson)
         .toList();
-    final saved = (json['saved_config'] as List<dynamic>? ?? [])
+    final rawSaved = json['saved_config'];
+    final saved = (rawSaved is List ? rawSaved : const <dynamic>[])
         .whereType<Map<String, dynamic>>()
         .map(PromptConfig.fromJson)
         .toList();
+    final rawPrompt = json['prompt_config'];
+    final rawNegative = json['negative_prompt_config'];
+    final rawParam = json['param_config'];
     return GenerationProfile(
       rootPromptConfig: PromptConfig.fromJson(
-        json['prompt_config'] as Map<String, dynamic>? ?? _emptyPromptJson(),
+        rawPrompt is Map<String, dynamic> ? rawPrompt : _emptyPromptJson(),
       ),
       negativePromptConfig: PromptConfig.fromJson(
-        json['negative_prompt_config'] as Map<String, dynamic>? ??
-            _emptyPromptJson(comment: '负面内容'),
+        rawNegative is Map<String, dynamic>
+            ? rawNegative
+            : _emptyPromptJson(comment: '负面内容'),
       ),
       characterConfigList: characters,
       savedPromptConfigList: saved,
       paramConfig: ParamConfig.fromJson(
-        json['param_config'] as Map<String, dynamic>? ?? {},
+        rawParam is Map<String, dynamic> ? rawParam : const {},
       ),
       generationCount:
           json['generation_count'] as int? ?? defaultGenerationCount,

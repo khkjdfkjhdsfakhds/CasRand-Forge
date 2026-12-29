@@ -21,6 +21,7 @@ import 'package:nai_casrand/data/models/prompt_config.dart';
 import 'package:nai_casrand/data/models/prompt_token_snapshot.dart';
 import 'package:nai_casrand/data/models/settings.dart';
 import 'package:nai_casrand/data/services/api_service.dart';
+import 'package:nai_casrand/data/services/config_service.dart';
 import 'package:nai_casrand/data/use_cases/generate_payload_use_case.dart';
 import 'package:nai_casrand/data/use_cases/prepare_director_tool_request_use_case.dart';
 import 'package:nai_casrand/data/use_cases/prepare_i2i_request_use_case.dart';
@@ -233,12 +234,16 @@ class _GatedDirectorPrepUseCase extends PrepareDirectorToolRequestUseCase {
 
 class _RecordingFailureApiService extends ApiService {
   final List<Map<String, dynamic>> payloads = [];
+  final Completer<void> firstCallCompleted = Completer<void>();
 
   @override
   Future<ApiResponse> fetchData(ApiRequest request) async {
     payloads.add(
       jsonDecode(jsonEncode(request.payload)) as Map<String, dynamic>,
     );
+    if (!firstCallCompleted.isCompleted) {
+      firstCallCompleted.complete();
+    }
     return ApiResponse(
       status: '500',
       data: Uint8List.fromList(
@@ -707,9 +712,58 @@ void main() {
         toolSnapshot: config.activeBatchTool,
       );
       cmd.execute();
-      await Future<void>.delayed(const Duration(milliseconds: 20));
+      await api.firstCallCompleted.future;
       expect(api.payloads, hasLength(1));
       expect(api.payloads.single['prompt'], '__tmpl__');
+      cmd.dispose();
+    });
+
+    test(
+        'T17: Enhance batch tool never expands __xxx__ templates in base, negative, or character prompts even with legacy saved list',
+        () async {
+      await GetIt.I.reset();
+      addTearDown(GetIt.I.reset);
+      final config = _fiveTargetConfig()..activateImportedFixedProfile();
+      config.fixedProfile.paramConfig.model = 'nai-diffusion-5-full';
+      config.fixedProfile.savedPromptConfigList = [
+        _prompt('expanded_legacy', comment: 'tmpl'),
+      ];
+      config.fixedProfile.characterConfigList = [
+        CharacterConfig.fromEmpty()
+          ..enabled = true
+          ..positivePromptConfig = PayloadConfig.fixedPromptConfig('__tmpl__')
+          ..negativePromptConfig =
+              PayloadConfig.fixedPromptConfig('__tmpl__', negative: true),
+      ];
+      config.activateBatchTool(_enhanceTool(config.paramConfig));
+      config.rootPromptConfig = PayloadConfig.fixedPromptConfig('__tmpl__');
+      config.negativePromptConfig =
+          PayloadConfig.fixedPromptConfig('__tmpl__', negative: true);
+
+      final api = _RecordingFailureApiService();
+      GetIt.I.registerSingleton(config);
+      GetIt.I.registerSingleton(CommandStatus());
+      final vm = GenerationPageViewmodel(
+        apiService: api,
+        preparationFeedbackBarrier: () async {},
+      );
+      addTearDown(vm.dispose);
+
+      final cmd = vm.createGenerationCommand(
+        workerIndex: 0,
+        toolSnapshot: config.activeBatchTool,
+      );
+      cmd.execute();
+      await api.firstCallCompleted.future;
+      expect(api.payloads, hasLength(1));
+      final sent = api.payloads.single;
+      expect(sent['input'], contains('__tmpl__'));
+      expect(sent['input'], isNot(contains('expanded_legacy')));
+      final params = sent['parameters'] as Map<String, dynamic>;
+      expect(params['negative_prompt'], '__tmpl__');
+      final chars = params['characterPrompts'] as List<dynamic>;
+      expect((chars[0] as Map<String, dynamic>)['prompt'], '__tmpl__');
+      expect((chars[0] as Map<String, dynamic>)['uc'], '__tmpl__');
       cmd.dispose();
     });
   });
@@ -1249,6 +1303,78 @@ void main() {
     });
 
     testWidgets(
+        'M-07: showPromptModeSwitchDialog blocks commit if scheme, mode, or config UUID changes while dialog is open',
+        (tester) async {
+      await GetIt.I.reset();
+      addTearDown(GetIt.I.reset);
+      final config = _fiveTargetConfig();
+      config.settings.confirmPromptModeSwitch = true;
+      final status = CommandStatus();
+      final store = ConfigService()..currentUuid = 'uuid-a';
+      GetIt.I.registerSingleton(config);
+      GetIt.I.registerSingleton(status);
+      GetIt.I.registerSingleton<ConfigService>(store);
+
+      var changed = 0;
+      await tester.pumpWidget(
+        _localizedHost(
+          translations,
+          Builder(builder: (context) {
+            return TextButton(
+              onPressed: () => showPromptModeSwitchDialog(
+                context,
+                payloadConfig: config,
+                onChanged: () => changed++,
+              ),
+              child: const Text('Open Switch'),
+            );
+          }),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Open dialog for Scheme A (random), then switch active target to Scheme B (fixed) while open!
+      await tester.tap(find.text('Open Switch'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('prompt-mode-dont-ask-again')));
+      await tester.pump();
+
+      config.selectPromptScheme(1); // B_FIXED
+      await tester.pump();
+      final confirmBtn = tester.widget<FilledButton>(
+        find.byKey(const Key('prompt-mode-confirm-switch')),
+      );
+      expect(confirmBtn.onPressed, isNull);
+      expect(config.generationTarget, GenerationTarget.schemeFixed);
+      expect(config.currentPromptSchemeIndex, 1);
+      expect(config.settings.confirmPromptModeSwitch, isTrue);
+      expect(changed, 0);
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+
+      // Reopen on Scheme B (fixed), then change ConfigService.currentUuid without changing scheme object.
+      await tester.tap(find.text('Open Switch'));
+      await tester.pumpAndSettle();
+      store.currentUuid = 'uuid-b';
+      await tester.pump();
+      // Trigger rebuild via status/config or tap confirm directly — confirm must reject on UUID mismatch!
+      final confirmBtn2 = tester.widget<FilledButton>(
+        find.byKey(const Key('prompt-mode-confirm-switch')),
+      );
+      if (confirmBtn2.onPressed != null) {
+        await tester.tap(find.byKey(const Key('prompt-mode-confirm-switch')));
+        await tester.pumpAndSettle();
+      } else {
+        await tester.tap(find.text('Cancel'));
+        await tester.pumpAndSettle();
+      }
+      expect(config.generationTarget, GenerationTarget.schemeFixed);
+      expect(config.currentPromptSchemeIndex, 1);
+      expect(config.settings.confirmPromptModeSwitch, isTrue);
+      expect(changed, 0);
+    });
+
+    testWidgets(
         'ParametersConfigView FAB, parsed metadata dialog, and paste viewmodel actions block while busy',
         (tester) async {
       await GetIt.I.reset();
@@ -1441,6 +1567,213 @@ void main() {
       expect(config.importedFixedRevision, revBefore);
       expect(config.fixedProfile.rootPromptConfig.strs, ['IMPORTED']);
       expect(config.generationTarget, GenerationTarget.schemeRandom);
+    });
+
+    testWidgets(
+        'B-02: ImageHandoffCoordinator enforces generation lock at entry and before commit across active, stopping, and config/target switches',
+        (tester) async {
+      await GetIt.I.reset();
+      addTearDown(GetIt.I.reset);
+      final config = _fiveTargetConfig();
+      final status = CommandStatus();
+      final store = ConfigService()..currentUuid = 'uuid-1';
+      final navigation = NavigationRequest();
+      GetIt.I.registerSingleton(config);
+      GetIt.I.registerSingleton(status);
+      GetIt.I.registerSingleton<ConfigService>(store);
+      final genVm = GenerationPageViewmodel(
+        preparationFeedbackBarrier: () async {},
+      );
+      addTearDown(genVm.dispose);
+      GetIt.I.registerSingleton(genVm);
+
+      Completer<ImageDimensions> dimGate = Completer<ImageDimensions>();
+      Completer<Uint8List> previewGate = Completer<Uint8List>();
+      final handoff = ImageHandoffCoordinator(
+        payloadConfig: config,
+        navigation: navigation,
+        readDimensions: (_) => dimGate.future,
+        createPreview: (_, __) => previewGate.future,
+      );
+      handoff.addListener(tester.binding.scheduleFrame);
+      addTearDown(handoff.dispose);
+      await tester.pumpWidget(const MaterialApp(home: Scaffold()));
+
+      final bytes = _solidPng();
+
+      // 1. Entry blocked during active and stopping.
+      status.isGenerationActive.value = true;
+      expect(
+        handoff.sendToEnhance(
+          bytes,
+          metadata: const {'steps': 40},
+          prompt: 'LOCKED_ENHANCE',
+          model: 'nai-diffusion-5-full',
+          updateFixedProfile: true,
+        ),
+        isFalse,
+      );
+      expect(handoff.useAsBaseImage(bytes), isFalse);
+      expect(handoff.sendToInpaint(bytes), isFalse);
+      expect(handoff.sendToDirectorTools(bytes), isFalse);
+      status.isGenerationActive.value = false;
+
+      status.isStopping.value = true;
+      expect(genVm.canChangeBatchTool, isFalse);
+      expect(handoff.sendToEnhance(bytes, updateFixedProfile: true), isFalse);
+      status.isStopping.value = false;
+      expect(genVm.canChangeBatchTool, isTrue);
+
+      // 2. Generation starts while sendToEnhance(updateFixedProfile: true) awaits readDimensions -> aborts cleanly!
+      final revBefore = config.importedFixedRevision;
+      expect(
+        handoff.sendToEnhance(
+          bytes,
+          metadata: const {'steps': 40},
+          prompt: 'MIDFLIGHT_GEN_ENHANCE',
+          model: 'nai-diffusion-5-full',
+          updateFixedProfile: true,
+        ),
+        isTrue,
+      );
+      await tester.pump();
+      status.isGenerationActive.value = true;
+      dimGate.complete(const ImageDimensions(width: 16, height: 16));
+      await tester.pumpAndSettle();
+      expect(handoff.phase, ImageHandoffPhase.idle);
+      expect(config.importedFixedRevision, revBefore);
+      expect(config.fixedProfile.rootPromptConfig.strs, ['IMPORTED']);
+      expect(config.generationTarget, GenerationTarget.schemeRandom);
+      expect(config.enhanceConfig.imageBytes, isNull);
+      status.isGenerationActive.value = false;
+
+      // 3. Stopping starts while useAsBaseImage awaits preview -> aborts without deactivating active batch tool!
+      config.activateBatchTool(_enhanceTool(config.paramConfig));
+      dimGate = Completer<ImageDimensions>();
+      previewGate = Completer<Uint8List>();
+      expect(handoff.useAsBaseImage(bytes), isTrue);
+      await tester.pump();
+      dimGate.complete(const ImageDimensions(width: 16, height: 16));
+      await tester.pump();
+      status.isStopping.value = true;
+      previewGate.complete(bytes);
+      await tester.pumpAndSettle();
+      expect(handoff.phase, ImageHandoffPhase.idle);
+      expect(config.batchToolKind, BatchToolKind.enhance);
+      expect(config.i2iConfig.hasImage, isFalse);
+      status.isStopping.value = false;
+      config.deactivateBatchTool();
+
+      // 4. Config UUID or target switches while sendToEnhance awaits -> aborts without mutating new config/target!
+      dimGate = Completer<ImageDimensions>();
+      expect(
+        handoff.sendToEnhance(
+          bytes,
+          metadata: const {'steps': 44},
+          prompt: 'MIDFLIGHT_SWITCH_ENHANCE',
+          model: 'nai-diffusion-5-full',
+          updateFixedProfile: true,
+        ),
+        isTrue,
+      );
+      await tester.pump();
+      store.currentUuid = 'uuid-2';
+      dimGate.complete(const ImageDimensions(width: 16, height: 16));
+      await tester.pumpAndSettle();
+      expect(config.fixedProfile.rootPromptConfig.strs, ['IMPORTED']);
+      expect(config.enhanceConfig.imageBytes, isNull);
+
+      store.currentUuid = 'uuid-1';
+      dimGate = Completer<ImageDimensions>();
+      expect(
+        handoff.sendToEnhance(
+          bytes,
+          metadata: const {'steps': 44},
+          prompt: 'MIDFLIGHT_TARGET_ENHANCE',
+          model: 'nai-diffusion-5-full',
+          updateFixedProfile: true,
+        ),
+        isTrue,
+      );
+      await tester.pump();
+      config.selectPromptScheme(1); // Target switched!
+      dimGate.complete(const ImageDimensions(width: 16, height: 16));
+      await tester.pumpAndSettle();
+      expect(config.fixedProfile.rootPromptConfig.strs, ['IMPORTED']);
+      expect(config.generationTarget, GenerationTarget.schemeFixed);
+      expect(config.enhanceConfig.imageBytes, isNull);
+    });
+
+    testWidgets(
+        'B-02: ImageImportDialog blocks non-metadata i2i/inpaint/enhance/director/vibe/precise actions when generating or stopping',
+        (tester) async {
+      await GetIt.I.reset();
+      addTearDown(GetIt.I.reset);
+      final config = _fiveTargetConfig();
+      config.activateBatchTool(_enhanceTool(config.paramConfig));
+      final status = CommandStatus();
+      final nav = NavigationRequest();
+      GetIt.I.registerSingleton(config);
+      GetIt.I.registerSingleton(status);
+      final handoff = ImageHandoffCoordinator(
+        payloadConfig: config,
+        navigation: nav,
+        readDimensions: (_) async =>
+            const ImageDimensions(width: 16, height: 16),
+        createPreview: (b, _) async => b,
+      );
+      addTearDown(handoff.dispose);
+      final dropVm = MetadataDropAreaViewmodel(
+        payloadConfig: config,
+        imageHandoff: handoff,
+        navigation: nav,
+      );
+      addTearDown(dropVm.dispose);
+
+      late BuildContext hostContext;
+      await tester.pumpWidget(
+        _localizedHost(
+          translations,
+          Builder(builder: (context) {
+            hostContext = context;
+            return const SizedBox.shrink();
+          }),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Open ImageImportDialog WITHOUT metadata while idle.
+      unawaited(showImageImportDialog(
+        hostContext,
+        candidate: ImageImportCandidate(
+          bytes: _solidPng(),
+          fileName: 'plain.png',
+        ),
+        viewmodel: dropVm,
+      ));
+      await tester.pumpAndSettle();
+
+      // Enter stopping state while dialog is open -> all action buttons disable & cannot mutate batch tool / references!
+      status.isStopping.value = true;
+      await tester.pump();
+      for (final keyName in const [
+        'image-import-enhance',
+        'image-import-director',
+        'image-import-i2i',
+        'image-import-inpaint',
+        'image-import-vibe',
+        'image-import-precise-reference',
+      ]) {
+        final btn = tester.widget<FilledButton>(find.byKey(Key(keyName)));
+        expect(btn.onPressed, isNull, reason: keyName);
+      }
+
+      // Direct viewmodel reference calls must also block while stopping/generating.
+      expect(await dropVm.useAsVibeTransfer(_solidPng(), 'v.png'), isFalse);
+      expect(await dropVm.useAsPreciseReference(_solidPng(), 'p.png'), isFalse);
+      expect(config.batchToolKind, BatchToolKind.enhance);
+      expect(config.vibeConfigListV4, isEmpty);
+      expect(config.preciseReferenceConfigList, isEmpty);
     });
   });
 }

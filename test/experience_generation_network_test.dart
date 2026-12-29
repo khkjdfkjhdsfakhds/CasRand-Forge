@@ -112,12 +112,14 @@ class _NetworkAuditHttp extends http.BaseClient {
 }
 
 void _networkSettings({int count = 2, bool parallel = true}) {
-  final s = GetIt.I<PayloadConfig>().settings;
+  final config = GetIt.I<PayloadConfig>();
+  config
+    ..generationCount = count
+    ..generationIntervalSec = 0;
+  final s = config.settings;
   s
     ..debugApiEnabled = true
     ..debugApiPath = 'http://127.0.0.1:1/fixture'
-    ..generationCount = count
-    ..generationIntervalSec = 0
     ..apiKey = 'TOKEN_A'
     ..parallelApiEnabled = parallel;
   s.apiTokens = [

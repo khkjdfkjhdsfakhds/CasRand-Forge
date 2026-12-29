@@ -19,7 +19,9 @@ bool isGenerationBusy({
           ? GetIt.I<GenerationPageViewmodel>()
           : null);
   if (status != null &&
-      (status.isGenerationActive.value || status.isStopping.value)) {
+      (status.isGenerationActive.value ||
+          status.isStopping.value ||
+          status.isMutatingConfig.value)) {
     return true;
   }
   if (vm != null && status != null && vm.isBusyPreparingOrSingle) {
@@ -43,6 +45,7 @@ Listenable generationBusyListenable({
     if (status != null) ...[
       status.isGenerationActive,
       status.isStopping,
+      status.isMutatingConfig,
     ],
     if (vm != null) vm,
   ]);

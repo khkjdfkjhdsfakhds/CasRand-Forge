@@ -30,8 +30,10 @@ at the top level (""), per-scheme fixed profiles at
 /prompt_schemes/<index>/fixed_profile, other schemes at
 /prompt_schemes/<index>, and the imported fixed area at
 /imported_fixed_profile (top-level /fixed_profile is a v1.06 compatibility
-projection). Use switch_prompt_scheme with index/name (plus optional mode) or
-imported_fixed=true to switch generation targets.
+projection; re-saving a vNext document in v1.06 drops per-scheme fixed
+profiles, per-scheme modes, and the imported_fixed distinction). Use
+switch_prompt_scheme with either index or name (not both; plus optional mode)
+or imported_fixed=true to switch generation targets.
 Every generation spends the user's NovelAI Anlas, so generate only what the
 user asked for. Credentials are never exposed.''';
 

@@ -52,7 +52,7 @@ class ClassicInfoCard extends StatelessWidget {
                   Text(label),
                 Text(commandStatus.requestingLabel(
                   command,
-                  configuredTotal: settings.generationCount,
+                  configuredTotal: GetIt.I<PayloadConfig>().generationCount,
                 )),
               ],
             ),

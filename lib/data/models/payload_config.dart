@@ -137,32 +137,35 @@ class PayloadConfig extends ChangeNotifier {
     return format(number);
   }
 
-  void selectPromptScheme(int index) {
+  bool selectPromptScheme(int index) {
     RangeError.checkValidIndex(index, _promptSchemes);
     if (!_usingImportedFixedProfile && index == _currentPromptSchemeIndex) {
-      return;
+      return false;
     }
     _usingImportedFixedProfile = false;
     _currentPromptSchemeIndex = index;
     _syncSettingsWithActiveProfile();
     notifyListeners();
+    return true;
   }
 
-  void setPromptSchemeMode(int index, PromptMode mode) {
+  bool setPromptSchemeMode(int index, PromptMode mode) {
     RangeError.checkValidIndex(index, _promptSchemes);
-    if (_promptSchemes[index].mode == mode) return;
+    if (_promptSchemes[index].mode == mode) return false;
     _promptSchemes[index].mode = mode;
     if (!_usingImportedFixedProfile && index == _currentPromptSchemeIndex) {
       _syncSettingsWithActiveProfile();
     }
     notifyListeners();
+    return true;
   }
 
-  void activateImportedFixedProfile() {
-    if (_usingImportedFixedProfile) return;
+  bool activateImportedFixedProfile() {
+    if (_usingImportedFixedProfile) return false;
     _usingImportedFixedProfile = true;
     _syncSettingsWithActiveProfile();
     notifyListeners();
+    return true;
   }
 
   /// Appends a copy of the current scheme (both random and fixed sides, and
@@ -237,22 +240,26 @@ class PayloadConfig extends ChangeNotifier {
   }
 
   /// Moves a scheme in the list. The current scheme stays current.
-  void movePromptScheme(int from, int to) {
+  bool movePromptScheme(int from, int to) {
     RangeError.checkValidIndex(from, _promptSchemes);
     RangeError.checkValidIndex(to, _promptSchemes);
-    if (from == to) return;
+    if (from == to) return false;
     final current = currentPromptScheme;
     final moved = _promptSchemes.removeAt(from);
     _promptSchemes.insert(to, moved);
     _currentPromptSchemeIndex = _promptSchemes.indexOf(current);
     notifyListeners();
+    return true;
   }
 
-  void renamePromptScheme(int index, String name) {
+  bool renamePromptScheme(int index, String name) {
     RangeError.checkValidIndex(index, _promptSchemes);
     _requireValidPromptSchemeName(name, ignoreIndex: index);
-    _promptSchemes[index].name = name.trim();
+    final trimmed = name.trim();
+    if (_promptSchemes[index].name == trimmed) return false;
+    _promptSchemes[index].name = trimmed;
     notifyListeners();
+    return true;
   }
 
   /// The last remaining scheme cannot be deleted.
@@ -851,7 +858,7 @@ class PayloadConfig extends ChangeNotifier {
       ],
       'current_prompt_scheme': _currentPromptSchemeIndex,
       'imported_fixed_profile': fixedProfile.toJson(),
-      'fixed_profile': compatFixedProfile.toJson(),
+      'fixed_profile': compatFixedProfile.toJson(includeSaved: false),
       'generation_count': randomProfile.generationCount,
       'generation_interval': randomProfile.generationIntervalSec,
       'lock_to_all_combinations': randomProfile.lockToAllCombinations,
@@ -903,9 +910,18 @@ class PayloadConfig extends ChangeNotifier {
     required Settings settings,
     required List<PromptConfig> savedConfigs,
   }) {
-    final characters = json['character_config'] as List<dynamic>? ?? const [];
-    final paramConfig = ParamConfig.fromJson(json['param_config'] ?? {});
+    final rawChars = json['character_config'];
+    final characters = (rawChars is List ? rawChars : const <dynamic>[])
+        .whereType<Map<String, dynamic>>()
+        .toList();
+    final rawParam = json['param_config'];
+    final paramConfig = ParamConfig.fromJson(
+      rawParam is Map<String, dynamic> ? rawParam : const <String, dynamic>{},
+    );
     final negativeJson = json['negative_prompt_config'];
+    final rawCount = json['generation_count'];
+    final rawInterval = json['generation_interval'];
+    final rawLock = json['lock_to_all_combinations'];
     return GenerationProfile(
       rootPromptConfig: PromptConfig.fromJson(json['prompt_config']),
       negativePromptConfig: negativeJson is Map<String, dynamic>
@@ -915,12 +931,14 @@ class PayloadConfig extends ChangeNotifier {
           characters.map((item) => CharacterConfig.fromJson(item)).toList(),
       savedPromptConfigList: savedConfigs,
       paramConfig: paramConfig,
-      generationCount:
-          json['generation_count'] as int? ?? settings.generationCount,
-      generationIntervalSec:
-          json['generation_interval'] as int? ?? settings.generationIntervalSec,
-      lockToAllCombinations: json['lock_to_all_combinations'] as bool? ??
-          settings.lockToAllCombinations,
+      generationCount: rawCount is int && rawCount >= 0
+          ? rawCount
+          : settings.generationCount,
+      generationIntervalSec: rawInterval is int && rawInterval >= 0
+          ? rawInterval
+          : settings.generationIntervalSec,
+      lockToAllCombinations:
+          rawLock is bool ? rawLock : settings.lockToAllCombinations,
     );
   }
 
@@ -930,7 +948,9 @@ class PayloadConfig extends ChangeNotifier {
     Map<String, dynamic> json, {
     required Settings settings,
   }) {
-    final savedConfigs = (json['saved_config'] as List<dynamic>? ?? const [])
+    final rawSaved = json['saved_config'];
+    final savedConfigs = (rawSaved is List ? rawSaved : const <dynamic>[])
+        .whereType<Map<String, dynamic>>()
         .map((item) => PromptConfig.fromJson(item))
         .toList();
     GenerationProfile profileFrom(Map<String, dynamic> source) =>
@@ -951,14 +971,39 @@ class PayloadConfig extends ChangeNotifier {
     final storedIndex = json['current_prompt_scheme'];
     final currentIndex =
         (storedIndex is int ? storedIndex : 0).clamp(0, entries.length - 1);
+    final reservedExplicitNames = <String>{
+      for (final raw in entries)
+        if (raw is Map<String, dynamic> &&
+            raw['name'] is String &&
+            (raw['name'] as String).trim().isNotEmpty)
+          (raw['name'] as String).trim(),
+    };
+    final usedNames = <String>{};
     final schemes = <PromptScheme>[];
     for (final (index, raw) in entries.indexed) {
       final entry =
           raw is Map<String, dynamic> ? raw : const <String, dynamic>{};
       final storedName = entry['name'];
-      final name = storedName is String && storedName.trim().isNotEmpty
-          ? storedName.trim()
-          : defaultPromptSchemeName(index + 1);
+      final trimmed = storedName is String ? storedName.trim() : '';
+      late final String name;
+      if (trimmed.isNotEmpty && !usedNames.contains(trimmed)) {
+        name = trimmed;
+      } else if (trimmed.isEmpty) {
+        var number = index + 1;
+        while (usedNames.contains(defaultPromptSchemeName(number)) ||
+            reservedExplicitNames.contains(defaultPromptSchemeName(number))) {
+          number++;
+        }
+        name = defaultPromptSchemeName(number);
+      } else {
+        var suffix = 2;
+        while (usedNames.contains('$trimmed ($suffix)') ||
+            reservedExplicitNames.contains('$trimmed ($suffix)')) {
+          suffix++;
+        }
+        name = '$trimmed ($suffix)';
+      }
+      usedNames.add(name);
       final profile = index == currentIndex
           ? current
           : profileFrom(entry['prompt_config'] is Map ? entry : json);
@@ -1106,21 +1151,47 @@ class PayloadConfig extends ChangeNotifier {
     );
   }
 
-  void loadJson(Map<String, dynamic> jsonData) {
-    _commitParsedDocument(_parsePayloadDocument(jsonData));
+  void loadJson(Map<String, dynamic> jsonData,
+      {bool preserveBatchTools = false}) {
+    _commitParsedDocument(
+      _parsePayloadDocument(jsonData),
+      preserveBatchTools: preserveBatchTools,
+    );
   }
 
-  void _commitParsedDocument(_ParsedPayloadDocument parsed) {
-    enhanceBatchTool = null;
-    directorBatchTool = null;
-    batchToolKind = null;
-    _clearBatchToolRestoreState();
+  void _commitParsedDocument(
+    _ParsedPayloadDocument parsed, {
+    bool preserveBatchTools = false,
+  }) {
+    final previousRestoreScheme = _schemeBeforeBatchTool;
+    final previousRestoreIndex = previousRestoreScheme == null
+        ? -1
+        : _promptSchemes.indexWhere(
+            (scheme) => identical(scheme, previousRestoreScheme),
+          );
+    final keepActiveBatchTool = preserveBatchTools &&
+        batchToolKind != null &&
+        parsed.usingImportedFixed;
+    if (!preserveBatchTools) {
+      enhanceBatchTool = null;
+      directorBatchTool = null;
+    }
+    if (!keepActiveBatchTool) {
+      batchToolKind = null;
+      _clearBatchToolRestoreState();
+    }
     final liveNavigation = settings.navigation;
     final loadedNavigation = parsed.settings.navigation;
     parsed.settings.navigation = liveNavigation;
     settings = parsed.settings;
     _promptSchemes = parsed.promptSchemes;
     _currentPromptSchemeIndex = parsed.currentSchemeIndex;
+    if (keepActiveBatchTool) {
+      _schemeBeforeBatchTool = previousRestoreIndex >= 0 &&
+              previousRestoreIndex < _promptSchemes.length
+          ? _promptSchemes[previousRestoreIndex]
+          : null;
+    }
     fixedProfile = parsed.fixedProfile;
     _usingImportedFixedProfile = parsed.usingImportedFixed;
     _importedFixedRevision++;
@@ -1143,6 +1214,14 @@ class PayloadConfig extends ChangeNotifier {
   /// random profile's prompts, negative cascade, seed mode, or other params.
   int loadParamJson(Map<String, dynamic> json) {
     final paramJson = Map<String, dynamic>.from(json);
+    if (paramJson.containsKey('model')) {
+      final validModel = _validMetadataModel(paramJson['model']);
+      if (validModel == null) {
+        paramJson.remove('model');
+      } else {
+        paramJson['model'] = validModel;
+      }
+    }
     final v4Prompt = json['v4_prompt'];
     if (!paramJson.containsKey('use_coords') &&
         v4Prompt is Map &&
@@ -1230,23 +1309,84 @@ class PayloadConfig extends ChangeNotifier {
     return true;
   }
 
-  (GenerationProfile, int) _buildImportedFixedProfileFromMetadata({
-    required GenerationProfile baseProfile,
-    required Map<String, dynamic> metadata,
+  static String? _validMetadataModel(Object? raw) {
+    if (raw is! String) return null;
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return null;
+    if (models.contains(trimmed)) return trimmed;
+    return baseModelForInpaintTransport(trimmed);
+  }
+
+  static ({
+    Map<String, dynamic> sourceSettingsJson,
+    Map<String, dynamic> sourceSeedJson,
+    String? validModel,
+    String? positivePrompt,
+    String? negativePrompt,
+    List<CharacterConfig>? characters,
+    bool hasValidContent,
+  }) _extractMetadataSource(
+    Map<String, dynamic> metadata, {
     String? prompt,
     String? model,
   }) {
-    final working = baseProfile.copy();
-    final importedModel =
-        model?.isNotEmpty == true ? model! : working.paramConfig.model;
-    working.paramConfig = _metadataDefaultsForModel(importedModel);
-    var loadedCount = working.paramConfig.loadJson(
-      _metadataSettingsJson(metadata, model: model),
+    final validModel =
+        _validMetadataModel(model) ?? _validMetadataModel(metadata['model']);
+    final sourceSettingsJson =
+        _metadataSourceSettingsJson(metadata, validModel: validModel);
+    final sourceSeedJson = _metadataSourceSeedJson(metadata);
+    final positivePrompt = prompt ?? _metadataBasePrompt(metadata);
+    final negativePrompt = _metadataNegativePrompt(metadata);
+    final characters = _metadataCharacters(metadata, model: validModel);
+    final settingsProbe = ParamConfig.fromJson(ParamConfig().toJson());
+    final settingsLoadable = sourceSettingsJson.isNotEmpty &&
+        settingsProbe.loadJson(sourceSettingsJson) > 0;
+    final hasValidContent = settingsLoadable ||
+        sourceSeedJson.isNotEmpty ||
+        positivePrompt != null ||
+        negativePrompt != null ||
+        characters != null;
+    return (
+      sourceSettingsJson:
+          settingsLoadable ? sourceSettingsJson : const <String, dynamic>{},
+      sourceSeedJson: sourceSeedJson,
+      validModel: validModel,
+      positivePrompt: positivePrompt,
+      negativePrompt: negativePrompt,
+      characters: characters,
+      hasValidContent: hasValidContent,
     );
-    final seedJson = _metadataSeedJson(metadata);
+  }
+
+  (GenerationProfile, int) _buildImportedFixedProfileFromMetadata({
+    required GenerationProfile baseProfile,
+    required Map<String, dynamic> metadata,
+    required ({
+      Map<String, dynamic> sourceSettingsJson,
+      Map<String, dynamic> sourceSeedJson,
+      String? validModel,
+      String? positivePrompt,
+      String? negativePrompt,
+      List<CharacterConfig>? characters,
+      bool hasValidContent,
+    }) source,
+  }) {
+    if (!source.hasValidContent) return (baseProfile, 0);
+    final working = baseProfile.copy();
+    final importedModel = source.validModel ?? working.paramConfig.model;
+    working.paramConfig = _metadataDefaultsForModel(importedModel);
+    final settingsToLoad = Map<String, dynamic>.from(source.sourceSettingsJson);
+    if (!settingsToLoad.containsKey('variety_plus')) {
+      // NovelAI records Variety+ via skip_cfg_above_sigma; absence means off.
+      settingsToLoad['variety_plus'] = false;
+    }
+    var loadedCount = working.paramConfig.loadJson(settingsToLoad);
+    final seedJson = source.sourceSeedJson.isNotEmpty
+        ? source.sourceSeedJson
+        : const <String, dynamic>{'random_seed': true};
     loadedCount += working.paramConfig.loadJson(seedJson);
     _keepHighEffortDefaults(working.paramConfig);
-    final negative = _metadataNegativePrompt(metadata);
+    final negative = source.negativePrompt;
     if (negative != null) {
       working.negativePromptConfig = fixedPromptConfig(
         negative,
@@ -1260,7 +1400,7 @@ class PayloadConfig extends ChangeNotifier {
         negative: true,
       );
     }
-    final positive = prompt ?? _metadataBasePrompt(metadata);
+    final positive = source.positivePrompt;
     if (positive != null) {
       working.rootPromptConfig = fixedPromptConfig(
         _normalizeImportedTextPrompt(
@@ -1273,7 +1413,7 @@ class PayloadConfig extends ChangeNotifier {
     } else {
       working.rootPromptConfig = fixedPromptConfig('');
     }
-    final characters = _metadataCharacters(metadata, model: model);
+    final characters = source.characters;
     if (characters != null) {
       working.characterConfigList = characters;
       loadedCount += max(1, characters.length);
@@ -1288,16 +1428,18 @@ class PayloadConfig extends ChangeNotifier {
     String? prompt,
     String? model,
   }) {
-    if (!_hasRecognizedMetadataKeys(metadata) &&
-        prompt == null &&
-        (model == null || model.isEmpty)) {
+    final source = _extractMetadataSource(
+      metadata,
+      prompt: prompt,
+      model: model,
+    );
+    if (!source.hasValidContent) {
       return 0;
     }
     final (working, loadedCount) = _buildImportedFixedProfileFromMetadata(
       baseProfile: fixedProfile,
       metadata: metadata,
-      prompt: prompt,
-      model: model,
+      source: source,
     );
     if (loadedCount == 0) return 0;
     fixedProfile = working;
@@ -1323,11 +1465,15 @@ class PayloadConfig extends ChangeNotifier {
       final sanitizedMetadata = Map<String, dynamic>.from(promptMetadata)
         ..remove('width')
         ..remove('height');
+      final source = _extractMetadataSource(
+        sanitizedMetadata,
+        prompt: promptText,
+        model: snapshot.parameters.model,
+      );
       final (working, loadedCount) = _buildImportedFixedProfileFromMetadata(
         baseProfile: previous,
         metadata: sanitizedMetadata,
-        prompt: promptText,
-        model: snapshot.parameters.model,
+        source: source,
       );
       if (loadedCount > 0) {
         if (previousSizes.isNotEmpty) {
@@ -1355,14 +1501,12 @@ class PayloadConfig extends ChangeNotifier {
     String? prompt,
     String? model,
   }) {
-    final hasRecord = _hasRecognizedMetadataKeys(metadata);
-    final settingsJson = hasRecord || (model != null && model.isNotEmpty)
-        ? _metadataSettingsJson(metadata, model: model)
-        : const <String, dynamic>{};
-    final settingsProbe =
-        ParamConfig.fromJson(fixedProfile.paramConfig.toJson());
-    final settingsCount =
-        settingsJson.isEmpty ? 0 : settingsProbe.loadJson(settingsJson);
+    final source = _extractMetadataSource(
+      metadata,
+      prompt: prompt,
+      model: model,
+    );
+    final hasRecord = source.hasValidContent;
     return MetadataImportAvailability(
       // A missing prompt in an otherwise valid generation record must be able
       // to clear stale fixed text instead of silently keeping it.
@@ -1373,7 +1517,7 @@ class PayloadConfig extends ChangeNotifier {
       // Empty or absent character metadata means there were no characters;
       // importing that category must clear stale characters in the profile.
       characters: hasRecord,
-      settings: settingsCount > 0,
+      settings: source.sourceSettingsJson.isNotEmpty,
       seed: hasRecord,
     );
   }
@@ -1384,16 +1528,19 @@ class PayloadConfig extends ChangeNotifier {
     String? model,
     required MetadataImportOptions options,
   }) {
-    if (!_hasRecognizedMetadataKeys(metadata) &&
-        prompt == null &&
-        (model == null || model.isEmpty)) {
+    final source = _extractMetadataSource(
+      metadata,
+      prompt: prompt,
+      model: model,
+    );
+    if (!source.hasValidContent) {
       return 0;
     }
     final working = fixedProfile.copy();
     var loadedCount = 0;
 
     if (options.undesiredContent) {
-      final imported = _metadataNegativePrompt(metadata);
+      final imported = source.negativePrompt;
       if (imported != null) {
         final next = _prepareImportedPrompt(imported, options.cleanImports);
         final value = options.append
@@ -1409,8 +1556,9 @@ class PayloadConfig extends ChangeNotifier {
         working.paramConfig.negativePrompt = value;
         loadedCount++;
       } else if (!options.append) {
-        final modelDefaults =
-            _metadataDefaultsForModel(model ?? working.paramConfig.model);
+        final modelDefaults = _metadataDefaultsForModel(
+          source.validModel ?? working.paramConfig.model,
+        );
         working.negativePromptConfig = fixedPromptConfig(
           modelDefaults.negativePrompt,
           negative: true,
@@ -1421,7 +1569,7 @@ class PayloadConfig extends ChangeNotifier {
     }
 
     if (options.characters) {
-      final imported = _metadataCharacters(metadata, model: model);
+      final imported = source.characters;
       if (imported != null) {
         if (options.cleanImports) {
           for (final character in imported) {
@@ -1459,32 +1607,39 @@ class PayloadConfig extends ChangeNotifier {
       }
     }
 
-    if (options.settings) {
+    final appliedSettings =
+        options.settings && source.sourceSettingsJson.isNotEmpty;
+    if (appliedSettings) {
       final currentSeed = working.paramConfig.seed;
       final currentRandomSeed = working.paramConfig.randomSeed;
       final currentNegativePrompt = working.paramConfig.negativePrompt;
-      final importedModel =
-          model?.isNotEmpty == true ? model! : working.paramConfig.model;
+      final importedModel = source.validModel ?? working.paramConfig.model;
       working.paramConfig = _metadataDefaultsForModel(
         importedModel,
         seed: currentSeed,
         randomSeed: currentRandomSeed,
         negativePrompt: currentNegativePrompt,
       );
-      loadedCount += working.paramConfig.loadJson(
-        _metadataSettingsJson(metadata, model: model),
-      );
+      final settingsToLoad =
+          Map<String, dynamic>.from(source.sourceSettingsJson);
+      if (!settingsToLoad.containsKey('variety_plus')) {
+        settingsToLoad['variety_plus'] = false;
+      }
+      loadedCount += working.paramConfig.loadJson(settingsToLoad);
       _keepHighEffortDefaults(working.paramConfig);
     }
 
     if (options.seed) {
-      loadedCount += working.paramConfig.loadJson(_metadataSeedJson(metadata));
+      final seedJson = source.sourceSeedJson.isNotEmpty
+          ? source.sourceSeedJson
+          : const <String, dynamic>{'random_seed': true};
+      loadedCount += working.paramConfig.loadJson(seedJson);
     }
 
     // Resolve the selected model first. Removing an automatic block would
     // lose conditioning if the user kept a model without automatic text.
     if (options.prompt) {
-      final imported = prompt ?? _metadataBasePrompt(metadata);
+      final imported = source.positivePrompt;
       if (imported != null) {
         final normalized = _normalizeImportedTextPrompt(
           imported,
@@ -1506,7 +1661,7 @@ class PayloadConfig extends ChangeNotifier {
 
     if (loadedCount == 0) return 0;
     fixedProfile = working;
-    if (options.settings) _disableTransientGenerationInputs();
+    if (appliedSettings) _disableTransientGenerationInputs();
     _usingImportedFixedProfile = true;
     _importedFixedRevision++;
     _syncSettingsWithActiveProfile();
@@ -1623,32 +1778,6 @@ class PayloadConfig extends ChangeNotifier {
     return value is String ? value : null;
   }
 
-  static const Set<String> _recognizedExtraMetadataKeys = {
-    'seed',
-    'random_seed',
-    'skip_cfg_above_sigma',
-    'model',
-    'input',
-    'prompt',
-    'negative_prompt',
-    'uc',
-    'v4_prompt',
-    'v4_negative_prompt',
-    'characterPrompts',
-    'model_name',
-    'model_hash',
-  };
-
-  static bool _hasRecognizedMetadataKeys(Map<String, dynamic> metadata) {
-    for (final key in metadata.keys) {
-      if (_metadataSettingKeys.contains(key) ||
-          _recognizedExtraMetadataKeys.contains(key)) {
-        return true;
-      }
-    }
-    return false;
-  }
-
   static const Set<String> _metadataSettingKeys = {
     'sizes',
     'width',
@@ -1691,47 +1820,75 @@ class PayloadConfig extends ChangeNotifier {
     'tag_hint_transparent_background',
   };
 
-  static Map<String, dynamic> _metadataSettingsJson(
+  static Map<String, dynamic> _metadataSourceSettingsJson(
     Map<String, dynamic> metadata, {
-    String? model,
+    String? validModel,
   }) {
     final result = <String, dynamic>{};
     for (final key in _metadataSettingKeys) {
+      if (key == 'width' ||
+          key == 'height' ||
+          key == 'sizes' ||
+          key == 'quality_boost' ||
+          key == 'variety_plus') {
+        continue;
+      }
       if (!metadata.containsKey(key)) continue;
       final value = metadata[key];
       if (value == null && _nullableMetadataSettingKeys.contains(key)) {
         result[key] = null;
         continue;
       }
-      if (key == 'sizes' && value is List) {
-        final sizes = value
-            .whereType<Map>()
-            .where(
-              (entry) => entry['width'] is num && entry['height'] is num,
-            )
-            .map(
-              (entry) => <String, dynamic>{
-                'width': entry['width'],
-                'height': entry['height'],
-              },
-            )
-            .toList(growable: false);
-        if (sizes.isNotEmpty) result[key] = sizes;
-        continue;
-      }
       if (_isValidMetadataSetting(key, value)) result[key] = value;
+    }
+    final width = metadata['width'];
+    final height = metadata['height'];
+    if (width is num &&
+        height is num &&
+        width.isFinite &&
+        height.isFinite &&
+        width > 0 &&
+        height > 0) {
+      result['width'] = width;
+      result['height'] = height;
+    }
+    final rawSizes = metadata['sizes'];
+    if (rawSizes is List) {
+      final sizes = rawSizes
+          .whereType<Map>()
+          .where(
+            (entry) =>
+                entry['width'] is num &&
+                entry['height'] is num &&
+                (entry['width'] as num).isFinite &&
+                (entry['height'] as num).isFinite &&
+                (entry['width'] as num) > 0 &&
+                (entry['height'] as num) > 0,
+          )
+          .map(
+            (entry) => <String, dynamic>{
+              'width': entry['width'],
+              'height': entry['height'],
+            },
+          )
+          .toList(growable: false);
+      if (sizes.isNotEmpty) result['sizes'] = sizes;
     }
     if (metadata.containsKey('quality_boost') &&
         metadata['quality_boost'] is bool) {
       result['qualityToggle'] = metadata['quality_boost'];
-      result.remove('quality_boost');
     }
     // NovelAI stores Variety+ as the computed sigma threshold in generated
-    // image metadata. A missing/null threshold means the switch was off. Keep
-    // accepting the app's own explicit boolean for compatibility JSON.
-    result['variety_plus'] = metadata.containsKey('skip_cfg_above_sigma')
-        ? metadata['skip_cfg_above_sigma'] is num
-        : metadata['variety_plus'] == true;
+    // image metadata. An explicit null threshold means the switch was off.
+    if (metadata.containsKey('skip_cfg_above_sigma')) {
+      final sigma = metadata['skip_cfg_above_sigma'];
+      if (sigma == null || (sigma is num && sigma.isFinite)) {
+        result['variety_plus'] = sigma is num;
+      }
+    } else if (metadata.containsKey('variety_plus') &&
+        metadata['variety_plus'] is bool) {
+      result['variety_plus'] = metadata['variety_plus'];
+    }
     final v4Prompt = metadata['v4_prompt'];
     if (v4Prompt is Map && v4Prompt['use_coords'] is bool) {
       result['auto_position'] = !(v4Prompt['use_coords'] as bool);
@@ -1742,26 +1899,28 @@ class PayloadConfig extends ChangeNotifier {
         v4NegativePrompt['legacy_uc'] is bool) {
       result['legacy_uc'] = v4NegativePrompt['legacy_uc'];
     }
-    if (model != null && model.isNotEmpty) result['model'] = model;
+    if (validModel != null && validModel.isNotEmpty) {
+      result['model'] = validModel;
+    }
     return result;
   }
 
-  static Map<String, dynamic> _metadataSeedJson(
+  static Map<String, dynamic> _metadataSourceSeedJson(
     Map<String, dynamic> metadata,
   ) {
-    if (metadata['seed'] is num) return {'seed': metadata['seed']};
-    if (metadata['random_seed'] is bool) {
-      return {'random_seed': metadata['random_seed']};
+    final seed = metadata['seed'];
+    if (seed is num && seed.isFinite) return {'seed': seed};
+    final randomSeed = metadata['random_seed'];
+    if (randomSeed is bool) {
+      return {'random_seed': randomSeed};
     }
-    // Generated images always represent one concrete seed. If it is absent,
-    // do not inherit an unrelated fixed seed from the current profile.
-    return const {'random_seed': true};
+    return const <String, dynamic>{};
   }
 
   static bool _isValidMetadataSetting(String key, Object? value) {
     if (value == null) return false;
     if (const {'sampler', 'noise_schedule'}.contains(key)) {
-      return value is String;
+      return value is String && value.isNotEmpty;
     }
     if (const {
       'width',
@@ -1776,7 +1935,7 @@ class PayloadConfig extends ChangeNotifier {
       'tag_hint_qt',
       'tag_hint_uc_preset',
     }.contains(key)) {
-      return value is num;
+      return value is num && value.isFinite;
     }
     return value is bool;
   }
@@ -1871,6 +2030,9 @@ class PayloadConfig extends ChangeNotifier {
       positives = legacyCharacters;
     }
     if (positives == null) return null;
+    if (positives.isNotEmpty && !positives.any((entry) => entry is Map)) {
+      return null;
+    }
     // V5 free-positioning metadata stores the character as a continuous
     // normalized point; preserve it as freeCenter instead of quantizing to a
     // legacy grid cell so the point lands back on the free canvas. V4 also

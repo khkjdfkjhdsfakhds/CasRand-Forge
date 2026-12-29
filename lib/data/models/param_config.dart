@@ -270,6 +270,15 @@ class ParamConfig {
     if (json['sizes'] is List) {
       final importedSizes = (json['sizes'] as List)
           .whereType<Map<String, dynamic>>()
+          .where(
+            (entry) =>
+                entry['width'] is num &&
+                entry['height'] is num &&
+                (entry['width'] as num).isFinite &&
+                (entry['height'] as num).isFinite &&
+                (entry['width'] as num) > 0 &&
+                (entry['height'] as num) > 0,
+          )
           .map(GenerationSize.fromJson)
           .toList();
       if (importedSizes.isNotEmpty) {
@@ -280,7 +289,12 @@ class ParamConfig {
     if (json.containsKey('width') && json.containsKey('height')) {
       final width = json['width'];
       final height = json['height'];
-      if (width is num && height is num) {
+      if (width is num &&
+          height is num &&
+          width.isFinite &&
+          height.isFinite &&
+          width > 0 &&
+          height > 0) {
         sizes = [
           GenerationSize(width: width.toInt(), height: height.toInt()),
         ];
@@ -289,116 +303,168 @@ class ParamConfig {
     }
     if (json.containsKey('scale')) {
       final value = json['scale'];
-      if (value is num) {
+      if (value is num && value.isFinite) {
         scale = value.toDouble();
         loadCount++;
       }
     }
     if (json.containsKey('sampler')) {
-      sampler = json['sampler'];
-      loadCount++;
+      final value = json['sampler'];
+      if (value is String && value.isNotEmpty) {
+        sampler = value;
+        loadCount++;
+      }
     }
     if (json.containsKey('steps')) {
       final value = json['steps'];
-      if (value is num) {
+      if (value is num && value.isFinite) {
         steps = value.toInt();
         loadCount++;
       }
     }
     if (json.containsKey('n_samples')) {
       final value = json['n_samples'];
-      if (value is num) {
+      if (value is num && value.isFinite) {
         nSamples = value.toInt();
         loadCount++;
       }
     }
     if (json.containsKey('ucPreset')) {
-      ucPreset = json['ucPreset'];
-      loadCount++;
+      final value = json['ucPreset'];
+      if (value is num && value.isFinite) {
+        ucPreset = value.toInt();
+        loadCount++;
+      }
     }
     if (json.containsKey('qualityToggle')) {
-      qualityToggle = json['qualityToggle'];
-      loadCount++;
+      final value = json['qualityToggle'];
+      if (value is bool) {
+        qualityToggle = value;
+        loadCount++;
+      }
     }
     if (json.containsKey('sm')) {
-      sm = json['sm'];
-      loadCount++;
+      final value = json['sm'];
+      if (value is bool) {
+        sm = value;
+        loadCount++;
+      }
     }
     if (json.containsKey('sm_dyn')) {
-      smDyn = json['sm_dyn'];
-      loadCount++;
+      final value = json['sm_dyn'];
+      if (value is bool) {
+        smDyn = value;
+        loadCount++;
+      }
     }
     if (json.containsKey('dynamic_thresholding')) {
-      dynamicThresholding = json['dynamic_thresholding'];
-      loadCount++;
+      final value = json['dynamic_thresholding'];
+      if (value is bool) {
+        dynamicThresholding = value;
+        loadCount++;
+      }
     }
     if (json.containsKey('controlnet_strength')) {
-      controlNetStrength = json['controlnet_strength'] is int
-          ? (json['controlnet_strength'] as int).toDouble()
-          : json['controlnet_strength'];
-      loadCount++;
+      final value = json['controlnet_strength'];
+      if (value is num && value.isFinite) {
+        controlNetStrength = value.toDouble();
+        loadCount++;
+      }
     }
     if (json.containsKey('legacy')) {
-      legacy = json['legacy'];
-      loadCount++;
+      final value = json['legacy'];
+      if (value is bool) {
+        legacy = value;
+        loadCount++;
+      }
     }
     if (json.containsKey('legacy_v3_extend')) {
-      legacyV3Extend = json['legacy_v3_extend'] == true;
-      loadCount++;
+      final value = json['legacy_v3_extend'];
+      if (value is bool) {
+        legacyV3Extend = value;
+        loadCount++;
+      }
     }
     if (json.containsKey('add_original_image')) {
-      addOriginalImage = json['add_original_image'];
-      loadCount++;
+      final value = json['add_original_image'];
+      if (value is bool) {
+        addOriginalImage = value;
+        loadCount++;
+      }
     }
     if (json.containsKey('uncond_scale')) {
-      uncondScale = json['uncond_scale'] is int
-          ? (json['uncond_scale'] as int).toDouble()
-          : json['uncond_scale'];
-      loadCount++;
+      final value = json['uncond_scale'];
+      if (value is num && value.isFinite) {
+        uncondScale = value.toDouble();
+        loadCount++;
+      }
     }
     if (json.containsKey('cfg_rescale')) {
       final value = json['cfg_rescale'];
-      if (value is num) {
+      if (value is num && value.isFinite) {
         cfgRescale = value.toDouble();
         loadCount++;
       }
     }
     if (json.containsKey('noise_schedule')) {
-      noiseSchedule = json['noise_schedule'];
-      loadCount++;
+      final value = json['noise_schedule'];
+      if (value is String && value.isNotEmpty) {
+        noiseSchedule = value;
+        loadCount++;
+      }
     }
     if (json.containsKey('deliberate_euler_ancestral_bug')) {
-      deliberateEulerAncestralBug =
-          json['deliberate_euler_ancestral_bug'] as bool?;
-      loadCount++;
+      final value = json['deliberate_euler_ancestral_bug'];
+      if (value == null || value is bool) {
+        deliberateEulerAncestralBug = value as bool?;
+        loadCount++;
+      }
     }
     if (json.containsKey('prefer_brownian')) {
-      preferBrownian = json['prefer_brownian'] as bool?;
-      loadCount++;
+      final value = json['prefer_brownian'];
+      if (value == null || value is bool) {
+        preferBrownian = value as bool?;
+        loadCount++;
+      }
     }
     if (json.containsKey('straight_alpha')) {
-      straightAlpha = json['straight_alpha'] as bool?;
-      loadCount++;
+      final value = json['straight_alpha'];
+      if (value == null || value is bool) {
+        straightAlpha = value as bool?;
+        loadCount++;
+      }
     }
     if (json.containsKey('tag_hint_qt')) {
-      tagHintQt = (json['tag_hint_qt'] as num?)?.toInt();
-      loadCount++;
+      final value = json['tag_hint_qt'];
+      if (value == null || (value is num && value.isFinite)) {
+        tagHintQt = (value as num?)?.toInt();
+        loadCount++;
+      }
     }
     if (json.containsKey('tag_hint_uc_preset')) {
-      tagHintUcPreset = (json['tag_hint_uc_preset'] as num?)?.toInt();
-      loadCount++;
+      final value = json['tag_hint_uc_preset'];
+      if (value == null || (value is num && value.isFinite)) {
+        tagHintUcPreset = (value as num?)?.toInt();
+        loadCount++;
+      }
     }
     if (json.containsKey('tag_hint_transparent_background')) {
-      transparentBackground = json['tag_hint_transparent_background'] == true;
-      loadCount++;
+      final value = json['tag_hint_transparent_background'];
+      if (value == null || value is bool) {
+        transparentBackground = value == true;
+        loadCount++;
+      }
     }
     if (json.containsKey('negative_prompt')) {
-      negativePrompt = json['negative_prompt'];
-      loadCount++;
+      final value = json['negative_prompt'];
+      if (value is String) {
+        negativePrompt = value;
+        loadCount++;
+      }
     }
     if (json.containsKey('seed')) {
       final importedSeed = json['seed'];
-      if (importedSeed is num) {
+      if (importedSeed is num && importedSeed.isFinite) {
         seed = importedSeed.toInt();
         randomSeed = false;
         loadCount++;
@@ -408,12 +474,18 @@ class ParamConfig {
       loadCount++;
     }
     if (json.containsKey('use_coords')) {
-      autoPosition = !(json['use_coords'] as bool);
-      loadCount++;
+      final value = json['use_coords'];
+      if (value is bool) {
+        autoPosition = !value;
+        loadCount++;
+      }
     }
     if (json.containsKey('uc')) {
-      negativePrompt = json['uc'];
-      loadCount++;
+      final value = json['uc'];
+      if (value is String) {
+        negativePrompt = value;
+        loadCount++;
+      }
     }
     if (json['variety_plus'] is bool) {
       varietyPlus = json['variety_plus'] as bool;

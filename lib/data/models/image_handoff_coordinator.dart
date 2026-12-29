@@ -1,10 +1,14 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
+import 'package:get_it/get_it.dart';
 import 'package:image/image.dart' as img;
 import 'package:nai_casrand/core/constants/parameters.dart';
+import 'package:nai_casrand/data/models/command_status.dart';
 import 'package:nai_casrand/data/models/displayed_image_size.dart';
+import 'package:nai_casrand/data/models/generation_profile.dart';
 import 'package:nai_casrand/data/models/navigation_request.dart';
 import 'package:nai_casrand/data/models/payload_config.dart';
+import 'package:nai_casrand/data/services/config_service.dart';
 
 class ImageDimensions {
   final int width;
@@ -23,6 +27,32 @@ typedef ImagePreviewCreator = Future<Uint8List> Function(
 );
 
 typedef _TargetImageState = ({Object config, int revision});
+
+typedef _HandoffTargetGuard = ({
+  _TargetImageState imageState,
+  String? configUuid,
+  GenerationTarget generationTarget,
+  PromptScheme scheme,
+  GenerationProfile activeProfile,
+  int importedFixedRevision,
+});
+
+bool _defaultIsGenerationLocked() {
+  if (!GetIt.I.isRegistered<CommandStatus>()) return false;
+  final status = GetIt.I<CommandStatus>();
+  return status.isGenerationActive.value ||
+      status.isStopping.value ||
+      status.isMutatingConfig.value;
+}
+
+String? _readCurrentConfigUuid() {
+  if (!GetIt.I.isRegistered<ConfigService>()) return null;
+  try {
+    return GetIt.I<ConfigService>().currentUuid;
+  } on Error {
+    return null;
+  }
+}
 
 enum ImageHandoffAction { imageToImage, inpaint, enhance, directorTools }
 
@@ -76,6 +106,7 @@ class ImageHandoffCoordinator extends ChangeNotifier {
   final NavigationRequest navigation;
   final ImageDimensionsReader _readDimensions;
   final ImagePreviewCreator _createPreview;
+  final bool Function() _isGenerationLocked;
 
   ImageHandoffPhase _phase = ImageHandoffPhase.idle;
   ImageHandoffAction? _action;
@@ -86,14 +117,23 @@ class ImageHandoffCoordinator extends ChangeNotifier {
   bool _updateFixedProfile = false;
   Object? _error;
   int _generation = 0;
+  bool _disposed = false;
+
+  @override
+  void dispose() {
+    _disposed = true;
+    super.dispose();
+  }
 
   ImageHandoffCoordinator({
     required this.payloadConfig,
     required this.navigation,
     ImageDimensionsReader? readDimensions,
     ImagePreviewCreator? createPreview,
+    bool Function()? isGenerationLocked,
   })  : _readDimensions = readDimensions ?? _defaultImageDimensionsReader,
-        _createPreview = createPreview ?? _defaultImagePreviewCreator;
+        _createPreview = createPreview ?? _defaultImagePreviewCreator,
+        _isGenerationLocked = isGenerationLocked ?? _defaultIsGenerationLocked;
 
   ImageHandoffPhase get phase => _phase;
   ImageHandoffAction? get action => _action;
@@ -196,6 +236,9 @@ class ImageHandoffCoordinator extends ChangeNotifier {
     String? model,
     bool updateFixedProfile = false,
   }) {
+    if (_isGenerationLocked()) {
+      return false;
+    }
     if (_phase == ImageHandoffPhase.preparing &&
         _action == action &&
         identical(_bytes, bytes)) {
@@ -211,14 +254,14 @@ class ImageHandoffCoordinator extends ChangeNotifier {
     _model = model;
     _updateFixedProfile = updateFixedProfile;
     _error = null;
-    final targetImageState = _targetImageState(action);
+    final guard = _captureGuard(action);
     navigate();
     notifyListeners();
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _prepareAndCommit(
         requestGeneration: requestGeneration,
-        targetImageState: targetImageState,
+        guard: guard,
         action: action,
         bytes: bytes,
       );
@@ -228,14 +271,18 @@ class ImageHandoffCoordinator extends ChangeNotifier {
 
   Future<void> _prepareAndCommit({
     required int requestGeneration,
-    required _TargetImageState targetImageState,
+    required _HandoffTargetGuard guard,
     required ImageHandoffAction action,
     required Uint8List bytes,
   }) async {
     try {
+      if (_disposed || !_isGuardValid(action, guard)) {
+        _finishSuperseded(requestGeneration);
+        return;
+      }
       final dimensions = await _readDimensions(bytes);
-      if (requestGeneration != _generation) return;
-      if (!_targetImageStateMatches(action, targetImageState)) {
+      if (_disposed || requestGeneration != _generation) return;
+      if (!_isGuardValid(action, guard)) {
         _finishSuperseded(requestGeneration);
         return;
       }
@@ -244,8 +291,8 @@ class ImageHandoffCoordinator extends ChangeNotifier {
       if (action == ImageHandoffAction.imageToImage ||
           action == ImageHandoffAction.inpaint) {
         previewBytes = await _createPreview(bytes, dimensions);
-        if (requestGeneration != _generation) return;
-        if (!_targetImageStateMatches(action, targetImageState)) {
+        if (_disposed || requestGeneration != _generation) return;
+        if (!_isGuardValid(action, guard)) {
           _finishSuperseded(requestGeneration);
           return;
         }
@@ -314,8 +361,8 @@ class ImageHandoffCoordinator extends ChangeNotifier {
       _error = null;
       notifyListeners();
     } catch (error) {
-      if (requestGeneration != _generation) return;
-      if (!_targetImageStateMatches(action, targetImageState)) {
+      if (_disposed || requestGeneration != _generation) return;
+      if (!_isGuardValid(action, guard)) {
         _finishSuperseded(requestGeneration);
         return;
       }
@@ -323,6 +370,31 @@ class ImageHandoffCoordinator extends ChangeNotifier {
       _error = error;
       notifyListeners();
     }
+  }
+
+  _HandoffTargetGuard _captureGuard(ImageHandoffAction action) => (
+        imageState: _targetImageState(action),
+        configUuid: _readCurrentConfigUuid(),
+        generationTarget: payloadConfig.generationTarget,
+        scheme: payloadConfig.currentPromptScheme,
+        activeProfile: payloadConfig.activeProfile,
+        importedFixedRevision: payloadConfig.importedFixedRevision,
+      );
+
+  bool _isGuardValid(ImageHandoffAction action, _HandoffTargetGuard guard) {
+    if (_isGenerationLocked()) return false;
+    if (_readCurrentConfigUuid() != guard.configUuid) return false;
+    if (payloadConfig.generationTarget != guard.generationTarget) return false;
+    if (!identical(payloadConfig.currentPromptScheme, guard.scheme)) {
+      return false;
+    }
+    if (!identical(payloadConfig.activeProfile, guard.activeProfile)) {
+      return false;
+    }
+    if (payloadConfig.importedFixedRevision != guard.importedFixedRevision) {
+      return false;
+    }
+    return _targetImageStateMatches(action, guard.imageState);
   }
 
   _TargetImageState _targetImageState(ImageHandoffAction action) =>
@@ -351,7 +423,7 @@ class ImageHandoffCoordinator extends ChangeNotifier {
   }
 
   void _finishSuperseded(int requestGeneration) {
-    if (requestGeneration != _generation) return;
+    if (_disposed || requestGeneration != _generation) return;
     _phase = ImageHandoffPhase.idle;
     _error = null;
     notifyListeners();

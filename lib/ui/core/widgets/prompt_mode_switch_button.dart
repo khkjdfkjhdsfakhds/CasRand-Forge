@@ -56,6 +56,15 @@ class PromptModeSwitchButton extends StatelessWidget {
   }
 }
 
+String? _readCurrentConfigUuid() {
+  if (!GetIt.I.isRegistered<ConfigService>()) return null;
+  try {
+    return GetIt.I<ConfigService>().currentUuid;
+  } on Error {
+    return null;
+  }
+}
+
 Future<void> showPromptModeSwitchDialog(
   BuildContext context, {
   required PayloadConfig payloadConfig,
@@ -84,9 +93,33 @@ Future<void> showPromptModeSwitchDialog(
   }
 
   var doNotAskAgain = false;
-  final target = payloadConfig.generationTarget;
-  final schemeName = payloadConfig.currentPromptScheme.name;
-  final (currentText, effectText) = switch (target) {
+  final initialConfigUuid = _readCurrentConfigUuid();
+  final initialScheme = payloadConfig.currentPromptScheme;
+  final initialSchemeMode = initialScheme.mode;
+  final initialTarget = payloadConfig.generationTarget;
+  final initialUsingImported = payloadConfig.usingImportedFixedProfile;
+  final initialImportedRevision = payloadConfig.importedFixedRevision;
+
+  bool targetChanged() {
+    if (_readCurrentConfigUuid() != initialConfigUuid) return true;
+    if (payloadConfig.generationTarget != initialTarget) return true;
+    if (!identical(payloadConfig.currentPromptScheme, initialScheme)) {
+      return true;
+    }
+    if (payloadConfig.currentPromptScheme.mode != initialSchemeMode) {
+      return true;
+    }
+    if (payloadConfig.usingImportedFixedProfile != initialUsingImported) {
+      return true;
+    }
+    if (payloadConfig.importedFixedRevision != initialImportedRevision) {
+      return true;
+    }
+    return false;
+  }
+
+  final schemeName = initialScheme.name;
+  final (currentText, effectText) = switch (initialTarget) {
     GenerationTarget.importedFixed => (
         context.tr('prompt_mode_current_imported'),
         context.tr(
@@ -125,9 +158,13 @@ Future<void> showPromptModeSwitchDialog(
     context: context,
     builder: (dialogContext) => StatefulBuilder(
       builder: (context, setState) => ListenableBuilder(
-        listenable: generationBusyListenable(generation: generationViewmodel),
+        listenable: Listenable.merge([
+          payloadConfig,
+          generationBusyListenable(generation: generationViewmodel),
+        ]),
         builder: (context, _) {
           final locked = isGenerationBusy(generation: generationViewmodel);
+          final staleTarget = targetChanged();
           return AlertDialog(
             title: Text(context.tr('prompt_mode_switch_title')),
             content: ConstrainedBox(
@@ -160,6 +197,15 @@ Future<void> showPromptModeSwitchDialog(
                       ),
                     ),
                   ],
+                  if (staleTarget) ...[
+                    const SizedBox(height: 12),
+                    Text(
+                      context.tr('prompt_mode_target_changed'),
+                      style: TextStyle(
+                        color: Theme.of(context).colorScheme.error,
+                      ),
+                    ),
+                  ],
                   const SizedBox(height: 8),
                   CheckboxListTile(
                     key: const Key('prompt-mode-dont-ask-again'),
@@ -180,8 +226,9 @@ Future<void> showPromptModeSwitchDialog(
               ),
               FilledButton(
                 key: const Key('prompt-mode-confirm-switch'),
-                onPressed:
-                    locked ? null : () => Navigator.of(dialogContext).pop(true),
+                onPressed: locked || staleTarget
+                    ? null
+                    : () => Navigator.of(dialogContext).pop(true),
                 child: Text(context.tr('prompt_mode_confirm_switch')),
               ),
             ],
@@ -193,6 +240,12 @@ Future<void> showPromptModeSwitchDialog(
   if (confirmed != true || !context.mounted) return;
   if (isGenerationBusy(generation: generationViewmodel)) {
     showGenerationLockedError(context);
+    return;
+  }
+  if (targetChanged()) {
+    if (ScaffoldMessenger.maybeOf(context) != null) {
+      showErrorBar(context, context.tr('prompt_mode_target_changed'));
+    }
     return;
   }
   if (doNotAskAgain) {

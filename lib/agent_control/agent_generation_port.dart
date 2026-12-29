@@ -53,6 +53,8 @@ abstract class AgentGenerationPort {
   List<AgentResultView> get results;
   void start();
   void stop();
+  void beginConfigMutation();
+  void endConfigMutation();
 }
 
 class ViewmodelGenerationPort implements AgentGenerationPort {
@@ -82,6 +84,12 @@ class ViewmodelGenerationPort implements AgentGenerationPort {
 
   @override
   void stop() => _viewmodel.stopGeneration();
+
+  @override
+  void beginConfigMutation() => _status.beginConfigMutation();
+
+  @override
+  void endConfigMutation() => _status.endConfigMutation();
 
   AgentResultView _view(Command<void, InfoCardContent> card) {
     final content = card.value;

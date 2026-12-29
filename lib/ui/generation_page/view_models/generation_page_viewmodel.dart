@@ -286,7 +286,10 @@ class GenerationPageViewmodel extends ChangeNotifier {
   Object? get toolBatchError => _toolBatchError;
   BatchToolSnapshot? get activeBatchTool => payloadConfig.activeBatchTool;
   bool get canChangeBatchTool =>
-      !isBusyPreparingOrSingle && !commandStatus.isGenerationActive.value;
+      !isBusyPreparingOrSingle &&
+      !commandStatus.isGenerationActive.value &&
+      !commandStatus.isStopping.value &&
+      !commandStatus.isMutatingConfig.value;
 
   Future<bool> setBatchToolEnabled(BatchToolKind kind, bool enabled) async {
     if (!canChangeBatchTool) return false;
@@ -359,6 +362,9 @@ class GenerationPageViewmodel extends ChangeNotifier {
       await _preparationFeedbackBarrier();
       if (_disposed ||
           stopRevision != _stopRevision ||
+          commandStatus.isGenerationActive.value ||
+          commandStatus.isStopping.value ||
+          commandStatus.isMutatingConfig.value ||
           !identical(payloadConfig, owner) ||
           !identical(owner.activeProfile, profile) ||
           fingerprint != _generationRetryFingerprint()) {
@@ -445,6 +451,9 @@ class GenerationPageViewmodel extends ChangeNotifier {
       }
       if (_disposed ||
           stopRevision != _stopRevision ||
+          commandStatus.isGenerationActive.value ||
+          commandStatus.isStopping.value ||
+          commandStatus.isMutatingConfig.value ||
           !identical(payloadConfig, owner) ||
           !identical(owner.activeProfile, profile) ||
           fingerprint != _generationRetryFingerprint()) {
@@ -3091,7 +3100,11 @@ class GenerationPageViewmodel extends ChangeNotifier {
     if (_isSendingToolToBatch || _isPreparingDirector || _isPreparingEnhance) {
       return false;
     }
-    if (commandStatus.isGenerationActive.value) return false;
+    if (commandStatus.isGenerationActive.value ||
+        commandStatus.isStopping.value ||
+        commandStatus.isMutatingConfig.value) {
+      return false;
+    }
     if (currentCommand != null && currentCommand!.isExecuting.value) {
       return false;
     }
@@ -3140,6 +3153,8 @@ class GenerationPageViewmodel extends ChangeNotifier {
           !identical(currentConfig, config) ||
           currentConfig.requestRevision != requestRevision ||
           commandStatus.isGenerationActive.value ||
+          commandStatus.isStopping.value ||
+          commandStatus.isMutatingConfig.value ||
           (currentCommand?.isExecuting.value ?? false)) {
         return false;
       }
@@ -3343,7 +3358,11 @@ class GenerationPageViewmodel extends ChangeNotifier {
     if (_isSendingToolToBatch || _isPreparingEnhance || _isPreparingDirector) {
       return;
     }
-    if (commandStatus.isGenerationActive.value) return;
+    if (commandStatus.isGenerationActive.value ||
+        commandStatus.isStopping.value ||
+        commandStatus.isMutatingConfig.value) {
+      return;
+    }
     if (currentCommand != null && currentCommand!.isExecuting.value) return;
     final cycleCount =
         lockToAllCombinations ? payloadConfig.totalCombinationTaskCount : null;
@@ -3395,7 +3414,9 @@ class GenerationPageViewmodel extends ChangeNotifier {
     if (_isSendingToolToBatch ||
         _isPreparingEnhance ||
         _isPreparingDirector ||
-        commandStatus.isGenerationActive.value) {
+        commandStatus.isGenerationActive.value ||
+        commandStatus.isStopping.value ||
+        commandStatus.isMutatingConfig.value) {
       return false;
     }
     if (currentCommand != null && currentCommand!.isExecuting.value) {
@@ -3441,6 +3462,8 @@ class GenerationPageViewmodel extends ChangeNotifier {
       if (!shouldSend() ||
           !identical(currentEnhance, enhance) ||
           commandStatus.isGenerationActive.value ||
+          commandStatus.isStopping.value ||
+          commandStatus.isMutatingConfig.value ||
           (currentCommand?.isExecuting.value ?? false) ||
           !currentEnhance.hasImage ||
           currentEnhance.imageRevision != imageRevision ||
@@ -3575,7 +3598,7 @@ class GenerationPageViewmodel extends ChangeNotifier {
       return;
     }
 
-    final generationCount = payloadConfig.settings.generationCount;
+    final generationCount = payloadConfig.generationCount;
     if (generationCount != 0 &&
         commandStatus.currentGenerationCount >= generationCount) {
       stopGeneration();
@@ -3592,7 +3615,7 @@ class GenerationPageViewmodel extends ChangeNotifier {
     }
     state.intervalTimer?.cancel();
     final configuredDelay = Duration(
-      seconds: payloadConfig.settings.generationIntervalSec,
+      seconds: payloadConfig.generationIntervalSec,
     );
     final backoff = _failureBackoff(state.consecutiveFailures);
     final delay =
@@ -3637,6 +3660,8 @@ class GenerationPageViewmodel extends ChangeNotifier {
       return;
     }
     if (commandStatus.isGenerationActive.value ||
+        commandStatus.isStopping.value ||
+        commandStatus.isMutatingConfig.value ||
         (currentCommand?.isExecuting.value ?? false)) {
       return;
     }
@@ -3697,7 +3722,7 @@ class GenerationPageViewmodel extends ChangeNotifier {
       addAndRunCommand(command);
       return;
     }
-    final generationCount = payloadConfig.settings.generationCount;
+    final generationCount = payloadConfig.generationCount;
     final hasI2iSource =
         payloadConfig.i2iEnabled && payloadConfig.i2iConfig.hasImage;
     final singleEntry =
@@ -3829,7 +3854,7 @@ class GenerationPageViewmodel extends ChangeNotifier {
 
     _generationIntervalTimer?.cancel();
     final configuredDelay = Duration(
-      seconds: payloadConfig.settings.generationIntervalSec,
+      seconds: payloadConfig.generationIntervalSec,
     );
     final delay = configuredDelay.compareTo(minimumDelay) >= 0
         ? configuredDelay
@@ -3858,7 +3883,7 @@ class GenerationPageViewmodel extends ChangeNotifier {
       return;
     }
 
-    final generationCount = payloadConfig.settings.generationCount;
+    final generationCount = payloadConfig.generationCount;
     if (generationCount != 0 &&
         commandStatus.currentGenerationCount >= generationCount) {
       stopGeneration();

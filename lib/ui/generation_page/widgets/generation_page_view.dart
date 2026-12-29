@@ -9,6 +9,7 @@ import 'package:nai_casrand/data/models/image_import_capabilities.dart';
 import 'package:nai_casrand/data/models/info_card_content.dart';
 import 'package:nai_casrand/data/models/navigation_request.dart';
 import 'package:nai_casrand/ui/core/utils/flushbar.dart';
+import 'package:nai_casrand/ui/core/utils/generation_lock.dart';
 import 'package:nai_casrand/ui/core/widgets/fixed_tooltip_fab.dart';
 import 'package:nai_casrand/ui/core/widgets/prompt_mode_switch_button.dart';
 import 'package:nai_casrand/ui/generation_page/widgets/classic_info_card.dart';
@@ -282,188 +283,191 @@ class _GenerationPageViewState extends State<GenerationPageView> {
   void _showAdvancedFeaturesDialog(BuildContext context) {
     showDialog<void>(
       context: context,
-      builder: (dialogContext) => StatefulBuilder(
-        builder: (context, setState) {
-          final config = viewmodel.payloadConfig;
-          final capabilities =
-              ImageImportCapabilities.forModel(config.paramConfig.model);
-          final preciseSupported = capabilities.supportsPreciseReference();
-          final canEdit = viewmodel.canChangeBatchTool;
-          Future<void> toggleTool(BatchToolKind kind, bool enabled) async {
-            final pending = viewmodel.setBatchToolEnabled(kind, enabled);
-            setState(() {});
-            final changed = await pending;
-            if (!context.mounted) return;
-            setState(() {});
-            if (!changed && viewmodel.toolBatchError != null) {
-              showErrorBar(context,
-                  '${tr('image_handoff_failed')}: ${viewmodel.toolBatchError}');
+      builder: (dialogContext) => ListenableBuilder(
+        listenable: generationBusyListenable(generation: viewmodel),
+        builder: (context, _) => StatefulBuilder(
+          builder: (context, setState) {
+            final config = viewmodel.payloadConfig;
+            final capabilities =
+                ImageImportCapabilities.forModel(config.paramConfig.model);
+            final preciseSupported = capabilities.supportsPreciseReference();
+            final canEdit = viewmodel.canChangeBatchTool;
+            Future<void> toggleTool(BatchToolKind kind, bool enabled) async {
+              final pending = viewmodel.setBatchToolEnabled(kind, enabled);
+              setState(() {});
+              final changed = await pending;
+              if (!context.mounted) return;
+              setState(() {});
+              if (!changed && viewmodel.toolBatchError != null) {
+                showErrorBar(context,
+                    '${tr('image_handoff_failed')}: ${viewmodel.toolBatchError}');
+              }
             }
-          }
 
-          return AlertDialog(
-            scrollable: true,
-            title: Text(tr('advanced_features_status')),
-            content: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 520),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  SwitchListTile(
-                    title: Text(tr('i2i_inpaint')),
-                    subtitle: Text(config.i2iConfig.hasImage
-                        ? tr('resource_ready')
-                        : tr('resource_missing')),
-                    value: config.i2iEnabled,
-                    onChanged: canEdit && config.i2iConfig.hasImage
-                        ? (value) async {
-                            if (value && config.batchToolKind != null) {
-                              await viewmodel.setBatchToolEnabled(
-                                  config.batchToolKind!, false);
+            return AlertDialog(
+              scrollable: true,
+              title: Text(tr('advanced_features_status')),
+              content: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 520),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    SwitchListTile(
+                      title: Text(tr('i2i_inpaint')),
+                      subtitle: Text(config.i2iConfig.hasImage
+                          ? tr('resource_ready')
+                          : tr('resource_missing')),
+                      value: config.i2iEnabled,
+                      onChanged: canEdit && config.i2iConfig.hasImage
+                          ? (value) async {
+                              if (value && config.batchToolKind != null) {
+                                await viewmodel.setBatchToolEnabled(
+                                    config.batchToolKind!, false);
+                              }
+                              if (!context.mounted) return;
+                              setState(() {
+                                config.setI2iEnabled(value);
+                                viewmodel.advancedFeaturesChanged();
+                              });
                             }
-                            if (!context.mounted) return;
-                            setState(() {
-                              config.setI2iEnabled(value);
-                              viewmodel.advancedFeaturesChanged();
-                            });
-                          }
-                        : null,
-                  ),
-                  SwitchListTile(
-                    key: const Key('batch-enhance-toggle'),
-                    title: const Text('Enhance / Max'),
-                    subtitle: Text(config.enhanceBatchTool?.summary ??
-                        tr(config.enhanceConfig.hasImage
-                            ? 'resource_ready'
-                            : 'resource_missing')),
-                    value: config.batchToolKind == BatchToolKind.enhance,
-                    onChanged: canEdit &&
-                            (config.enhanceBatchTool != null ||
-                                config.enhanceConfig.hasImage)
-                        ? (value) => toggleTool(BatchToolKind.enhance, value)
-                        : null,
-                  ),
-                  SwitchListTile(
-                    key: const Key('batch-director-toggle'),
-                    title: const Text('Director Tools'),
-                    subtitle: Text(config.directorBatchTool?.summary ??
-                        tr(config.directorToolConfig.hasImage
-                            ? 'resource_ready'
-                            : 'resource_missing')),
-                    value: config.batchToolKind == BatchToolKind.director,
-                    onChanged: canEdit &&
-                            (config.directorBatchTool != null ||
-                                config.directorToolConfig.hasImage)
-                        ? (value) => toggleTool(BatchToolKind.director, value)
-                        : null,
-                  ),
-                  if (viewmodel.isSendingToolToBatch)
-                    const LinearProgressIndicator(),
-                  const Divider(height: 24),
-                  SwitchListTile(
-                    title: const Text('Vibe Transfer'),
-                    subtitle: Text(config.settings.isTakomaApi
-                        ? tr('takoma_feature_unavailable')
-                        : config.vibeConfigList.isNotEmpty ||
-                                config.vibeConfigListV4.isNotEmpty
-                            ? tr('resource_ready')
-                            : tr('resource_missing')),
-                    value: config.vibeEnabled,
-                    onChanged: canEdit &&
-                            !config.settings.isTakomaApi &&
-                            (config.vibeConfigList.isNotEmpty ||
-                                config.vibeConfigListV4.isNotEmpty)
-                        ? (value) {
-                            final disabledPrecise =
-                                value && config.preciseReferenceEnabled;
-                            setState(() {
-                              config.setVibeEnabled(value);
-                              viewmodel.advancedFeaturesChanged();
-                            });
-                            if (disabledPrecise) {
-                              showInfoBar(
-                                context,
-                                tr(
-                                  'advanced_feature_conflict_kept',
-                                  namedArgs: {
-                                    'enabled': 'Vibe Transfer',
-                                    'disabled': 'Precise Reference',
-                                  },
-                                ),
-                              );
+                          : null,
+                    ),
+                    SwitchListTile(
+                      key: const Key('batch-enhance-toggle'),
+                      title: const Text('Enhance / Max'),
+                      subtitle: Text(config.enhanceBatchTool?.summary ??
+                          tr(config.enhanceConfig.hasImage
+                              ? 'resource_ready'
+                              : 'resource_missing')),
+                      value: config.batchToolKind == BatchToolKind.enhance,
+                      onChanged: canEdit &&
+                              (config.enhanceBatchTool != null ||
+                                  config.enhanceConfig.hasImage)
+                          ? (value) => toggleTool(BatchToolKind.enhance, value)
+                          : null,
+                    ),
+                    SwitchListTile(
+                      key: const Key('batch-director-toggle'),
+                      title: const Text('Director Tools'),
+                      subtitle: Text(config.directorBatchTool?.summary ??
+                          tr(config.directorToolConfig.hasImage
+                              ? 'resource_ready'
+                              : 'resource_missing')),
+                      value: config.batchToolKind == BatchToolKind.director,
+                      onChanged: canEdit &&
+                              (config.directorBatchTool != null ||
+                                  config.directorToolConfig.hasImage)
+                          ? (value) => toggleTool(BatchToolKind.director, value)
+                          : null,
+                    ),
+                    if (viewmodel.isSendingToolToBatch)
+                      const LinearProgressIndicator(),
+                    const Divider(height: 24),
+                    SwitchListTile(
+                      title: const Text('Vibe Transfer'),
+                      subtitle: Text(config.settings.isTakomaApi
+                          ? tr('takoma_feature_unavailable')
+                          : config.vibeConfigList.isNotEmpty ||
+                                  config.vibeConfigListV4.isNotEmpty
+                              ? tr('resource_ready')
+                              : tr('resource_missing')),
+                      value: config.vibeEnabled,
+                      onChanged: canEdit &&
+                              !config.settings.isTakomaApi &&
+                              (config.vibeConfigList.isNotEmpty ||
+                                  config.vibeConfigListV4.isNotEmpty)
+                          ? (value) {
+                              final disabledPrecise =
+                                  value && config.preciseReferenceEnabled;
+                              setState(() {
+                                config.setVibeEnabled(value);
+                                viewmodel.advancedFeaturesChanged();
+                              });
+                              if (disabledPrecise) {
+                                showInfoBar(
+                                  context,
+                                  tr(
+                                    'advanced_feature_conflict_kept',
+                                    namedArgs: {
+                                      'enabled': 'Vibe Transfer',
+                                      'disabled': 'Precise Reference',
+                                    },
+                                  ),
+                                );
+                              }
                             }
-                          }
-                        : null,
-                  ),
-                  SwitchListTile(
-                    title: const Text('Precise Reference'),
-                    subtitle: Text(!preciseSupported
-                        ? tr(capabilities.isMediumEffortV5
-                            ? 'precise_reference_v5_medium_unsupported'
-                            : 'precise_reference_supported_models_only')
-                        : config.isI2iInpaintActive &&
-                                !capabilities
-                                    .supportsPreciseReferenceInpainting &&
-                                config.preciseReferenceConfigList.isNotEmpty
-                            ? tr('precise_reference_v5_inpaint_ignored')
-                            : tr(config.preciseReferenceConfigList.isNotEmpty
-                                ? 'resource_ready'
-                                : 'resource_missing')),
-                    value: config.preciseReferenceEnabled,
-                    onChanged: canEdit &&
-                            preciseSupported &&
-                            config.preciseReferenceConfigList.isNotEmpty
-                        ? (value) {
-                            final disabledVibe = value && config.vibeEnabled;
-                            setState(() {
-                              config.setPreciseReferenceEnabled(value);
-                              viewmodel.advancedFeaturesChanged();
-                            });
-                            if (disabledVibe) {
-                              showInfoBar(
-                                context,
-                                tr(
-                                  'advanced_feature_conflict_kept',
-                                  namedArgs: {
-                                    'enabled': 'Precise Reference',
-                                    'disabled': 'Vibe Transfer',
-                                  },
-                                ),
-                              );
+                          : null,
+                    ),
+                    SwitchListTile(
+                      title: const Text('Precise Reference'),
+                      subtitle: Text(!preciseSupported
+                          ? tr(capabilities.isMediumEffortV5
+                              ? 'precise_reference_v5_medium_unsupported'
+                              : 'precise_reference_supported_models_only')
+                          : config.isI2iInpaintActive &&
+                                  !capabilities
+                                      .supportsPreciseReferenceInpainting &&
+                                  config.preciseReferenceConfigList.isNotEmpty
+                              ? tr('precise_reference_v5_inpaint_ignored')
+                              : tr(config.preciseReferenceConfigList.isNotEmpty
+                                  ? 'resource_ready'
+                                  : 'resource_missing')),
+                      value: config.preciseReferenceEnabled,
+                      onChanged: canEdit &&
+                              preciseSupported &&
+                              config.preciseReferenceConfigList.isNotEmpty
+                          ? (value) {
+                              final disabledVibe = value && config.vibeEnabled;
+                              setState(() {
+                                config.setPreciseReferenceEnabled(value);
+                                viewmodel.advancedFeaturesChanged();
+                              });
+                              if (disabledVibe) {
+                                showInfoBar(
+                                  context,
+                                  tr(
+                                    'advanced_feature_conflict_kept',
+                                    namedArgs: {
+                                      'enabled': 'Precise Reference',
+                                      'disabled': 'Vibe Transfer',
+                                    },
+                                  ),
+                                );
+                              }
                             }
-                          }
-                        : null,
-                  ),
-                ],
+                          : null,
+                    ),
+                  ],
+                ),
               ),
-            ),
-            actions: [
-              TextButton.icon(
-                onPressed: () {
-                  Navigator.of(dialogContext).pop();
-                  GetIt.I<NavigationRequest>()
-                      .goTo(AppDestination.imageToImage);
-                },
-                icon: const Icon(Icons.image_outlined),
-                label: Text(tr('open_i2i_settings')),
-              ),
-              TextButton.icon(
-                onPressed: () {
-                  Navigator.of(dialogContext).pop();
-                  GetIt.I<NavigationRequest>()
-                      .goTo(AppDestination.vibeReference);
-                },
-                icon: const Icon(Icons.auto_awesome_motion_outlined),
-                label: Text(tr('open_reference_settings')),
-              ),
-              TextButton(
-                onPressed: () => Navigator.of(dialogContext).pop(),
-                child: Text(tr('confirm')),
-              ),
-            ],
-          );
-        },
+              actions: [
+                TextButton.icon(
+                  onPressed: () {
+                    Navigator.of(dialogContext).pop();
+                    GetIt.I<NavigationRequest>()
+                        .goTo(AppDestination.imageToImage);
+                  },
+                  icon: const Icon(Icons.image_outlined),
+                  label: Text(tr('open_i2i_settings')),
+                ),
+                TextButton.icon(
+                  onPressed: () {
+                    Navigator.of(dialogContext).pop();
+                    GetIt.I<NavigationRequest>()
+                        .goTo(AppDestination.vibeReference);
+                  },
+                  icon: const Icon(Icons.auto_awesome_motion_outlined),
+                  label: Text(tr('open_reference_settings')),
+                ),
+                TextButton(
+                  onPressed: () => Navigator.of(dialogContext).pop(),
+                  child: Text(tr('confirm')),
+                ),
+              ],
+            );
+          },
+        ),
       ),
     );
   }
@@ -477,6 +481,7 @@ class _GenerationPageViewState extends State<GenerationPageView> {
       listenable: Listenable.merge([
         viewmodel.commandStatus.isGenerationActive,
         viewmodel.commandStatus.isStopping,
+        viewmodel.commandStatus.isMutatingConfig,
         viewmodel.nextCostEstimate,
         viewmodel,
         viewmodel.payloadConfig,
@@ -506,7 +511,8 @@ class _GenerationPageViewState extends State<GenerationPageView> {
             label: Text(tr('stop_generation')),
           );
         }
-        if (viewmodel.isBusyPreparingOrSingle) {
+        if (viewmodel.isBusyPreparingOrSingle ||
+            viewmodel.commandStatus.isMutatingConfig.value) {
           return FixedTooltipFab(
             heroTag: 'gpfab3',
             buttonKey: const Key('generation-toggle-fab'),

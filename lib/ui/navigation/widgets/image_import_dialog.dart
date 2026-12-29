@@ -306,10 +306,8 @@ class _ImageImportDialogState extends State<ImageImportDialog> {
     );
   }
 
-  bool _rejectIfLockedWithMetadata() {
-    if (_candidate.metadata != null &&
-        _hasSelectedMetadata &&
-        isGenerationBusy()) {
+  bool _rejectIfLocked() {
+    if (isGenerationBusy()) {
       showGenerationLockedError(context);
       return true;
     }
@@ -318,8 +316,9 @@ class _ImageImportDialogState extends State<ImageImportDialog> {
 
   Future<void> _useAsImageToImage() => _runAction(
         () async {
-          if (_rejectIfLockedWithMetadata()) return false;
+          if (_rejectIfLocked()) return false;
           await _importSelectedMetadataIfAny();
+          if (_rejectIfLocked()) return false;
           return widget.viewmodel.useAsImageToImage(
             _candidate.bytes,
           );
@@ -328,8 +327,9 @@ class _ImageImportDialogState extends State<ImageImportDialog> {
 
   Future<void> _useAsInpaint() => _runAction(
         () async {
-          if (_rejectIfLockedWithMetadata()) return false;
+          if (_rejectIfLocked()) return false;
           await _importSelectedMetadataIfAny();
+          if (_rejectIfLocked()) return false;
           return widget.viewmodel.useAsInpaint(
             _candidate.bytes,
           );
@@ -338,8 +338,9 @@ class _ImageImportDialogState extends State<ImageImportDialog> {
 
   Future<void> _useAsEnhance() => _runAction(
         () async {
-          if (_rejectIfLockedWithMetadata()) return false;
+          if (_rejectIfLocked()) return false;
           await _importSelectedMetadataIfAny();
+          if (_rejectIfLocked()) return false;
           return widget.viewmodel.useAsEnhance(
             _candidate.bytes,
             metadata:
@@ -352,25 +353,28 @@ class _ImageImportDialogState extends State<ImageImportDialog> {
 
   Future<void> _useAsDirectorTools() => _runAction(
         () async {
-          if (_rejectIfLockedWithMetadata()) return false;
+          if (_rejectIfLocked()) return false;
           await _importSelectedMetadataIfAny();
+          if (_rejectIfLocked()) return false;
           return widget.viewmodel.useAsDirectorTools(_candidate.bytes);
         },
       );
 
-  Future<void> _useAsVibeTransfer() => _runAction(
-        () => widget.viewmodel.useAsVibeTransfer(
+  Future<void> _useAsVibeTransfer() => _runAction(() async {
+        if (_rejectIfLocked()) return false;
+        return widget.viewmodel.useAsVibeTransfer(
           _candidate.bytes,
           _candidate.fileName,
-        ),
-      );
+        );
+      });
 
-  Future<void> _useAsPreciseReference() => _runAction(
-        () => widget.viewmodel.useAsPreciseReference(
+  Future<void> _useAsPreciseReference() => _runAction(() async {
+        if (_rejectIfLocked()) return false;
+        return widget.viewmodel.useAsPreciseReference(
           _candidate.bytes,
           _candidate.fileName,
-        ),
-      );
+        );
+      });
 
   Future<void> _importMetadata() => _runAction(() async {
         if (isGenerationBusy()) {
@@ -423,14 +427,16 @@ class _ImageImportDialogState extends State<ImageImportDialog> {
                       children: [
                         FilledButton.icon(
                           key: const Key('image-import-enhance'),
-                          onPressed:
-                              _busy || _metadataLoading ? null : _useAsEnhance,
+                          onPressed: _busy || locked || _metadataLoading
+                              ? null
+                              : _useAsEnhance,
                           icon: const Icon(Icons.auto_awesome),
                           label: Text(context.tr('enhance_section')),
                         ),
                         FilledButton.icon(
                           key: const Key('image-import-director'),
-                          onPressed: _busy ? null : _useAsDirectorTools,
+                          onPressed:
+                              _busy || locked ? null : _useAsDirectorTools,
                           icon: const Icon(Icons.movie_filter_outlined),
                           label: Text(context.tr('director_tool_section')),
                         ),
@@ -438,7 +444,8 @@ class _ImageImportDialogState extends State<ImageImportDialog> {
                             .supports(ImageImportAction.imageToImage))
                           FilledButton.icon(
                             key: const Key('image-import-i2i'),
-                            onPressed: _busy ? null : _useAsImageToImage,
+                            onPressed:
+                                _busy || locked ? null : _useAsImageToImage,
                             icon: const Icon(Icons.image_outlined),
                             label:
                                 Text(context.tr('image_import_image_to_image')),
@@ -446,20 +453,22 @@ class _ImageImportDialogState extends State<ImageImportDialog> {
                         if (capabilities.supports(ImageImportAction.inpaint))
                           FilledButton.icon(
                             key: const Key('image-import-inpaint'),
-                            onPressed: _busy ? null : _useAsInpaint,
+                            onPressed: _busy || locked ? null : _useAsInpaint,
                             icon: const Icon(Icons.brush_outlined),
                             label: Text(context.tr('inpaint_section')),
                           ),
                         FilledButton.icon(
                           key: const Key('image-import-vibe'),
-                          onPressed: _busy ? null : _useAsVibeTransfer,
+                          onPressed:
+                              _busy || locked ? null : _useAsVibeTransfer,
                           icon: const Icon(Icons.auto_awesome_motion_outlined),
                           label: Text(context.tr('image_import_vibe_transfer')),
                         ),
                         if (capabilities.supportsPreciseReference())
                           FilledButton.icon(
                             key: const Key('image-import-precise-reference'),
-                            onPressed: _busy ? null : _useAsPreciseReference,
+                            onPressed:
+                                _busy || locked ? null : _useAsPreciseReference,
                             icon: const Icon(Icons.center_focus_strong),
                             label: Text(context.tr('precise_reference')),
                           ),

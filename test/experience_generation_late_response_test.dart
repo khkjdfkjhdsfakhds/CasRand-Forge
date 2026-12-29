@@ -85,12 +85,13 @@ Future<void> _pump(WidgetTester tester) async {
 }
 
 void _settings({int count = 1, bool parallel = false}) {
-  final settings = GetIt.I<PayloadConfig>().settings;
-  settings
+  final config = GetIt.I<PayloadConfig>();
+  config
+    ..generationCount = count
+    ..generationIntervalSec = 0;
+  config.settings
     ..debugApiEnabled = true
     ..debugApiPath = 'http://127.0.0.1:1/generate-image'
-    ..generationCount = count
-    ..generationIntervalSec = 0
     ..apiKey = 'TOKEN_A'
     ..parallelApiEnabled = parallel
     ..apiTokens = [

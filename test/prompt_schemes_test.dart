@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:easy_localization/easy_localization.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:get_it/get_it.dart';
@@ -641,11 +642,35 @@ void main() {
       expect(config.promptSchemes.last.fixedProfile.savedPromptConfigList,
           isEmpty);
 
-      // Mutating copy does not mutate source scheme B.
-      config.promptSchemes.last.fixedProfile.rootPromptConfig =
+      // Mutating copy (including nested character configs) does not mutate source scheme B.
+      config.promptSchemes[1].fixedProfile.characterConfigList = [
+        CharacterConfig.fromEmpty()
+          ..enabled = true
+          ..positivePromptConfig = PayloadConfig.fixedPromptConfig('B_CHAR')
+          ..negativePromptConfig =
+              PayloadConfig.fixedPromptConfig('B_CHAR_NEG', negative: true),
+      ];
+      config.createPromptSchemeFromCurrent('B_CHAR_COPY', activate: false);
+      final charCopy = config.promptSchemes.last;
+      charCopy.fixedProfile.rootPromptConfig =
           PayloadConfig.fixedPromptConfig('MODIFIED');
+      charCopy.fixedProfile.characterConfigList[0]
+        ..enabled = false
+        ..positivePromptConfig.strs[0] = 'MODIFIED_CHAR'
+        ..negativePromptConfig.strs[0] = 'MODIFIED_CHAR_NEG';
       expect(_text(config.promptSchemes[1].fixedProfile.rootPromptConfig),
           'B_FIXED');
+      expect(
+          config.promptSchemes[1].fixedProfile.characterConfigList[0].enabled,
+          isTrue);
+      expect(
+          _text(config.promptSchemes[1].fixedProfile.characterConfigList[0]
+              .positivePromptConfig),
+          'B_CHAR');
+      expect(
+          _text(config.promptSchemes[1].fixedProfile.characterConfigList[0]
+              .negativePromptConfig),
+          'B_CHAR_NEG');
 
       // saveImportedFixedAsScheme preserves imported fixed and creates clean random sharing templates.
       config.saveImportedFixedAsScheme('FROM_IMPORTED');
@@ -657,25 +682,38 @@ void main() {
       expect(
           _text(savedScheme.fixedProfile.negativePromptConfig), 'IMPORTED_NEG');
       expect(savedScheme.fixedProfile.characterConfigList, hasLength(1));
-      expect(savedScheme.fixedProfile.paramConfig.steps, 31);
-      expect(savedScheme.fixedProfile.generationCount, 8);
-      expect(savedScheme.fixedProfile.generationIntervalSec, 9);
-      expect(savedScheme.profile.rootPromptConfig.strs, isEmpty);
-      expect(savedScheme.profile.negativePromptConfig.strs, ['IMPORTED_NEG']);
-      expect(savedScheme.profile.characterConfigList, isEmpty);
+      // Mutating saved scheme's nested character config must not mutate fixedProfile.
+      savedScheme.fixedProfile.characterConfigList[0]
+        ..enabled = false
+        ..positivePromptConfig.strs[0] = 'MUTATED_SAVED_CHAR';
+      expect(config.fixedProfile.characterConfigList[0].enabled, isTrue);
+      expect(
+        _text(config.fixedProfile.characterConfigList[0].positivePromptConfig),
+        'IMPORTED_CHAR',
+      );
+      config.deletePromptScheme(config.promptSchemes.length - 1);
+      config.saveImportedFixedAsScheme('FROM_IMPORTED');
+      final savedScheme2 = config.promptSchemes.last;
+      expect(savedScheme2.fixedProfile.paramConfig.steps, 31);
+      expect(savedScheme2.fixedProfile.generationCount, 8);
+      expect(savedScheme2.fixedProfile.generationIntervalSec, 9);
+      expect(savedScheme2.profile.rootPromptConfig.strs, isEmpty);
+      expect(savedScheme2.profile.negativePromptConfig.strs, ['IMPORTED_NEG']);
+      expect(savedScheme2.profile.characterConfigList, isEmpty);
       expect(
         identical(
-          savedScheme.profile.savedPromptConfigList,
+          savedScheme2.profile.savedPromptConfigList,
           config.sharedSavedPromptConfigList,
         ),
         isTrue,
       );
-      expect(savedScheme.profile.paramConfig.steps, 31);
-      expect(savedScheme.profile.generationCount, 8);
-      expect(savedScheme.profile.generationIntervalSec, 9);
-      expect(savedScheme.profile.lockToAllCombinations, isFalse);
+      expect(savedScheme2.profile.paramConfig.steps, 31);
+      expect(savedScheme2.profile.generationCount, 8);
+      expect(savedScheme2.profile.generationIntervalSec, 9);
+      expect(savedScheme2.profile.lockToAllCombinations, isFalse);
 
       // Deleting non-active schemes while on importedFixed keeps importedFixed settings untouched.
+      config.deletePromptScheme(4);
       config.deletePromptScheme(3);
       config.deletePromptScheme(2);
       config.deletePromptScheme(0);
@@ -1205,7 +1243,9 @@ void main() {
       final missingFromJson = PayloadConfig.fromJson(missingJson);
       final missingLoadJson = PayloadConfig.fromJson(_legacyJson())
         ..loadJson(missingJson);
-      for (final c in [missingFromJson, missingLoadJson]) {
+      final missingShareable = PayloadConfig.fromJson(_legacyJson())
+        ..loadShareableJson(missingJson);
+      for (final c in [missingFromJson, missingLoadJson, missingShareable]) {
         expect(c.fixedProfile.generationCount, 1);
         expect(c.fixedProfile.generationIntervalSec, 6);
         expect(c.fixedProfile.lockToAllCombinations, isFalse);
@@ -1214,12 +1254,14 @@ void main() {
         expect(c.promptSchemes[0].fixedProfile.lockToAllCombinations, isFalse);
       }
 
-      // Explicit 0 -> preserved identically in both fromJson and loadJson!
+      // Explicit 0 -> preserved identically in fromJson, loadJson, and loadShareableJson!
       final zeroJson = docWithFixed(count: 0, interval: 0);
       final zeroFromJson = PayloadConfig.fromJson(zeroJson);
       final zeroLoadJson = PayloadConfig.fromJson(_legacyJson())
         ..loadJson(zeroJson);
-      for (final c in [zeroFromJson, zeroLoadJson]) {
+      final zeroShareable = PayloadConfig.fromJson(_legacyJson())
+        ..loadShareableJson(zeroJson);
+      for (final c in [zeroFromJson, zeroLoadJson, zeroShareable]) {
         expect(c.fixedProfile.generationCount, 0);
         expect(c.fixedProfile.generationIntervalSec, 0);
         expect(c.promptSchemes[0].fixedProfile.generationCount, 0);
@@ -1289,9 +1331,12 @@ void main() {
     });
 
     test(
-        'frozen v1.06 compatibility parser reads accurate active prompt across all 3 exported states',
+        'frozen v1.06 compatibility parser reads accurate active prompt across all 3 exported states without matching v1.06 template expansion leak',
         () {
-      // Exact frozen v1.06 validation + parsing semantics from forge-main@f299595.
+      // Standalone frozen v1.06 validation, parsing, and prompt expansion
+      // semantics copied from forge-main@f299595 WITHOUT calling any current
+      // Settings/PromptConfig/ParamConfig/CharacterConfig/GenerationProfile
+      // constructors or expansion methods.
       void validateV106(Map<String, dynamic> jsonData) {
         for (final key in [
           'prompt_config',
@@ -1325,10 +1370,93 @@ void main() {
         }
       }
 
+      String joinFrozenPrompt(
+        Map<String, dynamic>? node,
+        List<Map<String, dynamic>> savedTemplates,
+      ) {
+        if (node == null || node['enabled'] == false) return '';
+        final method = node['selectionMethod'] as String? ?? 'all';
+        final strs =
+            (node['strs'] as List<dynamic>? ?? const []).whereType<String>();
+        final refPattern = RegExp(
+          r'__([\p{L}0-9_\-（）().\u4e00-\u9fff\uff00-\uffef]+?)__',
+          unicode: true,
+        );
+        String expandRefs(String text) {
+          return text.replaceAllMapped(refPattern, (m) {
+            for (final t in savedTemplates) {
+              if (t['comment'] == m[1]) {
+                return joinFrozenPrompt(t, const []);
+              }
+            }
+            return m[0]!;
+          });
+        }
+
+        final parts = <String>[
+          for (final s in strs)
+            if (s.isNotEmpty) expandRefs(s),
+          for (final child in (node['prompts'] as List<dynamic>? ?? const [])
+              .whereType<Map<String, dynamic>>())
+            if (joinFrozenPrompt(child, savedTemplates).isNotEmpty)
+              joinFrozenPrompt(child, savedTemplates),
+        ];
+        if (parts.isEmpty) return '';
+        if (method == 'single' || method == 'single_sequential') {
+          return parts.first;
+        }
+        return parts.join(', ');
+      }
+
+      Map<String, dynamic> parseFrozenProfile(
+        Map<String, dynamic> src, {
+        required int fallbackCount,
+        required int fallbackInterval,
+        required bool fallbackLock,
+        List<Map<String, dynamic>>? fallbackSaved,
+      }) {
+        final rawSaved = src['saved_config'] as List<dynamic>?;
+        final saved = rawSaved == null
+            ? (fallbackSaved ?? const <Map<String, dynamic>>[])
+            : rawSaved.whereType<Map<String, dynamic>>().toList();
+        final paramMap =
+            src['param_config'] as Map<String, dynamic>? ?? const {};
+        final negMap = src['negative_prompt_config'] as Map<String, dynamic>?;
+        final chars = (src['character_config'] as List<dynamic>? ?? const [])
+            .whereType<Map<String, dynamic>>()
+            .toList();
+        final effectiveNeg = negMap ??
+            <String, dynamic>{
+              'selectionMethod': 'all',
+              'shuffled': false,
+              'comment': '负面内容',
+              'strs': [
+                if ((paramMap['negative_prompt'] as String? ?? '')
+                    .trim()
+                    .isNotEmpty)
+                  paramMap['negative_prompt'] as String,
+              ],
+              'prompts': const <dynamic>[],
+            };
+        return {
+          'prompt': src['prompt_config'] as Map<String, dynamic>? ??
+              const <String, dynamic>{},
+          'negative': effectiveNeg,
+          'characters': chars,
+          'saved': saved,
+          'steps': (paramMap['steps'] as num?)?.toInt() ?? 28,
+          'count': src['generation_count'] as int? ?? fallbackCount,
+          'interval': src['generation_interval'] as int? ?? fallbackInterval,
+          'lock': src['lock_to_all_combinations'] as bool? ?? fallbackLock,
+        };
+      }
+
       ({
         PromptMode mode,
         String activePrompt,
         String activeNegative,
+        List<String> activeCharPrompts,
+        List<String> activeCharUcs,
         int steps,
         int count,
         int interval,
@@ -1337,38 +1465,29 @@ void main() {
         String scheme1Random,
       }) parseV106(Map<String, dynamic> jsonData) {
         validateV106(jsonData);
-        final settings = Settings.fromJson(
-          jsonData['settings'] as Map<String, dynamic>? ?? const {},
-        );
-        final saved = (jsonData['saved_config'] as List<dynamic>? ?? const [])
-            .map((e) => PromptConfig.fromJson(e))
-            .toList();
-        GenerationProfile parseRandom(Map<String, dynamic> src) {
-          final chars = src['character_config'] as List<dynamic>? ?? const [];
-          final pc = ParamConfig.fromJson(src['param_config'] ?? {});
-          return GenerationProfile(
-            rootPromptConfig: PromptConfig.fromJson(src['prompt_config']),
-            negativePromptConfig:
-                PromptConfig.fromJson(src['negative_prompt_config']),
-            characterConfigList:
-                chars.map((c) => CharacterConfig.fromJson(c)).toList(),
-            savedPromptConfigList: saved,
-            paramConfig: pc,
-            generationCount:
-                src['generation_count'] as int? ?? settings.generationCount,
-            generationIntervalSec: src['generation_interval'] as int? ??
-                settings.generationIntervalSec,
-            lockToAllCombinations: src['lock_to_all_combinations'] as bool? ??
-                settings.lockToAllCombinations,
-          );
-        }
+        final settings =
+            jsonData['settings'] as Map<String, dynamic>? ?? const {};
+        final defaultCount = settings['generation_count'] as int? ?? 0;
+        final defaultInterval = settings['generation_interval'] as int? ?? 2;
+        final defaultLock =
+            settings['lock_to_all_combinations'] as bool? ?? false;
+        final topSaved =
+            (jsonData['saved_config'] as List<dynamic>? ?? const [])
+                .whereType<Map<String, dynamic>>()
+                .toList();
 
         final entries = jsonData['prompt_schemes'] as List;
         final curIdx = (jsonData['current_prompt_scheme'] as int? ?? 0)
             .clamp(0, entries.length - 1);
         final schemes = [
           for (final (i, raw) in entries.indexed)
-            parseRandom(i == curIdx ? jsonData : raw as Map<String, dynamic>),
+            parseFrozenProfile(
+              i == curIdx ? jsonData : raw as Map<String, dynamic>,
+              fallbackCount: defaultCount,
+              fallbackInterval: defaultInterval,
+              fallbackLock: defaultLock,
+              fallbackSaved: topSaved,
+            ),
         ];
         final mode = jsonData['prompt_mode'] == 'fixed'
             ? PromptMode.fixed
@@ -1377,20 +1496,51 @@ void main() {
                 : (jsonData['use_override_prompt'] == true
                     ? PromptMode.fixed
                     : PromptMode.random));
-        final fixed = GenerationProfile.fromJson(
-          jsonData['fixed_profile'] as Map<String, dynamic>,
-        );
-        final active = mode == PromptMode.fixed ? fixed : schemes[curIdx];
+        final fixedRaw = jsonData['fixed_profile'] as Map<String, dynamic>?;
+        final active = mode == PromptMode.fixed && fixedRaw != null
+            ? parseFrozenProfile(
+                fixedRaw,
+                fallbackCount: 0,
+                fallbackInterval: 2,
+                fallbackLock: false,
+              )
+            : schemes[curIdx];
+        final savedForExpand = active['saved'] as List<Map<String, dynamic>>;
+        final activeChars = (active['characters'] as List<Map<String, dynamic>>)
+            .where((c) => c['enabled'] != false)
+            .toList();
         return (
           mode: mode,
-          activePrompt: active.rootPromptConfig.strs.single,
-          activeNegative: active.negativePromptConfig.strs.single,
-          steps: active.paramConfig.steps,
-          count: active.generationCount,
-          interval: active.generationIntervalSec,
-          charCount: active.characterConfigList.length,
-          scheme0Random: schemes[0].rootPromptConfig.strs.single,
-          scheme1Random: schemes[1].rootPromptConfig.strs.single,
+          activePrompt: joinFrozenPrompt(
+              active['prompt'] as Map<String, dynamic>, savedForExpand),
+          activeNegative: joinFrozenPrompt(
+              active['negative'] as Map<String, dynamic>, savedForExpand),
+          activeCharPrompts: [
+            for (final c in activeChars)
+              joinFrozenPrompt(
+                c['positivePromptConfig'] as Map<String, dynamic>?,
+                savedForExpand,
+              ),
+          ],
+          activeCharUcs: [
+            for (final c in activeChars)
+              joinFrozenPrompt(
+                c['negativePromptConfig'] as Map<String, dynamic>?,
+                savedForExpand,
+              ),
+          ],
+          steps: active['steps'] as int,
+          count: active['count'] as int,
+          interval: active['interval'] as int,
+          charCount: (active['characters'] as List).length,
+          scheme0Random: joinFrozenPrompt(
+            schemes[0]['prompt'] as Map<String, dynamic>,
+            schemes[0]['saved'] as List<Map<String, dynamic>>,
+          ),
+          scheme1Random: joinFrozenPrompt(
+            schemes[1]['prompt'] as Map<String, dynamic>,
+            schemes[1]['saved'] as List<Map<String, dynamic>>,
+          ),
         );
       }
 
@@ -1421,17 +1571,81 @@ void main() {
       expect(v2.scheme0Random, 'A_RANDOM');
       expect(v2.scheme1Random, 'B_RANDOM');
 
-      // 3. Export while importedFixed active (IMPORTED)
+      // 3. Export while importedFixed active (IMPORTED) even when legacy saved_config contains `__tmpl__`.
+      final legacyTmpl = _prompt('SHOULD_NOT_EXPAND', comment: 'tmpl');
       final c3 = _fiveTargetConfig()..activateImportedFixedProfile();
+      c3.fixedProfile
+        ..rootPromptConfig = PayloadConfig.fixedPromptConfig('__tmpl__')
+        ..negativePromptConfig =
+            PayloadConfig.fixedPromptConfig('__tmpl__', negative: true)
+        ..characterConfigList = [
+          CharacterConfig.fromEmpty()
+            ..enabled = true
+            ..positivePromptConfig = PayloadConfig.fixedPromptConfig('__tmpl__')
+            ..negativePromptConfig =
+                PayloadConfig.fixedPromptConfig('__tmpl__', negative: true),
+        ]
+        ..savedPromptConfigList = [legacyTmpl];
       final d3 = jsonDecode(jsonEncode(c3.toJson())) as Map<String, dynamic>;
+      // Compat top-level fixed_profile omits saved_config so v1.06 won't expand templates,
+      // while authoritative imported_fixed_profile preserves the legacy saved_config intact.
+      expect(
+        (d3['fixed_profile'] as Map<String, dynamic>)['saved_config'],
+        isNull,
+      );
+      expect(
+        (d3['imported_fixed_profile'] as Map<String, dynamic>)['saved_config'],
+        hasLength(1),
+      );
       final v3 = parseV106(d3);
+      final vNextPayload = GeneratePayloadUseCase(payloadConfig: c3)().payload;
       expect(v3.mode, PromptMode.fixed);
-      expect(v3.activePrompt, 'IMPORTED');
-      expect(v3.activeNegative, 'IMPORTED_NEG');
+      expect(v3.activePrompt, '__tmpl__');
+      expect(v3.activeNegative, '__tmpl__');
+      expect(v3.activeCharPrompts, ['__tmpl__']);
+      expect(v3.activeCharUcs, ['__tmpl__']);
+      expect(vNextPayload['input'], contains('__tmpl__'));
+      expect(vNextPayload['parameters']['negative_prompt'], '__tmpl__');
+      expect(vNextPayload['parameters']['characterPrompts'][0]['prompt'],
+          '__tmpl__');
+      expect(
+          vNextPayload['parameters']['characterPrompts'][0]['uc'], '__tmpl__');
       expect(v3.steps, 31);
       expect(v3.count, 8);
       expect(v3.interval, 9);
       expect(v3.charCount, 1);
+
+      // 4. schemeFixed with legacy saved_config on scheme.fixedProfile also matches v1.06 fixed output.
+      final c4 = _fiveTargetConfig()..setPromptSchemeMode(0, PromptMode.fixed);
+      c4.promptSchemes[0].fixedProfile
+        ..rootPromptConfig = PayloadConfig.fixedPromptConfig('__tmpl__')
+        ..negativePromptConfig =
+            PayloadConfig.fixedPromptConfig('__tmpl__', negative: true)
+        ..characterConfigList = [
+          CharacterConfig.fromEmpty()
+            ..enabled = true
+            ..positivePromptConfig = PayloadConfig.fixedPromptConfig('__tmpl__')
+            ..negativePromptConfig =
+                PayloadConfig.fixedPromptConfig('__tmpl__', negative: true),
+        ]
+        ..savedPromptConfigList = [legacyTmpl];
+      final d4 = jsonDecode(jsonEncode(c4.toJson())) as Map<String, dynamic>;
+      expect(
+        (d4['fixed_profile'] as Map<String, dynamic>)['saved_config'],
+        isNull,
+      );
+      final v4 = parseV106(d4);
+      final v4NextPayload = GeneratePayloadUseCase(payloadConfig: c4)().payload;
+      expect(v4.activePrompt, '__tmpl__');
+      expect(v4.activeNegative, '__tmpl__');
+      expect(v4.activeCharPrompts, ['__tmpl__']);
+      expect(v4.activeCharUcs, ['__tmpl__']);
+      expect(v4NextPayload['input'], contains('__tmpl__'));
+      expect(v4NextPayload['parameters']['negative_prompt'], '__tmpl__');
+      expect(v4NextPayload['parameters']['characterPrompts'][0]['prompt'],
+          '__tmpl__');
+      expect(
+          v4NextPayload['parameters']['characterPrompts'][0]['uc'], '__tmpl__');
     });
 
     test(
@@ -2105,20 +2319,86 @@ void main() {
           PayloadConfig.fixedPromptConfig('alpha, beta');
       await tapAndSettle(tester, keyIn(1, 'prompt-scheme-mode-fixed'));
 
-      final fixedField =
+      final fixedField = find.descendant(
+        of: card(1),
+        matching: find.byKey(
+          const Key('fixed-positive-prompt'),
+          skipOffstage: false,
+        ),
+        skipOffstage: false,
+      );
+      final visibleFixedField =
           inCard(1, find.byKey(const Key('fixed-positive-prompt')));
-      final editableFinder =
-          find.descendant(of: fixedField, matching: find.byType(EditableText));
-      await tester.tap(editableFinder);
+      final editableFinder = find.descendant(
+        of: fixedField,
+        matching: find.byType(EditableText, skipOffstage: false),
+        skipOffstage: false,
+      );
+      final visibleEditableFinder = find.descendant(
+        of: visibleFixedField,
+        matching: find.byType(EditableText),
+      );
+      final searchBarFinder = find.descendant(
+        of: card(1),
+        matching: find.byType(PromptSearchReplaceBar, skipOffstage: false),
+        skipOffstage: false,
+      );
+      await tester.tap(visibleEditableFinder);
       await tester.pump();
-      final controller = tester.widget<EditableText>(editableFinder).controller;
+      final controller =
+          tester.widget<EditableText>(visibleEditableFinder).controller;
       controller.selection = const TextSelection.collapsed(offset: 1);
-      expect(tester.widget<EditableText>(editableFinder).focusNode.hasFocus,
-          isTrue);
+      expect(
+        tester.widget<EditableText>(visibleEditableFinder).focusNode.hasFocus,
+        isTrue,
+      );
 
-      // Switch to Random mode (16ms frame) and send Control+ArrowUp & Cmd+F!
+      // First prove the exact same Control+ArrowUp & Cmd+F shortcuts work when visible!
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pump();
+      expect(
+        config.promptSchemes[1].fixedProfile.rootPromptConfig.strs.single,
+        isNot('alpha, beta'),
+      );
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyF);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
+      await tester.pump();
+      expect(
+        searchBarFinder
+            .evaluate()
+            .where((e) => (e.widget as PromptSearchReplaceBar).visible),
+        isNotEmpty,
+      );
+
+      // Reset prompt text and close search bar before hiding the slot.
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pump();
+      expect(
+        searchBarFinder
+            .evaluate()
+            .where((e) => (e.widget as PromptSearchReplaceBar).visible),
+        isEmpty,
+      );
+      await tester.enterText(visibleFixedField, 'alpha, beta');
+      await tester.pump();
+      await tester.tap(visibleEditableFinder);
+      await tester.pump();
+      controller.selection = const TextSelection.collapsed(offset: 1);
+      expect(
+        tester.widget<EditableText>(visibleEditableFinder).focusNode.hasFocus,
+        isTrue,
+      );
+
+      // Switch to Random mode (16ms frame): hidden fixed slot loses focus on that frame!
       await tester.tap(keyIn(1, 'prompt-scheme-mode-random'));
       await tester.pump(const Duration(milliseconds: 16));
+      expect(
+        tester.widget<EditableText>(editableFinder).focusNode.hasFocus,
+        isFalse,
+      );
 
       await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
       await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
@@ -2133,20 +2413,34 @@ void main() {
         ['alpha, beta'],
       );
       expect(
-        inCard(1, find.byType(PromptSearchReplaceBar))
+        searchBarFinder
             .evaluate()
             .where((e) => (e.widget as PromptSearchReplaceBar).visible),
         isEmpty,
       );
 
-      // Also switch back to Fixed, focus again, switch to Parameters tab, and verify shortcuts do nothing.
+      // Switch back to Fixed and verify search bar did NOT open offstage!
       await tapAndSettle(tester, keyIn(1, 'prompt-scheme-mode-fixed'));
-      await tester.tap(editableFinder);
+      expect(
+        searchBarFinder
+            .evaluate()
+            .where((e) => (e.widget as PromptSearchReplaceBar).visible),
+        isEmpty,
+      );
+
+      // Focus fixed editor again, switch to Parameters tab (16ms), and verify hidden tab also drops focus & ignores shortcuts.
+      await tester.tap(visibleEditableFinder);
       await tester.pump();
       controller.selection = const TextSelection.collapsed(offset: 1);
+      expect(
+        tester.widget<EditableText>(visibleEditableFinder).focusNode.hasFocus,
+        isTrue,
+      );
 
       await tester.tap(inCard(1, find.text('Generation Parameters')));
       await tester.pump(const Duration(milliseconds: 16));
+      expect(tester.widget<EditableText>(editableFinder).focusNode.hasFocus,
+          isFalse);
       await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
       await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
       await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
@@ -2158,6 +2452,19 @@ void main() {
       expect(
         config.promptSchemes[1].fixedProfile.rootPromptConfig.strs,
         ['alpha, beta'],
+      );
+      expect(
+        searchBarFinder
+            .evaluate()
+            .where((e) => (e.widget as PromptSearchReplaceBar).visible),
+        isEmpty,
+      );
+      await tapAndSettle(tester, inCard(1, find.text('Prompt Config')));
+      expect(
+        searchBarFinder
+            .evaluate()
+            .where((e) => (e.widget as PromptSearchReplaceBar).visible),
+        isEmpty,
       );
     });
 
@@ -2439,6 +2746,77 @@ void main() {
     });
 
     testWidgets(
+        'T02/T06 flow: A_FIXED -> import A -> edit -> re-import A -> import B -> generate B -> switch A -> generate intact A_FIXED',
+        (tester) async {
+      config.selectPromptScheme(0);
+      config.setPromptSchemeMode(0, PromptMode.fixed);
+      config.promptSchemes[0].fixedProfile
+        ..rootPromptConfig = PayloadConfig.fixedPromptConfig('A_FIXED_INTACT')
+        ..negativePromptConfig =
+            PayloadConfig.fixedPromptConfig('A_FIXED_NEG', negative: true)
+        ..paramConfig.model = 'nai-diffusion-5-full'
+        ..paramConfig.steps = 17;
+      await pumpPage(tester, size: const Size(1200, 1800));
+      expect(config.generationTarget, GenerationTarget.schemeFixed);
+
+      // 1. Metadata import A enters IMPORTED without altering A_FIXED.
+      config.importMetadataToFixedProfile(
+        const {'steps': 25, 'uc': 'NEG_A'},
+        prompt: 'IMPORT_A',
+        model: 'nai-diffusion-5-full',
+      );
+      await tester.pumpAndSettle();
+      expect(config.generationTarget, GenerationTarget.importedFixed);
+
+      final importedCard = find.byKey(const Key('imported-fixed-scheme-card'));
+      final posField = find.descendant(
+        of: importedCard,
+        matching: find.byKey(const Key('fixed-positive-prompt')),
+      );
+      final editableFinder =
+          find.descendant(of: posField, matching: find.byType(EditableText));
+      expect(tester.widget<EditableText>(editableFinder).controller.text,
+          'IMPORT_A');
+
+      // 2. Edit text locally, then re-import identical A -> overwrites local edit.
+      await tester.enterText(posField, 'EDITED_IMPORT_A');
+      await tester.pump();
+      config.importMetadataToFixedProfile(
+        const {'steps': 25, 'uc': 'NEG_A'},
+        prompt: 'IMPORT_A',
+        model: 'nai-diffusion-5-full',
+      );
+      await tester.pumpAndSettle();
+      expect(tester.widget<EditableText>(editableFinder).controller.text,
+          'IMPORT_A');
+
+      // 3. Import B -> editor updates & generated payload carries B.
+      config.importMetadataToFixedProfile(
+        const {'steps': 33, 'uc': 'NEG_B'},
+        prompt: 'IMPORT_B',
+        model: 'nai-diffusion-4-5-full',
+      );
+      await tester.pumpAndSettle();
+      expect(tester.widget<EditableText>(editableFinder).controller.text,
+          'IMPORT_B');
+      final payloadB = GeneratePayloadUseCase(payloadConfig: config)().payload;
+      expect(payloadB['input'], 'IMPORT_B');
+      expect(payloadB['model'], 'nai-diffusion-4-5-full');
+      expect(payloadB['parameters']['steps'], 33);
+      expect(payloadB['parameters']['negative_prompt'], 'NEG_B');
+
+      // 4. Tap A's active switch -> returns to intact A_FIXED & generates A_FIXED payload!
+      await tapAndSettle(tester, keyIn(0, 'prompt-scheme-active-switch'));
+      expect(config.generationTarget, GenerationTarget.schemeFixed);
+      expect(config.currentPromptSchemeIndex, 0);
+      final payloadA = GeneratePayloadUseCase(payloadConfig: config)().payload;
+      expect(payloadA['input'], 'A_FIXED_INTACT');
+      expect(payloadA['model'], 'nai-diffusion-5-full');
+      expect(payloadA['parameters']['steps'], 17);
+      expect(payloadA['parameters']['negative_prompt'], 'A_FIXED_NEG');
+    });
+
+    testWidgets(
         'T08 long list: live metadata import auto-expands and scrolls imported fixed card into view once without stealing scroll later',
         (tester) async {
       for (var i = 3; i <= 25; i++) {
@@ -2525,6 +2903,118 @@ void main() {
     });
 
     testWidgets(
+        'm-02: tall expanded list scrolls completely to imported card, cancels on user scroll or config switch, and handles rapid re-imports',
+        (tester) async {
+      final store = _RecordingConfigService()..currentUuid = 'uuid-a';
+      GetIt.I.registerSingleton<ConfigService>(store);
+
+      for (var i = 3; i <= 25; i++) {
+        config.createPromptSchemeFromCurrent('Tall $i', activate: false);
+      }
+      config.selectPromptScheme(0);
+      await pumpPage(tester, size: const Size(1100, 650));
+
+      final vm =
+          tester.widget<ConfigPageView>(find.byType(ConfigPageView)).viewmodel;
+      // Leave top cards collapsed while expanding cards 3..last so initial
+      // viewport scroll estimate starts tiny and grows over >8 layout frames.
+      for (final (i, scheme) in config.promptSchemes.indexed) {
+        final shouldExpand = i >= 3;
+        if (vm.isPromptSchemeExpanded(scheme) != shouldExpand) {
+          vm.togglePromptSchemeExpanded(scheme);
+        }
+      }
+      await tester.pumpAndSettle();
+
+      final scrollable = find.byType(Scrollable).first;
+      final scrollState = tester.state<ScrollableState>(scrollable);
+      scrollState.position.jumpTo(0);
+      await tester.pumpAndSettle();
+      expect(scrollState.position.pixels, 0);
+
+      // 1. Tall multi-expanded list must scroll all the way to the imported card!
+      config.importMetadataToFixedProfile(
+        const {'steps': 30},
+        prompt: 'TALL_LIST_IMPORTED',
+        model: 'nai-diffusion-5-full',
+      );
+      await tester.pumpAndSettle();
+
+      final importedCard = find.byKey(const Key('imported-fixed-scheme-card'));
+      expect(importedCard, findsOneWidget);
+      expect(
+        tester.getRect(find.byKey(const Key('imported-fixed-header'))).top,
+        inInclusiveRange(0, 650),
+      );
+      expect(
+        find.descendant(
+          of: importedCard,
+          matching: find.text('TALL_LIST_IMPORTED'),
+        ),
+        findsWidgets,
+      );
+
+      // 2. Rapid consecutive import mid-flight supersedes the earlier reveal and shows the latest prompt.
+      scrollState.position.jumpTo(0);
+      await tester.pumpAndSettle();
+      config.importMetadataToFixedProfile(
+        const {'steps': 31},
+        prompt: 'RAPID_1',
+        model: 'nai-diffusion-5-full',
+      );
+      await tester.pump(const Duration(milliseconds: 16));
+      config.importMetadataToFixedProfile(
+        const {'steps': 32},
+        prompt: 'RAPID_2',
+        model: 'nai-diffusion-5-full',
+      );
+      await tester.pumpAndSettle();
+      expect(importedCard, findsOneWidget);
+      expect(
+        find.descendant(of: importedCard, matching: find.text('RAPID_2')),
+        findsWidgets,
+      );
+
+      // 3. User drag scroll while auto-reveal is mid-flight cancels remaining reveal frames.
+      scrollState.position.jumpTo(0);
+      await tester.pumpAndSettle();
+      config.importMetadataToFixedProfile(
+        const {'steps': 33},
+        prompt: 'CANCEL_BY_USER_SCROLL',
+        model: 'nai-diffusion-5-full',
+      );
+      await tester.pump(const Duration(milliseconds: 16));
+      final offsetAfterStart = scrollState.position.pixels;
+      await tester.drag(scrollable, const Offset(0, 300));
+      await tester.pumpAndSettle();
+      // User dragged back up; reveal must not steal scroll down to the bottom card!
+      expect(scrollState.position.pixels, lessThanOrEqualTo(offsetAfterStart));
+      expect(find.byKey(const Key('imported-fixed-scheme-card')), findsNothing);
+
+      // 4. Switching saved ConfigService.currentUuid cancels in-flight reveal from the previous config.
+      scrollState.position.jumpTo(0);
+      await tester.pumpAndSettle();
+      config.importMetadataToFixedProfile(
+        const {'steps': 34},
+        prompt: 'STALE_UUID_A',
+        model: 'nai-diffusion-5-full',
+      );
+      await tester.pump(const Duration(milliseconds: 16));
+      final otherConfig = _twoSchemes();
+      for (var i = 3; i <= 150; i++) {
+        otherConfig.createPromptSchemeFromCurrent('Other $i', activate: false);
+      }
+      otherConfig.selectPromptScheme(0);
+      store.currentUuid = 'uuid-b';
+      config.loadJson(jsonDecode(jsonEncode(otherConfig.toJson())));
+      await tester.pump();
+      final pixelsAfterSwitch = scrollState.position.pixels;
+      await tester.pumpAndSettle();
+      expect(scrollState.position.pixels, pixelsAfterSwitch);
+      expect(find.byKey(const Key('imported-fixed-scheme-card')), findsNothing);
+    });
+
+    testWidgets(
         'findChildIndexCallback preserves imported fixed card state across adding & reordering schemes and generation locks imported controls',
         (tester) async {
       await pumpPage(tester);
@@ -2585,9 +3075,59 @@ void main() {
     });
 
     testWidgets(
-        'responsive matrix renders without overflow with clickable controls across 360/390/519/520/536/1100, en/zh-CN, light/dark, and enlarged textScaler',
+        'stale scheme delete confirmation disables when target scheme moves or config changes underneath',
         (tester) async {
-      // Check key breakpoint widths and locales/themes/text scaling.
+      final store = _RecordingConfigService()..currentUuid = 'uuid-a';
+      GetIt.I.registerSingleton<ConfigService>(store);
+      await pumpPage(tester);
+      // Add a 3rd scheme so scheme 0 and scheme 1 can reorder/delete while >1 remain.
+      config.createPromptSchemeFromCurrent('Scheme 3', activate: false);
+      await tester.pumpAndSettle();
+      final scheme0 = config.promptSchemes[0];
+
+      await tapAndSettle(tester, keyIn(0, 'prompt-scheme-delete'));
+      expect(find.byKey(const Key('prompt-scheme-delete-confirm')),
+          findsOneWidget);
+
+      // Reorder schemes while dialog is open -> index 0 is now Scheme 1, NOT scheme0; confirm must follow scheme0, or disable when config UUID / deletion invalidates it!
+      config.movePromptScheme(0, 1);
+      await tester.pumpAndSettle();
+      // Switching config UUID invalidates the pending delete dialog cleanly.
+      store.currentUuid = 'uuid-b';
+      config.loadJson(jsonDecode(jsonEncode(_twoSchemes().toJson())));
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<FilledButton>(
+                find.byKey(const Key('prompt-scheme-delete-confirm')))
+            .onPressed,
+        isNull,
+      );
+      await tapAndSettle(tester, find.text('Cancel'));
+      expect(config.promptSchemes, hasLength(2));
+
+      // Verify identity deletion when target only moved index (same UUID): deletes exact original scheme!
+      store.currentUuid = 'uuid-a';
+      final three = _twoSchemes()
+        ..createPromptSchemeFromCurrent('Scheme 3', activate: false);
+      config.loadJson(jsonDecode(jsonEncode(three.toJson())));
+      await tester.pumpAndSettle();
+      final target0 = config.promptSchemes[0];
+      await tapAndSettle(tester, keyIn(0, 'prompt-scheme-delete'));
+      config.movePromptScheme(0, 1); // target0 moved from 0 -> 1 while open!
+      await tester.pumpAndSettle();
+      await tapAndSettle(
+          tester, find.byKey(const Key('prompt-scheme-delete-confirm')));
+      expect(config.promptSchemes.contains(target0), isFalse);
+      expect(config.promptSchemes, hasLength(2));
+      expect(scheme0.name, isNotEmpty);
+    });
+
+    testWidgets(
+        'm-04: responsive matrix renders readable non-truncated titles & badges across 360/390/519/520/535/536/1100, en/zh-CN, light/dark, and enlarged textScaler',
+        (tester) async {
+      // Breakpoint 520 applies to card inner width (screen width - 16px list padding):
+      // 535px viewport => 519px card (compact), 536px viewport => 520px card (segmented).
       final cases = <({
         double width,
         Locale locale,
@@ -2631,6 +3171,13 @@ void main() {
           expectCompactHeader: true,
         ),
         (
+          width: 535, // card width == 519 (< 520 compact)
+          locale: const Locale('zh', 'CN'),
+          brightness: Brightness.light,
+          textScale: 1.2,
+          expectCompactHeader: true,
+        ),
+        (
           width: 536, // card width == 520 (breakpoint >= 520)
           locale: const Locale('en'),
           brightness: Brightness.light,
@@ -2669,6 +3216,26 @@ void main() {
           tester.takeException(),
           isNull,
           reason: 'Scheme header overflow at $c',
+        );
+
+        // Verify active scheme card header title width & unclipped Active badge alongside controls.
+        final schemeBadgeFinder = find.descendant(
+          of: keyIn(1, 'prompt-scheme-header'),
+          matching: find.byKey(const Key('prompt-scheme-active-badge')),
+        );
+        expect(schemeBadgeFinder, findsOneWidget);
+        final schemeBadgePara = tester.renderObject<RenderParagraph>(
+          find.descendant(
+            of: schemeBadgeFinder,
+            matching: find.byType(RichText),
+          ),
+        );
+        expect(schemeBadgePara.didExceedMaxLines, isFalse,
+            reason: 'Active badge clipped at $c');
+        expect(
+          tester.getSize(keyIn(1, 'prompt-scheme-name-field')).width,
+          greaterThanOrEqualTo(60),
+          reason: 'Active scheme title squeezed too narrow at $c',
         );
 
         // Verify scheme card mode toggle renders according to compact breakpoint & works.
@@ -2722,7 +3289,28 @@ void main() {
           matching: find.text(titleText),
         );
         expect(titleFinder, findsOneWidget);
-        expect(tester.getSize(titleFinder).width, greaterThan(40));
+        expect(tester.getSize(titleFinder).width, greaterThanOrEqualTo(96),
+            reason: 'Imported title squeezed too narrow at $c');
+        final importedTitlePara = tester.renderObject<RenderParagraph>(
+          find.descendant(
+            of: titleFinder,
+            matching: find.byType(RichText),
+          ),
+        );
+        expect(importedTitlePara.didExceedMaxLines, isFalse,
+            reason: 'Imported title truncated under text scaling at $c');
+        final importedBadgeFinder = find.descendant(
+          of: find.byKey(const Key('imported-fixed-header')),
+          matching: find.byKey(const Key('prompt-scheme-active-badge')),
+        );
+        final importedBadgePara = tester.renderObject<RenderParagraph>(
+          find.descendant(
+            of: importedBadgeFinder,
+            matching: find.byType(RichText),
+          ),
+        );
+        expect(importedBadgePara.didExceedMaxLines, isFalse,
+            reason: 'Imported active badge clipped at $c');
 
         await tapAndSettle(
           tester,
@@ -2879,27 +3467,46 @@ void main() {
       expect(store.saveCount, 0);
 
       // Mutating actions succeed and save when idle.
-      vm.setPromptSchemeMode(1, PromptMode.random);
+      expect(vm.setPromptSchemeMode(1, PromptMode.random), isTrue);
       await tester.pump();
       expect(config.promptSchemes[1].mode, PromptMode.random);
       expect(store.saveCount, 1);
 
-      vm.activateImportedFixedProfile();
+      // Repeating no-op mode / activate / move / same-name rename must not re-save.
+      expect(vm.setPromptSchemeMode(1, PromptMode.random), isFalse);
+      expect(vm.activatePromptScheme(0), isFalse);
+      expect(vm.movePromptScheme(0, 0), isFalse);
+      expect(vm.renamePromptScheme(0, config.promptSchemes[0].name), isFalse);
+      await tester.pump();
+      expect(store.saveCount, 1);
+
+      expect(vm.activateImportedFixedProfile(), isTrue);
       await tester.pump();
       expect(config.usingImportedFixedProfile, isTrue);
       expect(store.saveCount, 2);
+      expect(vm.activateImportedFixedProfile(), isFalse);
+      await tester.pump();
+      expect(store.saveCount, 2);
+
+      // Tapping an already-active scheme after leaving importedFixed changes target -> saves once, then no-ops.
+      expect(vm.activatePromptScheme(0), isTrue);
+      await tester.pump();
+      expect(store.saveCount, 3);
+      expect(vm.activateImportedFixedProfile(), isTrue);
+      await tester.pump();
+      expect(store.saveCount, 4);
 
       final created = vm.saveImportedFixedAsScheme('Saved From Imported');
       await tester.pump();
       expect(created, 'Saved From Imported');
       expect(config.promptSchemes.last.name, 'Saved From Imported');
       expect(config.promptSchemes.last.mode, PromptMode.fixed);
-      expect(store.saveCount, 3);
+      expect(store.saveCount, 5);
 
       // Mutating actions are blocked during generation.
       GetIt.instance<CommandStatus>().isGenerationActive.value = true;
-      vm.setPromptSchemeMode(0, PromptMode.fixed);
-      vm.activatePromptScheme(0);
+      expect(vm.setPromptSchemeMode(0, PromptMode.fixed), isFalse);
+      expect(vm.activatePromptScheme(0), isFalse);
       final lockedSave = vm.saveImportedFixedAsScheme('Blocked');
       final lockedDelete = vm.deletePromptScheme(0);
       await tester.pump();
@@ -2908,13 +3515,13 @@ void main() {
       expect(config.promptSchemes, hasLength(3));
       expect(config.promptSchemes[0].mode, PromptMode.random);
       expect(config.usingImportedFixedProfile, isTrue);
-      expect(store.saveCount, 3);
+      expect(store.saveCount, 5);
 
       GetIt.instance<CommandStatus>().isGenerationActive.value = false;
       expect(vm.deletePromptScheme(2), isTrue);
       await tester.pump();
       expect(config.promptSchemes, hasLength(2));
-      expect(store.saveCount, 4);
+      expect(store.saveCount, 6);
     });
   });
 }

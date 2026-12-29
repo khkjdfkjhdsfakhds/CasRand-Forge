@@ -13,11 +13,20 @@ import 'package:nai_casrand/agent_control/agent_control_server.dart';
 import 'package:nai_casrand/agent_control/agent_control_service.dart';
 import 'package:nai_casrand/agent_control/agent_generation_port.dart';
 import 'package:nai_casrand/agent_control/json_edit.dart';
+import 'package:nai_casrand/data/models/api_request.dart';
 import 'package:nai_casrand/data/models/api_token_config.dart';
+import 'package:nai_casrand/data/models/batch_tool_snapshot.dart';
 import 'package:nai_casrand/data/models/character_config.dart';
+import 'package:nai_casrand/data/models/command_status.dart';
+import 'package:nai_casrand/data/models/param_config.dart';
 import 'package:nai_casrand/data/models/payload_config.dart';
+import 'package:nai_casrand/data/services/api_service.dart';
 import 'package:nai_casrand/data/services/config_service.dart';
+import 'package:nai_casrand/data/use_cases/prepare_i2i_request_use_case.dart';
 import 'package:nai_casrand/ui/agent_control/agent_control_settings_tiles.dart';
+import 'package:nai_casrand/ui/core/utils/generation_lock.dart';
+import 'package:nai_casrand/ui/generation_page/view_models/generation_page_viewmodel.dart';
+import 'package:get_it/get_it.dart';
 
 class _FakeGenerationPort implements AgentGenerationPort {
   bool active = false;
@@ -54,6 +63,12 @@ class _FakeGenerationPort implements AgentGenerationPort {
 
   @override
   void stop() => active = false;
+
+  @override
+  void beginConfigMutation() {}
+
+  @override
+  void endConfigMutation() {}
 
   void finishWith(AgentResultView view) {
     views.add(view);
@@ -684,6 +699,107 @@ void main() {
         });
 
         expect(config.promptSchemes.map((s) => s.name), ['方案 1']);
+
+        // T11: import_config (replace_current & save_as_new) unifies fixed missing defaults & preserves explicit 0.
+        final baseExport = jsonDecode(
+          jsonEncode(exported['config'] ?? exported),
+        ) as Map<String, dynamic>;
+        Map<String, dynamic> docWithFixedCounts({int? count, int? interval}) {
+          final doc = Map<String, dynamic>.from(
+            jsonDecode(jsonEncode(baseExport)) as Map<String, dynamic>,
+          );
+          (doc['settings'] as Map<String, dynamic>)['generation_interval'] = 6;
+          doc['prompt_schemes'] = [
+            {
+              'name': '方案 1',
+              'mode': 'random',
+              'fixed_profile': {
+                'prompt_config': PayloadConfig.fixedPromptConfig('SF').toJson(),
+                'negative_prompt_config':
+                    PayloadConfig.fixedPromptConfig('SFN', negative: true)
+                        .toJson(),
+                'character_config': <dynamic>[],
+                'param_config': ParamConfig().toJson(),
+                if (count != null) 'generation_count': count,
+                if (interval != null) 'generation_interval': interval,
+              },
+            },
+          ];
+          doc['current_prompt_scheme'] = 0;
+          doc['use_imported_fixed'] = false;
+          doc['imported_fixed_profile'] = {
+            'prompt_config': PayloadConfig.fixedPromptConfig('IF').toJson(),
+            'negative_prompt_config':
+                PayloadConfig.fixedPromptConfig('IFN', negative: true).toJson(),
+            'character_config': <dynamic>[],
+            'param_config': ParamConfig().toJson(),
+            if (count != null) 'generation_count': count,
+            if (interval != null) 'generation_interval': interval,
+          };
+          return doc;
+        }
+
+        // 1. Missing counts on replace_current & save_as_new default to 1 and settings.generationIntervalSec (6).
+        await service.call('import_config', {
+          'mode': 'replace_current',
+          'config': docWithFixedCounts(),
+        });
+        expect(config.fixedProfile.generationCount, 1);
+        expect(config.fixedProfile.generationIntervalSec, 6);
+        expect(config.promptSchemes[0].fixedProfile.generationCount, 1);
+        expect(config.promptSchemes[0].fixedProfile.generationIntervalSec, 6);
+
+        final savedMissing = await service.call('import_config', {
+          'mode': 'save_as_new',
+          'title': 'T11 Missing',
+          'config': docWithFixedCounts(),
+        });
+        final savedMissingUuid =
+            (savedMissing.data as Map<String, dynamic>)['uuid'] as String;
+        final savedMissingDoc = jsonDecode(
+          store.saveBox.get('savedConfig-$savedMissingUuid') as String,
+        ) as Map<String, dynamic>;
+        expect(
+          (savedMissingDoc['imported_fixed_profile']
+              as Map<String, dynamic>)['generation_count'],
+          1,
+        );
+        expect(
+          (savedMissingDoc['imported_fixed_profile']
+              as Map<String, dynamic>)['generation_interval'],
+          6,
+        );
+
+        // 2. Explicit 0 on replace_current & save_as_new preserves 0 cleanly.
+        await service.call('import_config', {
+          'mode': 'replace_current',
+          'config': docWithFixedCounts(count: 0, interval: 0),
+        });
+        expect(config.fixedProfile.generationCount, 0);
+        expect(config.fixedProfile.generationIntervalSec, 0);
+        expect(config.promptSchemes[0].fixedProfile.generationCount, 0);
+        expect(config.promptSchemes[0].fixedProfile.generationIntervalSec, 0);
+
+        final savedZero = await service.call('import_config', {
+          'mode': 'save_as_new',
+          'title': 'T11 Zero',
+          'config': docWithFixedCounts(count: 0, interval: 0),
+        });
+        final savedZeroUuid =
+            (savedZero.data as Map<String, dynamic>)['uuid'] as String;
+        final savedZeroDoc = jsonDecode(
+          store.saveBox.get('savedConfig-$savedZeroUuid') as String,
+        ) as Map<String, dynamic>;
+        expect(
+          (savedZeroDoc['imported_fixed_profile']
+              as Map<String, dynamic>)['generation_count'],
+          0,
+        );
+        expect(
+          (savedZeroDoc['imported_fixed_profile']
+              as Map<String, dynamic>)['generation_interval'],
+          0,
+        );
       });
 
       test(
@@ -1456,6 +1572,406 @@ void main() {
         expect(config.settings.apiBaseUrl, 'https://custom.api.example');
         expect(config.settings.proxy, 'http://127.0.0.1:7890');
       });
+
+      test(
+          'B-03: 6-state prompt_mode translation matrix works from all 3 targets via patch and operations including schemeFixed -> fixed',
+          () async {
+        await call('create_prompt_scheme', {'name': 'b', 'activate': false});
+        config.promptSchemes[0].profile.rootPromptConfig =
+            PayloadConfig.fixedPromptConfig('A_RAND');
+        config.promptSchemes[0].fixedProfile.rootPromptConfig =
+            PayloadConfig.fixedPromptConfig('A_FIXED');
+        config.fixedProfile.rootPromptConfig =
+            PayloadConfig.fixedPromptConfig('IMPORTED');
+
+        Future<void> setStartTarget(GenerationTarget target) async {
+          switch (target) {
+            case GenerationTarget.schemeRandom:
+              await call(
+                  'switch_prompt_scheme', {'index': 0, 'mode': 'random'});
+            case GenerationTarget.schemeFixed:
+              await call('switch_prompt_scheme', {'index': 0, 'mode': 'fixed'});
+            case GenerationTarget.importedFixed:
+              await call('switch_prompt_scheme', {'imported_fixed': true});
+          }
+        }
+
+        for (final viaOps in [false, true]) {
+          for (final startTarget in GenerationTarget.values) {
+            for (final requestedMode in ['random', 'fixed']) {
+              await setStartTarget(startTarget);
+              final args = viaOps
+                  ? {
+                      'operations': [
+                        {
+                          'op': 'set',
+                          'path': '/prompt_mode',
+                          'value': requestedMode,
+                        },
+                      ],
+                    }
+                  : {
+                      'patch': {'prompt_mode': requestedMode},
+                    };
+              await call('update_config', args);
+
+              final expectedTarget = requestedMode == 'fixed'
+                  ? GenerationTarget.importedFixed
+                  : GenerationTarget.schemeRandom;
+              final expectedPointer =
+                  requestedMode == 'fixed' ? '/imported_fixed_profile' : '';
+              expect(
+                config.generationTarget,
+                expectedTarget,
+                reason: '$startTarget + $requestedMode (ops=$viaOps)',
+              );
+              final status = await call('get_status');
+              expect(
+                status['active_profile_pointer'],
+                expectedPointer,
+                reason: '$startTarget + $requestedMode (ops=$viaOps)',
+              );
+              await store.flush();
+              final persisted = await store.loadSavedConfigFromBox(box);
+              expect(
+                persisted['use_imported_fixed'],
+                requestedMode == 'fixed',
+                reason: '$startTarget + $requestedMode (ops=$viaOps)',
+              );
+            }
+          }
+        }
+      });
+
+      test(
+          'M-05: scheme tools reject passing both index and name across switch, rename, move, and delete',
+          () async {
+        await call('create_prompt_scheme', {'name': 'b', 'activate': false});
+        final beforeJson = jsonEncode(config.toJson());
+        for (final (tool, args) in <(String, Map<String, dynamic>)>[
+          ('switch_prompt_scheme', {'index': 0, 'name': 'b'}),
+          ('switch_prompt_scheme', {'index': 0, 'name': '方案 1'}),
+          ('rename_prompt_scheme', {'index': 0, 'name': 'b', 'new_name': 'x'}),
+          ('move_prompt_scheme', {'index': 0, 'name': 'b', 'to': 1}),
+          ('delete_prompt_scheme', {'index': 0, 'name': 'b'}),
+        ]) {
+          await expectLater(
+            service.call(tool, args),
+            throwsA(
+              isA<AgentControlException>()
+                  .having((e) => e.code, 'code', 'invalid_argument')
+                  .having((e) => e.status, 'status', 400),
+            ),
+            reason: '$tool $args',
+          );
+        }
+        expect(jsonEncode(config.toJson()), beforeJson);
+      });
+
+      test(
+          'M-04: update_config rejects full prompt_schemes array replacements and stale get_config snapshots even with complete valid entries',
+          () async {
+        await call('create_prompt_scheme', {'name': 'b', 'activate': false});
+        config.promptSchemes[0].fixedProfile.paramConfig.steps = 12;
+        config.promptSchemes[1].profile.paramConfig.steps = 20;
+        await store.saveConfig(config.toJson());
+        await store.flush();
+
+        final snapshot = Map<String, dynamic>.from(await call('get_config'));
+        final completeSchemes =
+            deepCopyJson(snapshot['prompt_schemes']) as List;
+
+        // 1. JSON Patch operations replacing /prompt_schemes wholesale must be rejected.
+        await expectLater(
+          service.call('update_config', {
+            'operations': [
+              {
+                'op': 'set',
+                'path': '/prompt_schemes',
+                'value': completeSchemes
+              },
+            ],
+          }),
+          failsWith('use_scheme_tools'),
+        );
+
+        // 2. Partial patch carrying prompt_schemes (even complete & valid!) must be rejected.
+        final editedSchemes = deepCopyJson(completeSchemes) as List;
+        (editedSchemes[1] as Map)['param_config']['steps'] = 99;
+        await expectLater(
+          service.call('update_config', {
+            'patch': {'prompt_schemes': editedSchemes},
+          }),
+          failsWith('use_scheme_tools'),
+        );
+        expect(config.promptSchemes[1].profile.paramConfig.steps, 20);
+
+        // 3. Stale full get_config snapshot edited after another change must be rejected cleanly.
+        await call('update_config', {
+          'operations': [
+            {
+              'op': 'set',
+              'path': '/prompt_schemes/1/param_config/steps',
+              'value': 33,
+            },
+          ],
+        });
+        (snapshot['prompt_schemes'] as List)[0]['fixed_profile']['param_config']
+            ['steps'] = 18;
+        await expectLater(
+          service.call('update_config', {'patch': snapshot}),
+          throwsA(
+            isA<AgentControlException>().having((e) => e.status, 'status', 400),
+          ),
+        );
+        expect(config.promptSchemes[1].profile.paramConfig.steps, 33);
+        expect(config.promptSchemes[0].fixedProfile.paramConfig.steps, 12);
+      });
+
+      test(
+          'M-03: saveConfig throws roll back cleanly with zero mutation across update_config and all scheme tools',
+          () async {
+        await call('create_prompt_scheme', {'name': 'b', 'activate': false});
+        await call('switch_prompt_scheme', {'index': 0, 'mode': 'fixed'});
+        config.activateBatchTool(
+          BatchToolSnapshot.enhance(
+            enhanceBatch: const I2iRequestBatch(
+              plans: [
+                I2iRequestPlan(
+                  imageB64: 'aW1hZ2U=',
+                  maskB64: null,
+                  width: 512,
+                  height: 512,
+                  strength: 0.5,
+                  noise: 0.0,
+                  addOriginalImage: false,
+                  composite: null,
+                  summary: 'Enhance',
+                ),
+              ],
+              serial: true,
+              summary: 'Enhance',
+            ),
+            parameters: config.paramConfig,
+            upscale: false,
+            outputWidth: 512,
+            outputHeight: 512,
+          ),
+        );
+        await store.saveConfig(config.toJson());
+        await store.flush();
+
+        final failingStore = _FailingSaveConfigService(
+          saveBox: box,
+          currentUuid: store.currentUuid,
+          configIndex: store.configIndex,
+        );
+        final failingService = AgentControlService(
+          payloadConfig: () => config,
+          configService: () => failingStore,
+          generation: () => port,
+        );
+
+        final memBefore = jsonEncode(config.toJson());
+        final diskBefore = jsonEncode(await store.loadSavedConfigFromBox(box));
+        final targetBefore = config.generationTarget;
+        final batchBefore = config.activeBatchTool;
+
+        for (final (tool, args) in <(String, Map<String, dynamic>)>[
+          (
+            'update_config',
+            {
+              'patch': {
+                'param_config': {'steps': 49},
+              },
+            }
+          ),
+          (
+            'set_prompt_node',
+            {
+              'node': '/imported_fixed_profile/prompt_config',
+              'changes': {'strs': 'SHOULD_ROLLBACK'},
+            }
+          ),
+          ('switch_prompt_scheme', {'index': 1, 'mode': 'random'}),
+          ('create_prompt_scheme', {'name': 'RollbackScheme'}),
+          ('rename_prompt_scheme', {'index': 1, 'new_name': 'RenamedFail'}),
+          ('move_prompt_scheme', {'index': 0, 'to': 1}),
+          ('delete_prompt_scheme', {'index': 1}),
+        ]) {
+          await expectLater(
+            failingService.call(tool, args),
+            throwsA(isA<StateError>()),
+            reason: tool,
+          );
+          expect(jsonEncode(config.toJson()), memBefore, reason: tool);
+          expect(
+            jsonEncode(await store.loadSavedConfigFromBox(box)),
+            diskBefore,
+            reason: tool,
+          );
+          expect(config.generationTarget, targetBefore, reason: tool);
+          expect(config.activeBatchTool, same(batchBefore), reason: tool);
+        }
+
+        // Restore state check: deactivating batch tool still returns to schemeFixed A!
+        config.deactivateBatchTool();
+        expect(config.generationTarget, GenerationTarget.schemeFixed);
+        expect(config.currentPromptSchemeIndex, 0);
+      });
+
+      test(
+          'M-06 & M-02: update_config/set_prompt_node preserve batch tools & restore state, and generation is locked while saveConfig is in flight',
+          () async {
+        await GetIt.I.reset();
+        addTearDown(GetIt.I.reset);
+        await call('create_prompt_scheme', {'name': 'b', 'activate': false});
+        config.promptSchemes[0].fixedProfile.rootPromptConfig =
+            PayloadConfig.fixedPromptConfig('A_FIXED_KEEP');
+        config.setPromptSchemeMode(0, PromptMode.fixed);
+        config.activateBatchTool(
+          BatchToolSnapshot.enhance(
+            enhanceBatch: const I2iRequestBatch(
+              plans: [
+                I2iRequestPlan(
+                  imageB64: 'aW1hZ2U=',
+                  maskB64: null,
+                  width: 512,
+                  height: 512,
+                  strength: 0.5,
+                  noise: 0.0,
+                  addOriginalImage: false,
+                  composite: null,
+                  summary: 'Enhance',
+                ),
+              ],
+              serial: true,
+              summary: 'Enhance',
+            ),
+            parameters: config.paramConfig,
+            upscale: false,
+            outputWidth: 512,
+            outputHeight: 512,
+          ),
+        );
+        config.directorBatchTool = BatchToolSnapshot.director(
+          payload: const {'req_type': 'lineart'},
+          label: 'Director',
+          outputWidth: 512,
+          outputHeight: 512,
+        );
+
+        final status = CommandStatus();
+        GetIt.I.registerSingleton<PayloadConfig>(config);
+        GetIt.I.registerSingleton<CommandStatus>(status);
+        final api = _StubNoopApiService();
+        final genVm = GenerationPageViewmodel(
+          apiService: api,
+          preparationFeedbackBarrier: () async {},
+        );
+        addTearDown(genVm.dispose);
+        config.settings.debugApiEnabled = true;
+
+        final saveStarted = Completer<void>();
+        final saveGate = Completer<void>();
+        final pausedStore = _PausedSaveConfigService(
+          saveBox: box,
+          currentUuid: store.currentUuid,
+          configIndex: store.configIndex,
+          onSaveStart: () {
+            if (!saveStarted.isCompleted) saveStarted.complete();
+          },
+          gate: saveGate,
+        );
+        final lockedService = AgentControlService(
+          payloadConfig: () => config,
+          configService: () => pausedStore,
+          generation: () => ViewmodelGenerationPort(genVm, status),
+        );
+
+        // Start update_config editing inactive scheme B while Enhance batch tool is active.
+        final pendingUpdate = lockedService.call('update_config', {
+          'operations': [
+            {
+              'op': 'set',
+              'path': '/prompt_schemes/1/param_config/steps',
+              'value': 42,
+            },
+          ],
+        });
+        await saveStarted.future;
+
+        // While saveConfig is in flight, UI/VM generation & tool changes MUST be blocked!
+        expect(status.isMutatingConfig.value, isTrue);
+        expect(
+            isGenerationBusy(commandStatus: status, generation: genVm), isTrue);
+        expect(genVm.canChangeBatchTool, isFalse);
+        genVm.startGeneration();
+        expect(status.isGenerationActive.value, isFalse);
+        expect(api.calls, 0);
+
+        // Complete save -> update finishes and preserves activeBatchTool, directorBatchTool, and restore state!
+        saveGate.complete();
+        await pendingUpdate;
+        expect(status.isMutatingConfig.value, isFalse);
+        expect(config.promptSchemes[1].profile.paramConfig.steps, 42);
+        expect(config.batchToolKind, BatchToolKind.enhance);
+        expect(config.enhanceBatchTool, isNotNull);
+        expect(config.directorBatchTool, isNotNull);
+
+        // Deactivating batch tool still restores schemeFixed A!
+        config.deactivateBatchTool();
+        expect(config.generationTarget, GenerationTarget.schemeFixed);
+        expect(config.currentPromptSchemeIndex, 0);
+        expect(config.rootPromptConfig.strs, ['A_FIXED_KEEP']);
+
+        // M-06 extra: set_prompt_node preserves active batch tool & restore state;
+        // clearing use_imported_fixed: false turns off active batchToolKind cleanly.
+        config.activateBatchTool(
+          BatchToolSnapshot.enhance(
+            enhanceBatch: const I2iRequestBatch(
+              plans: [
+                I2iRequestPlan(
+                  imageB64: 'aW1hZ2U=',
+                  maskB64: null,
+                  width: 512,
+                  height: 512,
+                  strength: 0.5,
+                  noise: 0.0,
+                  addOriginalImage: false,
+                  composite: null,
+                  summary: 'Enhance',
+                ),
+              ],
+              serial: true,
+              summary: 'Enhance',
+            ),
+            parameters: config.paramConfig,
+            upscale: false,
+            outputWidth: 512,
+            outputHeight: 512,
+          ),
+        );
+        expect(config.batchToolKind, BatchToolKind.enhance);
+        expect(config.generationTarget, GenerationTarget.importedFixed);
+        await lockedService.call('set_prompt_node', {
+          'node': '/prompt_schemes/1/prompt_config',
+          'changes': {
+            'strs': ['B_RANDOM_EDITED_DURING_ENHANCE'],
+          },
+        });
+        expect(config.batchToolKind, BatchToolKind.enhance);
+        expect(config.enhanceBatchTool, isNotNull);
+        expect(config.directorBatchTool, isNotNull);
+
+        await lockedService.call('update_config', {
+          'patch': {'use_imported_fixed': false},
+        });
+        expect(config.batchToolKind, isNull);
+        expect(config.generationTarget, GenerationTarget.schemeFixed);
+        expect(config.enhanceBatchTool, isNotNull);
+        expect(config.directorBatchTool, isNotNull);
+      });
     });
   });
 
@@ -1796,4 +2312,55 @@ class _MemoryPreferences implements AgentControlPreferences {
 
   @override
   String? token;
+}
+
+class _FailingSaveConfigService extends ConfigService {
+  _FailingSaveConfigService({
+    required Box<dynamic> saveBox,
+    required String currentUuid,
+    required Map<String, SavedConfigInfo> configIndex,
+  }) {
+    this.saveBox = saveBox;
+    this.currentUuid = currentUuid;
+    this.configIndex = configIndex;
+  }
+
+  @override
+  Future<void> saveConfig(Map<String, dynamic> jsonData) {
+    return Future<void>.error(StateError('simulated disk full'));
+  }
+}
+
+class _PausedSaveConfigService extends ConfigService {
+  _PausedSaveConfigService({
+    required Box<dynamic> saveBox,
+    required String currentUuid,
+    required Map<String, SavedConfigInfo> configIndex,
+    required this.onSaveStart,
+    required this.gate,
+  }) {
+    this.saveBox = saveBox;
+    this.currentUuid = currentUuid;
+    this.configIndex = configIndex;
+  }
+
+  final VoidCallback onSaveStart;
+  final Completer<void> gate;
+
+  @override
+  Future<void> saveConfig(Map<String, dynamic> jsonData) async {
+    onSaveStart();
+    await gate.future;
+    await super.saveConfig(jsonData);
+  }
+}
+
+class _StubNoopApiService extends ApiService {
+  int calls = 0;
+
+  @override
+  Future<ApiResponse> fetchData(ApiRequest request) async {
+    calls++;
+    return ApiResponse(status: '500', data: Uint8List(0));
+  }
 }

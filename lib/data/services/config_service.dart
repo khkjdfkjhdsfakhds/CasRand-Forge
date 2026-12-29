@@ -8,6 +8,7 @@ import 'package:nai_casrand/data/models/character_config.dart';
 import 'package:nai_casrand/data/models/generation_profile.dart';
 import 'package:nai_casrand/data/models/payload_config.dart';
 import 'package:nai_casrand/data/models/prompt_config.dart';
+import 'package:nai_casrand/data/models/settings.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:uuid/uuid.dart';
@@ -102,7 +103,7 @@ class ConfigService {
     final savedUuid = savedUuidValue is String ? savedUuidValue : null;
 
     if (savedUuid != null) {
-      final current = _tryDecodeSavedConfig(savedUuid);
+      final current = await _tryDecodeOrRecoverSavedConfig(savedUuid);
       if (current != null) {
         currentUuid = savedUuid;
         await _cleanupLegacyConfig();
@@ -115,7 +116,7 @@ class ConfigService {
       ..sort((a, b) => b.value.lastModified.compareTo(a.value.lastModified));
     for (final entry in fallbacks) {
       if (entry.key == savedUuid) continue;
-      final recovered = _tryDecodeSavedConfig(entry.key);
+      final recovered = await _tryDecodeOrRecoverSavedConfig(entry.key);
       if (recovered == null) {
         _damagedConfigUuids.add(entry.key);
         continue;
@@ -129,21 +130,25 @@ class ConfigService {
     final legacyJson = saveBox.get('savedConfig');
     if (legacyJson is String) {
       try {
-        final legacy = json.decode(legacyJson) as Map<String, dynamic>;
-        validateConfigJson(legacy);
-        currentUuid = const Uuid().v4();
-        final updated = _copyIndex()
-          ..[currentUuid] = SavedConfigInfo.fromEmpty();
-        await saveBox.putAll({
-          'savedUuid': currentUuid,
-          'savedConfig-$currentUuid': json.encode(legacy),
-          'configIndex': _encodeConfigIndex(updated),
-        });
-        configIndex = updated;
-        await _cleanupLegacyConfig();
-        return legacy;
+        final decoded = json.decode(legacyJson);
+        if (decoded is Map<String, dynamic>) {
+          final (migrated, _) = _decodeWithBoundedLocalRecovery(decoded);
+          if (migrated != null) {
+            currentUuid = const Uuid().v4();
+            final updated = _copyIndex()
+              ..[currentUuid] = SavedConfigInfo.fromEmpty();
+            await saveBox.putAll({
+              'savedUuid': currentUuid,
+              'savedConfig-$currentUuid': json.encode(migrated),
+              'configIndex': _encodeConfigIndex(updated),
+            });
+            configIndex = updated;
+            await _cleanupLegacyConfig();
+            return migrated;
+          }
+        }
       } catch (_) {
-        // The legacy entry remains untouched until a safe fallback is stored.
+        // The legacy entry remains untouched when migration fails.
       }
     }
 
@@ -162,7 +167,7 @@ class ConfigService {
       'configIndex': _encodeConfigIndex(updated),
     });
     configIndex = updated;
-    await _cleanupLegacyConfig();
+    // Never delete unmigrated legacy 'savedConfig' when falling back to default.
 
     if (kDebugMode) {
       print('Loaded keys:\n${saveBox.keys.toList().join('\n')}');
@@ -173,13 +178,66 @@ class ConfigService {
     return fallback;
   }
 
-  Map<String, dynamic>? _tryDecodeSavedConfig(String uuid) {
+  Future<Map<String, dynamic>?> _tryDecodeOrRecoverSavedConfig(
+    String uuid,
+  ) async {
     final stored = saveBox.get('savedConfig-$uuid');
     if (stored is! String) return null;
     try {
-      final decoded = json.decode(stored) as Map<String, dynamic>;
+      final decoded = json.decode(stored);
+      if (decoded is! Map<String, dynamic>) return null;
+      final (result, repaired) = _decodeWithBoundedLocalRecovery(decoded);
+      if (result == null) return null;
+      if (repaired) {
+        final writes = <String, dynamic>{
+          'savedConfig-$uuid': json.encode(result),
+        };
+        if (!saveBox.containsKey('savedConfigBackup-$uuid')) {
+          writes['savedConfigBackup-$uuid'] = stored;
+        }
+        await saveBox.putAll(writes);
+      }
+      return result;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Validates strictly first; if local Hive data fails strict checks, tries
+  /// bounded local recovery on structurally sound entries and re-validates.
+  (Map<String, dynamic>?, bool) _decodeWithBoundedLocalRecovery(
+    Map<String, dynamic> decoded,
+  ) {
+    try {
       validateConfigJson(decoded);
-      return decoded;
+      return (decoded, false);
+    } on ConfigValidationException {
+      final recovered = _tryRecoverLocalConfig(decoded);
+      return (recovered, recovered != null);
+    }
+  }
+
+  Map<String, dynamic>? _tryRecoverLocalConfig(Map<String, dynamic> decoded) {
+    final rawPrompt = decoded['prompt_config'];
+    final rawSettings = decoded['settings'];
+    if (rawPrompt is! Map<String, dynamic> ||
+        rawSettings is! Map<String, dynamic>) {
+      return null;
+    }
+    final rawParam = decoded['param_config'];
+    if (rawParam != null && rawParam is! Map<String, dynamic>) return null;
+    final rawNegative = decoded['negative_prompt_config'];
+    if (rawNegative != null && rawNegative is! Map<String, dynamic>) {
+      return null;
+    }
+    final rawSchemes = decoded['prompt_schemes'];
+    if (rawSchemes != null && rawSchemes is! List) return null;
+    try {
+      PromptConfig.fromJson(rawPrompt);
+      Settings.fromJson(rawSettings);
+      final recovered = PayloadConfig.fromJson(decoded).toJson();
+      validateConfigJson(recovered);
+      return recovered;
     } catch (_) {
       return null;
     }
@@ -307,10 +365,20 @@ class ConfigService {
       if (selectedJson is! String) {
         throw StateError('Saved configuration $uuid does not exist.');
       }
-      final selected = json.decode(selectedJson) as Map<String, dynamic>;
-      validateConfigJson(selected);
+      final decoded = json.decode(selectedJson) as Map<String, dynamic>;
+      final (recovered, repaired) = _decodeWithBoundedLocalRecovery(decoded);
+      if (recovered == null) {
+        validateConfigJson(decoded);
+      }
+      final selected = recovered!;
       final updated = _copyIndex();
       final writes = <String, dynamic>{'savedUuid': uuid};
+      if (repaired) {
+        writes['savedConfig-$uuid'] = json.encode(selected);
+        if (!saveBox.containsKey('savedConfigBackup-$uuid')) {
+          writes['savedConfigBackup-$uuid'] = selectedJson;
+        }
+      }
       final selectedSettings = selected['settings'];
       if (deviceProxy != null && selectedSettings is Map<String, dynamic>) {
         selectedSettings['proxy'] = deviceProxy;

@@ -4,7 +4,14 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive/hive.dart';
+import 'package:nai_casrand/data/models/character_config.dart';
+import 'package:nai_casrand/data/models/generation_profile.dart';
+import 'package:nai_casrand/data/models/param_config.dart';
+import 'package:nai_casrand/data/models/payload_config.dart';
+import 'package:nai_casrand/data/models/prompt_config.dart';
+import 'package:nai_casrand/data/models/settings.dart';
 import 'package:nai_casrand/data/services/config_service.dart';
+import 'package:nai_casrand/data/use_cases/generate_payload_use_case.dart';
 
 class _FailingBox implements Box<dynamic> {
   _FailingBox(this.delegate);
@@ -382,5 +389,314 @@ void main() {
       saveBox.get('savedConfig-damaged-config'),
       '{bad json',
     );
+  });
+
+  test(
+      'M-01: startup performs bounded local recovery with backup and survives cold Hive restart',
+      () async {
+    final baseConfig = json.decode(
+      await rootBundle.loadString('assets/json/example.json'),
+    ) as Map<String, dynamic>;
+    final recoverable =
+        json.decode(json.encode(baseConfig)) as Map<String, dynamic>;
+    recoverable['current_prompt_scheme'] = 99;
+    recoverable['use_imported_fixed'] = 'true';
+    recoverable['prompt_schemes'] = [
+      {'name': '  '},
+      {
+        'name': '方案 1',
+        'prompt_config': recoverable['prompt_config'],
+        'negative_prompt_config': recoverable['negative_prompt_config'],
+        'character_config': <dynamic>[],
+        'param_config': recoverable['param_config'],
+      },
+      {
+        'name': '方案 1',
+        'prompt_config': recoverable['prompt_config'],
+        'negative_prompt_config': recoverable['negative_prompt_config'],
+        'character_config': <dynamic>[],
+        'param_config': recoverable['param_config'],
+      },
+    ];
+    recoverable['imported_fixed_profile'] = {
+      'prompt_config':
+          PayloadConfig.fixedPromptConfig('RECOVERED_IMP').toJson(),
+      'negative_prompt_config':
+          PayloadConfig.fixedPromptConfig('NEG', negative: true).toJson(),
+      'character_config': [42],
+      'param_config': recoverable['param_config'],
+    };
+    final rawStored = json.encode(recoverable);
+
+    await saveBox.putAll({
+      'savedUuid': 'recoverable-config',
+      'savedConfig-recoverable-config': rawStored,
+      'configIndex': json.encode({
+        'recoverable-config': SavedConfigInfo(
+          title: 'Recoverable',
+          lastModified: DateTime(2026, 2, 1),
+        ).toJson(),
+      }),
+    });
+
+    final restartingService = ConfigService();
+    final restored = await restartingService.loadSavedConfigFromBox(saveBox);
+
+    expect(restartingService.currentUuid, 'recoverable-config');
+    expect(restartingService.damagedConfigUuids, isEmpty);
+    expect(
+      saveBox.get('savedConfigBackup-recoverable-config'),
+      rawStored,
+    );
+    restartingService.validateConfigJson(restored);
+    final parsed = PayloadConfig.fromJson(restored);
+    expect(parsed.promptSchemes, hasLength(3));
+    expect(parsed.promptSchemes.map((s) => s.name).toSet(), hasLength(3));
+    expect(parsed.promptSchemes[1].name, '方案 1');
+    expect(parsed.currentPromptSchemeIndex, 2);
+    expect(parsed.fixedProfile.rootPromptConfig.strs, ['RECOVERED_IMP']);
+
+    // Cold Hive restart: close Hive completely and reopen from disk.
+    await Hive.close();
+    Hive.init(temporaryDirectory.path);
+    saveBox = await Hive.openBox<dynamic>('savedBox');
+    final coldService = ConfigService();
+    final coldRestored = await coldService.loadSavedConfigFromBox(saveBox);
+    expect(coldService.currentUuid, 'recoverable-config');
+    expect(coldService.damagedConfigUuids, isEmpty);
+    final coldParsed = PayloadConfig.fromJson(coldRestored);
+    expect(coldParsed.fixedProfile.rootPromptConfig.strs, ['RECOVERED_IMP']);
+    expect(coldParsed.promptSchemes.map((s) => s.name),
+        parsed.promptSchemes.map((s) => s.name));
+  });
+
+  test(
+      'M-01: unrecoverable legacy savedConfig is preserved on fallback while recoverable legacy migrates and cleans up',
+      () async {
+    await saveBox.clear();
+    const corruptLegacy = '{corrupted legacy';
+    await saveBox.put('savedConfig', corruptLegacy);
+
+    final fallbackService = ConfigService();
+    final fallback = await fallbackService.loadSavedConfigFromBox(saveBox);
+    expect(fallback['settings'], isA<Map<String, dynamic>>());
+    // Unrecoverable legacy entry must NOT be deleted!
+    expect(saveBox.get('savedConfig'), corruptLegacy);
+
+    // Recoverable legacy savedConfig migrates cleanly and then removes savedConfig.
+    await saveBox.clear();
+    final legacyBase = json.decode(
+      await rootBundle.loadString('assets/json/example.json'),
+    ) as Map<String, dynamic>;
+    legacyBase.remove('prompt_schemes');
+    legacyBase.remove('current_prompt_scheme');
+    legacyBase.remove('use_imported_fixed');
+    legacyBase.remove('imported_fixed_profile');
+    legacyBase['prompt_mode'] = 'fixed';
+    legacyBase['fixed_profile'] = {
+      'prompt_config': PayloadConfig.fixedPromptConfig('LEGACY_IMP').toJson(),
+      'negative_prompt_config':
+          PayloadConfig.fixedPromptConfig('NEG', negative: true).toJson(),
+      'character_config': <dynamic>[42],
+      'param_config': legacyBase['param_config'],
+    };
+    await saveBox.put('savedConfig', json.encode(legacyBase));
+
+    final migratingService = ConfigService();
+    final migrated = await migratingService.loadSavedConfigFromBox(saveBox);
+    expect(saveBox.get('savedConfig'), isNull);
+    final parsed = PayloadConfig.fromJson(migrated);
+    expect(parsed.generationTarget, GenerationTarget.importedFixed);
+    expect(parsed.fixedProfile.rootPromptConfig.strs, ['LEGACY_IMP']);
+  });
+
+  test(
+      'T18 E2E: full 5-target config survives real Hive cold restart and generates exact requests across all 5 targets',
+      () async {
+    await saveBox.clear();
+    final tmpl = PromptConfig(
+      comment: 'tmpl',
+      selectionMethod: 'single_sequential',
+      shuffled: false,
+      strs: ['T_ONE'],
+      prompts: [],
+    );
+    final aRandom = GenerationProfile(
+      rootPromptConfig: PromptConfig(strs: ['A_R __tmpl__'], prompts: []),
+      negativePromptConfig: PromptConfig(strs: ['A_R_NEG'], prompts: []),
+      characterConfigList: [
+        CharacterConfig.fromEmpty()
+          ..enabled = true
+          ..positivePromptConfig = PromptConfig(strs: ['A_R_C'], prompts: []),
+      ],
+      savedPromptConfigList: [tmpl],
+      paramConfig: ParamConfig(
+        model: 'nai-diffusion-5-full',
+        steps: 11,
+        randomSeed: false,
+        seed: 101,
+      ),
+      generationCount: 3,
+      generationIntervalSec: 1,
+    );
+    final aFixed = GenerationProfile(
+      rootPromptConfig: PayloadConfig.fixedPromptConfig('A_F __tmpl__'),
+      negativePromptConfig:
+          PayloadConfig.fixedPromptConfig('A_F_NEG', negative: true),
+      characterConfigList: [
+        CharacterConfig.fromEmpty()
+          ..enabled = true
+          ..positivePromptConfig = PayloadConfig.fixedPromptConfig('A_F_C'),
+      ],
+      savedPromptConfigList: const [],
+      paramConfig: ParamConfig(
+        model: 'nai-diffusion-4-5-full',
+        steps: 12,
+        randomSeed: false,
+        seed: 102,
+      ),
+      generationCount: 4,
+      generationIntervalSec: 2,
+    );
+    final bRandom = GenerationProfile(
+      rootPromptConfig: PromptConfig(strs: ['B_R __tmpl__'], prompts: []),
+      negativePromptConfig: PromptConfig(strs: ['B_R_NEG'], prompts: []),
+      characterConfigList: const [],
+      savedPromptConfigList: [tmpl],
+      paramConfig: ParamConfig(
+        model: 'nai-diffusion-5-curated',
+        steps: 21,
+        randomSeed: false,
+        seed: 201,
+      ),
+      generationCount: 5,
+      generationIntervalSec: 4,
+    );
+    final bFixed = GenerationProfile(
+      rootPromptConfig: PayloadConfig.fixedPromptConfig('B_F __tmpl__'),
+      negativePromptConfig:
+          PayloadConfig.fixedPromptConfig('B_F_NEG', negative: true),
+      characterConfigList: const [],
+      savedPromptConfigList: const [],
+      paramConfig: ParamConfig(
+        model: 'nai-diffusion-3',
+        steps: 22,
+        randomSeed: false,
+        seed: 202,
+      ),
+      generationCount: 6,
+      generationIntervalSec: 7,
+    );
+    final imported = GenerationProfile(
+      rootPromptConfig: PayloadConfig.fixedPromptConfig('IMP __tmpl__'),
+      negativePromptConfig:
+          PayloadConfig.fixedPromptConfig('IMP_NEG', negative: true),
+      characterConfigList: const [],
+      savedPromptConfigList: [tmpl],
+      paramConfig: ParamConfig(
+        model: 'nai-diffusion-4-full',
+        steps: 31,
+        randomSeed: false,
+        seed: 301,
+      ),
+      generationCount: 8,
+      generationIntervalSec: 9,
+    );
+
+    final original = PayloadConfig(
+      rootPromptConfig: aRandom.rootPromptConfig,
+      negativePromptConfig: aRandom.negativePromptConfig,
+      characterConfigList: aRandom.characterConfigList,
+      savedPromptConfigList: aRandom.savedPromptConfigList,
+      paramConfig: aRandom.paramConfig,
+      settings: Settings.fromJson({}),
+      overridePrompt: '',
+      useOverridePrompt: false,
+      useCharacterPromptWithOverride: false,
+      promptSchemes: [
+        PromptScheme(
+          name: 'A',
+          mode: PromptMode.random,
+          profile: aRandom,
+          fixedProfile: aFixed,
+        ),
+        PromptScheme(
+          name: 'B',
+          mode: PromptMode.fixed,
+          profile: bRandom,
+          fixedProfile: bFixed,
+        ),
+      ],
+      currentPromptSchemeIndex: 1, // B_FIXED active at save time
+      fixedProfile: imported,
+      usingImportedFixedProfile: false,
+    );
+
+    final writerService = ConfigService()
+      ..saveBox = saveBox
+      ..currentUuid = 'five-target-uuid'
+      ..configIndex = {
+        'five-target-uuid': SavedConfigInfo(
+          title: 'FiveTargets',
+          lastModified: DateTime(2026, 3, 1),
+        ),
+      };
+    await writerService.saveConfig(original.toJson());
+    await saveBox.put('savedUuid', 'five-target-uuid');
+
+    // Cold Hive restart on same temp directory.
+    await Hive.close();
+    Hive.init(temporaryDirectory.path);
+    saveBox = await Hive.openBox<dynamic>('savedBox');
+
+    final restartedService = ConfigService();
+    final loadedMap = await restartedService.loadSavedConfigFromBox(saveBox);
+    expect(restartedService.currentUuid, 'five-target-uuid');
+    expect(restartedService.damagedConfigUuids, isEmpty);
+    final cold = PayloadConfig.fromJson(loadedMap);
+
+    // 1. Starts directly on B_FIXED.
+    expect(cold.generationTarget, GenerationTarget.schemeFixed);
+    final bFixedPayload = GeneratePayloadUseCase(payloadConfig: cold)().payload;
+    expect(bFixedPayload['input'], 'B_F __tmpl__');
+    expect(bFixedPayload['parameters']['steps'], 22);
+    expect(cold.generationCount, 6);
+    expect(cold.generationIntervalSec, 7);
+
+    // 2. B_RANDOM expands template.
+    cold.setPromptSchemeMode(1, PromptMode.random);
+    final bRandomPayload =
+        GeneratePayloadUseCase(payloadConfig: cold)().payload;
+    expect(bRandomPayload['input'], 'B_R T_ONE');
+    expect(bRandomPayload['parameters']['steps'], 21);
+    expect(cold.generationCount, 5);
+
+    // 3. A_RANDOM expands template and preserves characters.
+    cold.selectPromptScheme(0);
+    final aRandomPayload =
+        GeneratePayloadUseCase(payloadConfig: cold)().payload;
+    expect(aRandomPayload['input'], contains('A_R T_ONE'));
+    expect(
+        aRandomPayload['parameters']['characterPrompts'][0]['prompt'], 'A_R_C');
+    expect(aRandomPayload['parameters']['steps'], 11);
+    expect(cold.generationCount, 3);
+
+    // 4. A_FIXED does not expand template and preserves characters.
+    cold.setPromptSchemeMode(0, PromptMode.fixed);
+    final aFixedPayload = GeneratePayloadUseCase(payloadConfig: cold)().payload;
+    expect(aFixedPayload['input'], contains('A_F __tmpl__'));
+    expect(
+        aFixedPayload['parameters']['characterPrompts'][0]['prompt'], 'A_F_C');
+    expect(aFixedPayload['parameters']['steps'], 12);
+    expect(cold.generationCount, 4);
+
+    // 5. IMPORTED preserves legacy saved list untouched & never expands templates.
+    cold.activateImportedFixedProfile();
+    final importedPayload =
+        GeneratePayloadUseCase(payloadConfig: cold)().payload;
+    expect(importedPayload['input'], 'IMP __tmpl__');
+    expect(importedPayload['parameters']['steps'], 31);
+    expect(cold.generationCount, 8);
+    expect(cold.fixedProfile.savedPromptConfigList, hasLength(1));
   });
 }

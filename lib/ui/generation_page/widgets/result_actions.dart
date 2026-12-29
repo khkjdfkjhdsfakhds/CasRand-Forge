@@ -12,6 +12,7 @@ import 'package:nai_casrand/data/models/payload_config.dart';
 import 'package:nai_casrand/core/constants/parameters.dart';
 import 'package:nai_casrand/data/use_cases/anlas_cost.dart';
 import 'package:nai_casrand/ui/core/utils/flushbar.dart';
+import 'package:nai_casrand/ui/core/utils/generation_lock.dart';
 
 /// The actions offered on a finished image, mirroring the official result
 /// toolbar. Generate Variations and Upscale are deliberately not included.
@@ -62,6 +63,10 @@ class ResultActions {
   }
 
   void useAsBaseImage(BuildContext context) {
+    if (isGenerationBusy()) {
+      showGenerationLockedError(context);
+      return;
+    }
     final bytes = content.imageBytes;
     if (bytes == null || !_handoff.useAsBaseImage(bytes)) return;
     showInfoBar(context, tr('action_use_as_base_done'));
@@ -69,6 +74,10 @@ class ResultActions {
   }
 
   void sendToInpaint(BuildContext context) {
+    if (isGenerationBusy()) {
+      showGenerationLockedError(context);
+      return;
+    }
     final bytes = content.imageBytes;
     if (bytes == null || !_handoff.sendToInpaint(bytes)) return;
     showInfoBar(context, tr('action_inpaint_done'));
@@ -76,6 +85,10 @@ class ResultActions {
   }
 
   void sendToEnhance(BuildContext context) {
+    if (isGenerationBusy()) {
+      showGenerationLockedError(context);
+      return;
+    }
     final bytes = content.imageBytes;
     if (bytes == null) return;
     if (!_handoff.sendToEnhance(
@@ -92,6 +105,10 @@ class ResultActions {
   }
 
   void sendToDirectorTools(BuildContext context) {
+    if (isGenerationBusy()) {
+      showGenerationLockedError(context);
+      return;
+    }
     final bytes = content.imageBytes;
     if (bytes == null || !_handoff.sendToDirectorTools(bytes)) return;
     showInfoBar(context, tr('action_director_done'));
@@ -99,6 +116,10 @@ class ResultActions {
   }
 
   Future<void> importMetadata(BuildContext context) async {
+    if (isGenerationBusy()) {
+      showGenerationLockedError(context);
+      return;
+    }
     final bytes = content.imageBytes;
     if (bytes == null) return;
     final viewmodel = MetadataDropAreaViewmodel();

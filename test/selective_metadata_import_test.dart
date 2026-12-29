@@ -600,4 +600,185 @@ void main() {
       expected.payload,
     );
   });
+
+  test(
+      'degenerate invalid metadata inputs are strict no-ops across full, selective, param-only, and availability checks',
+      () {
+    final degenerateInputs =
+        <({String label, Map<String, dynamic> metadata, String? model})>[
+      (
+        label: 'invalid steps string',
+        metadata: {'steps': 'invalid'},
+        model: null
+      ),
+      (label: 'width without height', metadata: {'width': 1024}, model: null),
+      (label: 'height without width', metadata: {'height': 1024}, model: null),
+      (label: 'null seed', metadata: {'seed': null}, model: null),
+      (
+        label: 'empty v4_prompt',
+        metadata: {'v4_prompt': <String, dynamic>{}},
+        model: null
+      ),
+      (
+        label: 'empty v4_negative_prompt',
+        metadata: {'v4_negative_prompt': <String, dynamic>{}},
+        model: null,
+      ),
+      (
+        label: 'invalid model info only',
+        metadata: {'model_name': 'Unknown', 'model_hash': 'DEAD'},
+        model: null,
+      ),
+      (
+        label: 'unrecognized model string',
+        metadata: {'model': 'not-a-real-model'},
+        model: '   ',
+      ),
+      (
+        label: 'invalid non-map characterPrompts element',
+        metadata: {
+          'characterPrompts': ['invalid']
+        },
+        model: null,
+      ),
+      (
+        label: 'empty sizes list',
+        metadata: {'sizes': <dynamic>[]},
+        model: null,
+      ),
+      (
+        label: 'invalid skip_cfg_above_sigma type',
+        metadata: {'skip_cfg_above_sigma': 'bad'},
+        model: null,
+      ),
+    ];
+
+    for (final sample in degenerateInputs) {
+      final config = _config()
+        ..i2iEnabled = true
+        ..vibeEnabled = true
+        ..preciseReferenceEnabled = true;
+      config.fixedProfile.characterConfigList = [
+        CharacterConfig(
+          positions: const [],
+          positivePromptConfig: PayloadConfig.fixedPromptConfig('keep char'),
+          negativePromptConfig:
+              PayloadConfig.fixedPromptConfig('keep char neg', negative: true),
+          gender: CharacterConfig.genderUnset,
+          enabled: true,
+        ),
+      ];
+      final revBefore = config.importedFixedRevision;
+      final fixedBefore = config.fixedProfile.toJson();
+      var notifications = 0;
+      config.addListener(() => notifications++);
+
+      final availability = config.metadataImportAvailability(
+        sample.metadata,
+        model: sample.model,
+      );
+      expect(availability.hasAny, isFalse, reason: sample.label);
+
+      expect(
+        config.importMetadataToFixedProfile(
+          sample.metadata,
+          model: sample.model,
+        ),
+        0,
+        reason: sample.label,
+      );
+      expect(
+        config.importMetadataSelectively(
+          sample.metadata,
+          model: sample.model,
+          options: const MetadataImportOptions(
+            prompt: true,
+            undesiredContent: true,
+            characters: true,
+            settings: true,
+            seed: true,
+          ),
+        ),
+        0,
+        reason: sample.label,
+      );
+      expect(
+        config.loadParamJson(sample.metadata),
+        0,
+        reason: sample.label,
+      );
+      expect(config.generationTarget, GenerationTarget.schemeRandom,
+          reason: sample.label);
+      expect(config.importedFixedRevision, revBefore, reason: sample.label);
+      expect(notifications, 0, reason: sample.label);
+      expect(config.fixedProfile.toJson(), fixedBefore, reason: sample.label);
+      expect(config.i2iEnabled, isTrue, reason: sample.label);
+      expect(config.vibeEnabled, isTrue, reason: sample.label);
+      expect(config.preciseReferenceEnabled, isTrue, reason: sample.label);
+    }
+  });
+
+  test(
+      'selective import checking only an absent settings category on prompt-only metadata is a strict no-op',
+      () {
+    final config = _config()
+      ..i2iEnabled = true
+      ..vibeEnabled = true
+      ..preciseReferenceEnabled = true;
+    final fixedBefore = config.fixedProfile.toJson();
+    final revBefore = config.importedFixedRevision;
+    var notifications = 0;
+    config.addListener(() => notifications++);
+
+    const promptOnly = {'input': 'explicit prompt'};
+    final availability = config.metadataImportAvailability(promptOnly);
+    expect(availability.prompt, isTrue);
+    expect(availability.settings, isFalse);
+
+    final loaded = config.importMetadataSelectively(
+      promptOnly,
+      options: const MetadataImportOptions(
+        prompt: false,
+        undesiredContent: false,
+        characters: false,
+        settings: true,
+        seed: false,
+      ),
+    );
+
+    expect(loaded, 0);
+    expect(config.generationTarget, GenerationTarget.schemeRandom);
+    expect(config.importedFixedRevision, revBefore);
+    expect(notifications, 0);
+    expect(config.fixedProfile.toJson(), fixedBefore);
+    expect(config.i2iEnabled, isTrue);
+    expect(config.vibeEnabled, isTrue);
+    expect(config.preciseReferenceEnabled, isTrue);
+  });
+
+  test(
+      'intentional empty-string and empty-character clears still succeed on explicit inputs',
+      () {
+    final config = _config();
+    config.fixedProfile.characterConfigList = [
+      CharacterConfig(
+        positions: const [],
+        positivePromptConfig: PayloadConfig.fixedPromptConfig('old char'),
+        negativePromptConfig:
+            PayloadConfig.fixedPromptConfig('old char neg', negative: true),
+        gender: CharacterConfig.genderUnset,
+        enabled: true,
+      ),
+    ];
+
+    expect(config.importMetadataToFixedProfile(const {'input': ''}),
+        greaterThan(0));
+    expect(config.fixedProfile.rootPromptConfig.strs, isEmpty);
+
+    expect(
+      config.importMetadataToFixedProfile(const {'characterPrompts': []}),
+      greaterThan(0),
+    );
+    expect(config.fixedProfile.characterConfigList, isEmpty);
+  });
 }

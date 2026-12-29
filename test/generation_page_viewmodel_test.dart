@@ -17,7 +17,9 @@ import 'package:image/image.dart' as img;
 import 'package:http/http.dart' as http;
 import 'package:nai_casrand/data/models/api_token_config.dart';
 import 'package:nai_casrand/data/models/api_request.dart';
+import 'package:nai_casrand/data/models/character_config.dart';
 import 'package:nai_casrand/data/models/command_status.dart';
+import 'package:nai_casrand/data/models/generation_profile.dart';
 import 'package:nai_casrand/data/models/navigation_request.dart';
 import 'package:nai_casrand/data/models/opus_usage.dart';
 import 'package:nai_casrand/data/models/generation_size.dart';
@@ -573,10 +575,10 @@ void main() {
     config.paramConfig.model = 'nai-diffusion-5-full';
     config.rootPromptConfig =
         PayloadConfig.fixedPromptConfig('a girl with blue eyes');
-    config.settings
-      ..debugApiEnabled = true
+    config
       ..generationCount = 1
       ..generationIntervalSec = 0;
+    config.settings.debugApiEnabled = true;
     final pendingCount = Completer<List<int>>();
     var countCalls = 0;
     await tester.pumpWidget(MaterialApp(
@@ -623,10 +625,10 @@ void main() {
     );
     final config = GetIt.I<PayloadConfig>();
     config.paramConfig.model = 'nai-diffusion-5-full';
-    config.settings
-      ..debugApiEnabled = true
+    config
       ..generationCount = 1
       ..generationIntervalSec = 0;
+    config.settings.debugApiEnabled = true;
     vm.startGeneration();
     await waitForCurrentCommand(tester, vm);
     await tester.pump(const Duration(seconds: 6));
@@ -668,10 +670,10 @@ void main() {
       ..setImage(Uint8List.fromList(img.encodePng(source)))
       ..setMask(Uint8List.fromList(img.encodePng(mask)), []);
     config.i2iEnabled = true;
-    config.settings
-      ..debugApiEnabled = true
+    config
       ..generationCount = 1
       ..generationIntervalSec = 0;
+    config.settings.debugApiEnabled = true;
     final prepared = await tester.runAsync(() =>
         PrepareI2iRequestUseCase(config: config.i2iConfig)
             .planBatch(targetWidth: 64, targetHeight: 64));
@@ -1050,12 +1052,13 @@ void main() {
       accountService: accounts,
       fileService: files,
     );
+    GetIt.I<PayloadConfig>()
+      ..generationCount = 1
+      ..generationIntervalSec = 0;
     final settings = GetIt.I<PayloadConfig>().settings;
     settings
       ..apiKey = 'pst-test'
-      ..debugApiEnabled = false
-      ..generationCount = 1
-      ..generationIntervalSec = 0;
+      ..debugApiEnabled = false;
 
     viewmodel.startGeneration();
     await waitForCurrentCommand(tester, viewmodel);
@@ -1163,11 +1166,12 @@ void main() {
     );
     final config = GetIt.I<PayloadConfig>();
     config.paramConfig.model = 'nai-diffusion-5-full';
-    config.settings
-      ..apiKey = 'pst-test'
-      ..debugApiEnabled = false
+    config
       ..generationCount = 4
       ..generationIntervalSec = 0;
+    config.settings
+      ..apiKey = 'pst-test'
+      ..debugApiEnabled = false;
     await viewmodel.refreshSubscriptionSnapshot();
 
     viewmodel.startGeneration();
@@ -1218,11 +1222,12 @@ void main() {
     );
     final config = GetIt.I<PayloadConfig>();
     config.paramConfig.model = 'nai-diffusion-5-full';
-    config.settings
-      ..apiKey = 'pst-test'
-      ..debugApiEnabled = false
+    config
       ..generationCount = 5
       ..generationIntervalSec = 0;
+    config.settings
+      ..apiKey = 'pst-test'
+      ..debugApiEnabled = false;
     await viewmodel.refreshSubscriptionSnapshot();
 
     viewmodel.startGeneration();
@@ -1266,11 +1271,12 @@ void main() {
       fileService: files,
       generatedImageStorage: storage,
     );
+    GetIt.I<PayloadConfig>()
+      ..generationCount = 1
+      ..generationIntervalSec = 0;
     final settings = GetIt.I<PayloadConfig>().settings;
     settings
       ..debugApiEnabled = true
-      ..generationCount = 1
-      ..generationIntervalSec = 0
       ..outputFolderPath = '/chosen-output';
 
     viewmodel.startGeneration();
@@ -1317,11 +1323,12 @@ void main() {
       fileService: files,
       generatedImageStorage: storage,
     );
+    GetIt.I<PayloadConfig>()
+      ..generationCount = 1
+      ..generationIntervalSec = 0;
     final settings = GetIt.I<PayloadConfig>().settings;
     settings
       ..debugApiEnabled = true
-      ..generationCount = 1
-      ..generationIntervalSec = 0
       ..outputFolderPath = '/accepted-output'
       ..imageSaveFormat = GeneratedImageSaveFormat.webp;
 
@@ -1366,11 +1373,12 @@ void main() {
         fileService: files,
         generatedImageStorage: storage,
       );
+      GetIt.I<PayloadConfig>()
+        ..generationCount = 1
+        ..generationIntervalSec = 0;
       final settings = GetIt.I<PayloadConfig>().settings;
       settings
         ..debugApiEnabled = true
-        ..generationCount = 1
-        ..generationIntervalSec = 0
         ..outputFolderPath = '/shared-output'
         ..imageSaveFormat = GeneratedImageSaveFormat.jpegWithoutMetadata;
 
@@ -1409,11 +1417,12 @@ void main() {
         fileService: files,
         generatedImageStorage: storage,
       );
+      GetIt.I<PayloadConfig>()
+        ..generationCount = 1
+        ..generationIntervalSec = 0;
       final settings = GetIt.I<PayloadConfig>().settings;
       settings
         ..debugApiEnabled = true
-        ..generationCount = 1
-        ..generationIntervalSec = 0
         ..outputFolderPath = '/png-output'
         ..imageSaveFormat = GeneratedImageSaveFormat.jpegWithMetadata;
 
@@ -1445,11 +1454,11 @@ void main() {
       fileService: _RecordingFileService(),
       generatedImageStorage: storage,
     );
-    final settings = GetIt.I<PayloadConfig>().settings;
-    settings
-      ..debugApiEnabled = true
+    GetIt.I<PayloadConfig>()
       ..generationCount = 1
       ..generationIntervalSec = 0;
+    final settings = GetIt.I<PayloadConfig>().settings;
+    settings.debugApiEnabled = true;
 
     viewmodel.startGeneration();
     for (var attempt = 0;
@@ -1517,11 +1526,11 @@ void main() {
       fileService: _RecordingFileService(),
       generatedImageStorage: storage,
     );
-    final settings = GetIt.I<PayloadConfig>().settings;
-    settings
-      ..debugApiEnabled = true
+    GetIt.I<PayloadConfig>()
       ..generationCount = 2
       ..generationIntervalSec = 0;
+    final settings = GetIt.I<PayloadConfig>().settings;
+    settings.debugApiEnabled = true;
 
     viewmodel.startGeneration();
     for (var attempt = 0;
@@ -1578,11 +1587,11 @@ void main() {
       fileService: files,
       generatedImageStorage: storage,
     );
-    final settings = GetIt.I<PayloadConfig>().settings;
-    settings
-      ..debugApiEnabled = true
+    GetIt.I<PayloadConfig>()
       ..generationCount = 1
       ..generationIntervalSec = 0;
+    final settings = GetIt.I<PayloadConfig>().settings;
+    settings.debugApiEnabled = true;
 
     viewmodel.startGeneration();
     for (var attempt = 0;
@@ -1655,11 +1664,11 @@ void main() {
       fileService: files,
       generatedImageStorage: storage,
     );
-    GetIt.I<PayloadConfig>().settings
-      ..debugApiEnabled = true
+    GetIt.I<PayloadConfig>()
       ..generationCount = 1
       ..generationIntervalSec = 0
-      ..imageSaveFormat = GeneratedImageSaveFormat.webp;
+      ..settings.debugApiEnabled = true
+      ..settings.imageSaveFormat = GeneratedImageSaveFormat.webp;
 
     viewmodel.startGeneration();
     await waitForCurrentCommand(tester, viewmodel);
@@ -1698,10 +1707,10 @@ void main() {
     );
     final payload = GetIt.I<PayloadConfig>();
     payload.paramConfig.nSamples = 3;
-    payload.settings
-      ..debugApiEnabled = true
+    payload
       ..generationCount = 1
-      ..generationIntervalSec = 0;
+      ..generationIntervalSec = 0
+      ..settings.debugApiEnabled = true;
 
     viewmodel.startGeneration();
     for (var attempt = 0;
@@ -1762,10 +1771,10 @@ void main() {
     );
     final payload = GetIt.I<PayloadConfig>();
     payload.paramConfig.nSamples = 3;
-    payload.settings
-      ..debugApiEnabled = true
+    payload
       ..generationCount = 1
-      ..generationIntervalSec = 0;
+      ..generationIntervalSec = 0
+      ..settings.debugApiEnabled = true;
 
     viewmodel.startGeneration();
     for (var attempt = 0;
@@ -1925,13 +1934,14 @@ void main() {
       accountService: accounts,
       fileService: _RecordingFileService(),
     );
-    final settings = GetIt.I<PayloadConfig>().settings;
-    GetIt.I<PayloadConfig>().paramConfig.model = 'nai-diffusion-4-5-full';
-    settings
-      ..apiKey = 'pst-test'
-      ..debugApiEnabled = false
+    GetIt.I<PayloadConfig>()
+      ..paramConfig.model = 'nai-diffusion-4-5-full'
       ..generationCount = 1
       ..generationIntervalSec = 0;
+    final settings = GetIt.I<PayloadConfig>().settings;
+    settings
+      ..apiKey = 'pst-test'
+      ..debugApiEnabled = false;
     await viewmodel.refreshSubscriptionSnapshot();
 
     viewmodel.startGeneration();
@@ -1975,12 +1985,13 @@ void main() {
       accountService: accounts,
       fileService: _RecordingFileService(),
     );
+    GetIt.I<PayloadConfig>()
+      ..generationCount = 1
+      ..generationIntervalSec = 0;
     final settings = GetIt.I<PayloadConfig>().settings;
     settings
       ..apiKey = 'pst-test'
-      ..debugApiEnabled = false
-      ..generationCount = 1
-      ..generationIntervalSec = 0;
+      ..debugApiEnabled = false;
     await viewmodel.refreshSubscriptionSnapshot();
 
     viewmodel.startGeneration();
@@ -2015,12 +2026,13 @@ void main() {
       accountService: accounts,
       fileService: _RecordingFileService(),
     );
+    GetIt.I<PayloadConfig>()
+      ..generationCount = 2
+      ..generationIntervalSec = 0;
     final settings = GetIt.I<PayloadConfig>().settings;
     settings
       ..apiKey = 'pst-test'
-      ..debugApiEnabled = false
-      ..generationCount = 2
-      ..generationIntervalSec = 0;
+      ..debugApiEnabled = false;
     await viewmodel.refreshSubscriptionSnapshot();
 
     viewmodel.startGeneration();
@@ -2060,11 +2072,11 @@ void main() {
       )),
     ));
     final viewmodel = GenerationPageViewmodel(apiService: api);
-    final settings = GetIt.I<PayloadConfig>().settings;
-    settings
-      ..debugApiEnabled = true
+    GetIt.I<PayloadConfig>()
       ..generationCount = 1
       ..generationIntervalSec = 0;
+    final settings = GetIt.I<PayloadConfig>().settings;
+    settings.debugApiEnabled = true;
 
     viewmodel.startGeneration();
     await tester.pump();
@@ -2125,10 +2137,10 @@ void main() {
           prompts: [])
     ];
     final settings = config.settings;
-    settings
-      ..debugApiEnabled = true
+    config
       ..generationCount = 1
       ..generationIntervalSec = 0;
+    settings.debugApiEnabled = true;
 
     viewmodel.startGeneration();
     await waitForCurrentCommand(tester, viewmodel);
@@ -2175,10 +2187,11 @@ void main() {
     settings.apiTokens.add(
       ApiTokenConfig(label: 'Standard', token: 'pst-standard'),
     );
+    GetIt.I<PayloadConfig>()
+      ..generationCount = 2
+      ..generationIntervalSec = 0;
     settings
       ..parallelApiEnabled = true
-      ..generationCount = 2
-      ..generationIntervalSec = 0
       ..debugApiEnabled = false;
     final viewmodel = GenerationPageViewmodel(
       apiService: api,
@@ -2214,12 +2227,13 @@ void main() {
       apiService: api,
       accountService: accounts,
     );
+    GetIt.I<PayloadConfig>()
+      ..generationCount = 1
+      ..generationIntervalSec = 0;
     final settings = GetIt.I<PayloadConfig>().settings;
     settings
       ..updatePrimaryApiKey('pst-empty')
-      ..debugApiEnabled = false
-      ..generationCount = 1
-      ..generationIntervalSec = 0;
+      ..debugApiEnabled = false;
     await viewmodel.refreshSubscriptionSnapshot();
 
     viewmodel.startGeneration();
@@ -2256,10 +2270,11 @@ void main() {
     settings.updatePrimaryApiKey('pst-a');
     settings.apiTokens.first.label = 'A';
     settings.apiTokens.add(ApiTokenConfig(label: 'B', token: 'pst-b'));
+    GetIt.I<PayloadConfig>()
+      ..generationCount = 2
+      ..generationIntervalSec = 0;
     settings
       ..parallelApiEnabled = true
-      ..generationCount = 2
-      ..generationIntervalSec = 0
       ..debugApiEnabled = false;
     final viewmodel = GenerationPageViewmodel(
       apiService: api,
@@ -2631,9 +2646,10 @@ void main() {
       },
     );
     final config = GetIt.I<PayloadConfig>();
-    config.settings
-      ..debugApiEnabled = true
-      ..generationCount = 1;
+    config
+      ..generationCount = 1
+      ..generationIntervalSec = 0
+      ..settings.debugApiEnabled = true;
     final source = img.Image(width: 8, height: 8, numChannels: 3);
     config.i2iConfig.setImage(Uint8List.fromList(img.encodePng(source)));
     config.noteI2iImported(replacing: false);
@@ -2695,9 +2711,10 @@ void main() {
       },
     );
     final config = GetIt.I<PayloadConfig>();
-    config.settings
-      ..debugApiEnabled = true
-      ..generationCount = 1;
+    config
+      ..generationCount = 1
+      ..generationIntervalSec = 0
+      ..settings.debugApiEnabled = true;
     config.i2iConfig.setImage(Uint8List.fromList(img.encodePng(outputImage)));
     config.noteI2iImported(replacing: false);
 
@@ -3006,7 +3023,7 @@ void main() {
   ) async {
     final viewmodel = _SchedulingViewmodel();
     final commandStatus = GetIt.I<CommandStatus>();
-    GetIt.I<PayloadConfig>().settings.generationIntervalSec = 1;
+    GetIt.I<PayloadConfig>().generationIntervalSec = 1;
     commandStatus.isGenerationActive.value = true;
 
     viewmodel.scheduleNextGeneration();
@@ -3023,7 +3040,7 @@ void main() {
   test('zero interval starts the next image immediately', () {
     final viewmodel = _SchedulingViewmodel();
     final commandStatus = GetIt.I<CommandStatus>();
-    GetIt.I<PayloadConfig>().settings.generationIntervalSec = 0;
+    GetIt.I<PayloadConfig>().generationIntervalSec = 0;
     commandStatus.isGenerationActive.value = true;
 
     viewmodel.scheduleNextGeneration();
@@ -3038,7 +3055,7 @@ void main() {
   ) async {
     final viewmodel = _SchedulingViewmodel();
     final commandStatus = GetIt.I<CommandStatus>();
-    GetIt.I<PayloadConfig>().settings.generationIntervalSec = 1;
+    GetIt.I<PayloadConfig>().generationIntervalSec = 1;
     commandStatus.isGenerationActive.value = true;
 
     viewmodel.scheduleNextGeneration();
@@ -3061,11 +3078,11 @@ void main() {
       fileService: _RecordingFileService(),
     );
     final commandStatus = GetIt.I<CommandStatus>();
-    final settings = GetIt.I<PayloadConfig>().settings;
-    settings
-      ..debugApiEnabled = true
+    GetIt.I<PayloadConfig>()
       ..generationCount = 2
       ..generationIntervalSec = 0;
+    final settings = GetIt.I<PayloadConfig>().settings;
+    settings.debugApiEnabled = true;
 
     viewmodel.startGeneration();
     await tester.pump(const Duration(milliseconds: 1));
@@ -3099,9 +3116,9 @@ void main() {
   ) async {
     final viewmodel = _SchedulingViewmodel();
     final commandStatus = GetIt.I<CommandStatus>();
-    final settings = GetIt.I<PayloadConfig>().settings;
-    settings.generationIntervalSec = 1;
-    settings.generationCount = 2;
+    GetIt.I<PayloadConfig>()
+      ..generationIntervalSec = 1
+      ..generationCount = 2;
     commandStatus.currentGenerationCount = 2;
     commandStatus.isGenerationActive.value = true;
 
@@ -3110,7 +3127,7 @@ void main() {
     expect(commandStatus.isGenerationActive.value, isFalse);
     expect(commandStatus.isWaitingForNextGeneration.value, isFalse);
 
-    settings.generationCount = 0;
+    GetIt.I<PayloadConfig>().generationCount = 0;
     commandStatus.currentGenerationCount = 0;
     commandStatus.isGenerationActive.value = true;
     viewmodel.continueAfterGenerationAttempt();
@@ -3161,11 +3178,12 @@ void main() {
     );
     final config = GetIt.I<PayloadConfig>();
     config.paramConfig.model = 'nai-diffusion-5-full';
+    config
+      ..generationCount = 4
+      ..generationIntervalSec = 0;
     config.settings
       ..updatePrimaryApiKey('takoma-fanout-token')
       ..parallelApiEnabled = true
-      ..generationCount = 4
-      ..generationIntervalSec = 0
       ..debugApiEnabled = false
       // Takoma forwards image_format and returns the official WebP.
       ..imageSaveFormat = GeneratedImageSaveFormat.webp;
@@ -3248,10 +3266,11 @@ void main() {
     final viewmodel = _WorkerRecordingViewmodel();
     final config = GetIt.I<PayloadConfig>();
     config.paramConfig.model = 'nai-diffusion-5-full';
+    config
+      ..generationCount = 4
+      ..generationIntervalSec = 0;
     config.settings
       ..parallelApiEnabled = true
-      ..generationCount = 4
-      ..generationIntervalSec = 0
       ..debugApiEnabled = false;
     config.settings.apiTokens
       ..clear()
@@ -3296,10 +3315,11 @@ void main() {
         prompts: [],
       );
     config.paramConfig.model = 'nai-diffusion-5-full';
+    config
+      ..generationCount = 5
+      ..generationIntervalSec = 0;
     config.settings
       ..parallelApiEnabled = true
-      ..generationCount = 5
-      ..generationIntervalSec = 0
       ..debugApiEnabled = false;
     config.settings.apiTokens
       ..clear()
@@ -3356,10 +3376,11 @@ void main() {
     final viewmodel = _WorkerRecordingViewmodel();
     final config = GetIt.I<PayloadConfig>();
     config.paramConfig.model = 'nai-diffusion-5-full';
+    config
+      ..generationCount = 5
+      ..generationIntervalSec = 0;
     config.settings
       ..parallelApiEnabled = true
-      ..generationCount = 5
-      ..generationIntervalSec = 0
       ..debugApiEnabled = false;
     config.settings.apiTokens
       ..clear()
@@ -3399,11 +3420,12 @@ void main() {
       apiService: api,
       fileService: _RecordingFileService(),
     );
+    GetIt.I<PayloadConfig>()
+      ..generationCount = 40
+      ..generationIntervalSec = 0;
     final settings = GetIt.I<PayloadConfig>().settings;
     settings
       ..debugApiEnabled = true
-      ..generationCount = 40
-      ..generationIntervalSec = 0
       ..generationPageColumnCount = 5
       ..resultDisplayMode = 'classic'
       ..parallelApiEnabled = true
@@ -3496,8 +3518,8 @@ void main() {
     tester,
   ) async {
     final viewmodel = _WorkerRecordingViewmodel();
+    GetIt.I<PayloadConfig>().generationCount = 2;
     final settings = GetIt.I<PayloadConfig>().settings;
-    settings.generationCount = 2;
     settings.parallelApiEnabled = true;
     settings.apiTokens.addAll([
       ApiTokenConfig(label: 'A', token: 'pst-a'),
@@ -3579,9 +3601,9 @@ void main() {
   testWidgets('a failed attempt still waits before retrying', (tester) async {
     final viewmodel = _SchedulingViewmodel();
     final commandStatus = GetIt.I<CommandStatus>();
-    final settings = GetIt.I<PayloadConfig>().settings;
-    settings.generationIntervalSec = 1;
-    settings.generationCount = 2;
+    GetIt.I<PayloadConfig>()
+      ..generationIntervalSec = 1
+      ..generationCount = 2;
     commandStatus.currentGenerationCount = 1;
     commandStatus.isGenerationActive.value = true;
 
@@ -3684,11 +3706,12 @@ void main() {
       ]),
     ));
     final config = GetIt.I<PayloadConfig>();
+    config
+      ..generationCount = 1
+      ..generationIntervalSec = 0;
     config.settings
       ..updatePrimaryApiKey('pst-main')
       ..parallelApiEnabled = false
-      ..generationCount = 1
-      ..generationIntervalSec = 0
       ..debugApiEnabled = true;
     config.settings.apiTokens.first.enabled = false;
     config.settings.apiTokens.add(ApiTokenConfig(
@@ -3844,12 +3867,13 @@ void main() {
         'pst-ready': SubscriptionInfo(anlas: 100, tier: 1, active: true),
       });
       final config = GetIt.I<PayloadConfig>();
+      config
+        ..generationCount = 1
+        ..generationIntervalSec = 0;
       config.settings
         ..updatePrimaryApiKey('pst-empty')
         ..apiTokens.add(ApiTokenConfig(label: 'Ready', token: 'pst-ready'))
         ..parallelApiEnabled = true
-        ..generationCount = 1
-        ..generationIntervalSec = 0
         ..debugApiEnabled = false;
       final vm = GenerationPageViewmodel(
         apiService: api,
@@ -3895,9 +3919,10 @@ void main() {
         ..apiTokens.add(ApiTokenConfig(
             label: 'Allowed', token: 'pst-allowed', allowPoints: true))
         ..parallelApiEnabled = true
-        ..generationCount = 1
-        ..generationIntervalSec = 0
         ..debugApiEnabled = false;
+      config
+        ..generationCount = 1
+        ..generationIntervalSec = 0;
       final vm = GenerationPageViewmodel(
         apiService: api,
         accountService: accounts,
@@ -3935,10 +3960,11 @@ void main() {
         ..setImage(Uint8List.fromList(img.encodePng(source)))
         ..setMask(Uint8List.fromList(img.encodePng(mask)), []);
       config.i2iEnabled = true;
+      config
+        ..generationCount = 1
+        ..generationIntervalSec = 0;
       config.settings
         ..debugApiEnabled = false
-        ..generationCount = 1
-        ..generationIntervalSec = 0
         ..updatePrimaryApiKey('takoma-inpaint-token');
       config.settings.apiTokens
         ..clear()
@@ -3997,9 +4023,10 @@ void main() {
         ..apiTokens.add(ApiTokenConfig(
             label: 'Blocked 2', token: 'pst-blocked-2', allowPoints: false))
         ..parallelApiEnabled = true
-        ..generationCount = 1
-        ..generationIntervalSec = 0
         ..debugApiEnabled = false;
+      config
+        ..generationCount = 1
+        ..generationIntervalSec = 0;
       final vm = GenerationPageViewmodel(
         apiService: api,
         fileService: _RecordingFileService(),
@@ -4048,9 +4075,10 @@ void main() {
         ..apiTokens.add(ApiTokenConfig(
             label: 'FreeAllowed', token: 'pst-free', allowFree: true))
         ..parallelApiEnabled = true
-        ..generationCount = 1
-        ..generationIntervalSec = 0
         ..debugApiEnabled = false;
+      config
+        ..generationCount = 1
+        ..generationIntervalSec = 0;
       final vm = GenerationPageViewmodel(
         apiService: api,
         accountService: accounts,
@@ -4092,9 +4120,10 @@ void main() {
         ..apiTokens.add(ApiTokenConfig(
             label: 'NoFree 2', token: 'pst-nofree-2', allowFree: false))
         ..parallelApiEnabled = true
-        ..generationCount = 1
-        ..generationIntervalSec = 0
         ..debugApiEnabled = false;
+      config
+        ..generationCount = 1
+        ..generationIntervalSec = 0;
       final vm = GenerationPageViewmodel(
         apiService: api,
         fileService: _RecordingFileService(),
@@ -4183,4 +4212,263 @@ void main() {
       vm.dispose();
     });
   }
+
+  testWidgets(
+      'M-08: scheduler and workers read activeProfile generationCount & generationIntervalSec even when settings are desynced',
+      (tester) async {
+    final config = GetIt.I<PayloadConfig>();
+    config.rootPromptConfig = PromptConfig(strs: ['m08'], prompts: []);
+    config.activeProfile
+      ..generationCount = 3
+      ..generationIntervalSec = 0;
+    // Deliberately desync settings to verify scheduler ignores stale settings.
+    config.settings
+      ..debugApiEnabled = true
+      ..parallelApiEnabled = true
+      ..apiTokens
+          .add(ApiTokenConfig(label: 'Second', token: 'local-test-second'))
+      ..generationCount = 99
+      ..generationIntervalSec = 45;
+
+    final api = _FakeApiService(ApiResponse(
+      status: '200',
+      data: directorResponseZip([
+        Uint8List.fromList(img.encodePng(img.Image(width: 64, height: 64))),
+      ]),
+    ));
+    final vm = GenerationPageViewmodel(
+      apiService: api,
+      fileService: _RecordingFileService(),
+      accountService: _FakeAccountService(),
+    );
+    addTearDown(vm.dispose);
+
+    vm.startGeneration();
+    for (var attempt = 0;
+        attempt < 200 && vm.commandStatus.isGenerationActive.value;
+        attempt++) {
+      await tester.pump(const Duration(milliseconds: 10));
+    }
+    await tester.pump();
+
+    expect(vm.commandStatus.isGenerationActive.value, isFalse);
+    expect(api.calls, 3);
+    expect(config.settings.generationCount, 99);
+    expect(config.settings.generationIntervalSec, 45);
+  });
+
+  testWidgets(
+      'T01/T05: startGeneration generates exact API payloads and honors per-target count and interval across all 5 targets',
+      (tester) async {
+    final config = GetIt.I<PayloadConfig>();
+    final tmpl = PromptConfig(
+      comment: 'tmpl',
+      selectionMethod: 'single_sequential',
+      shuffled: false,
+      strs: ['EXP1', 'EXP2'],
+      prompts: [],
+    );
+    final aRandom = GenerationProfile(
+      rootPromptConfig: PromptConfig(strs: ['A_R __tmpl__'], prompts: []),
+      negativePromptConfig:
+          PromptConfig(strs: ['A_R_NEG __tmpl__'], prompts: []),
+      characterConfigList: [
+        CharacterConfig.fromEmpty()
+          ..enabled = true
+          ..positivePromptConfig = PromptConfig(strs: ['A_R_C'], prompts: []),
+      ],
+      savedPromptConfigList: [tmpl],
+      paramConfig: ParamConfig(
+        model: 'nai-diffusion-5-full',
+        steps: 11,
+        randomSeed: false,
+        seed: 101,
+      ),
+      generationCount: 2,
+      generationIntervalSec: 0,
+    );
+    final aFixed = GenerationProfile(
+      rootPromptConfig: PayloadConfig.fixedPromptConfig('A_F __tmpl__'),
+      negativePromptConfig:
+          PayloadConfig.fixedPromptConfig('A_F_NEG __tmpl__', negative: true),
+      characterConfigList: [
+        CharacterConfig.fromEmpty()
+          ..enabled = true
+          ..positivePromptConfig = PayloadConfig.fixedPromptConfig('A_F_C'),
+      ],
+      savedPromptConfigList: const [],
+      paramConfig: ParamConfig(
+        model: 'nai-diffusion-4-5-full',
+        steps: 12,
+        randomSeed: false,
+        seed: 102,
+        negativePrompt: 'A_F_NEG __tmpl__',
+      ),
+      generationCount: 3,
+      generationIntervalSec: 0,
+    );
+    final bRandom = GenerationProfile(
+      rootPromptConfig: PromptConfig(strs: ['B_R'], prompts: []),
+      negativePromptConfig: PromptConfig(strs: ['B_R_NEG'], prompts: []),
+      characterConfigList: const [],
+      savedPromptConfigList: [tmpl],
+      paramConfig: ParamConfig(
+        model: 'nai-diffusion-5-curated',
+        steps: 21,
+        randomSeed: false,
+        seed: 201,
+      ),
+      generationCount: 1,
+      generationIntervalSec: 0,
+    );
+    final bFixed = GenerationProfile(
+      rootPromptConfig: PayloadConfig.fixedPromptConfig('B_F __tmpl__'),
+      negativePromptConfig:
+          PayloadConfig.fixedPromptConfig('B_F_NEG', negative: true),
+      characterConfigList: const [],
+      savedPromptConfigList: const [],
+      paramConfig: ParamConfig(
+        model: 'nai-diffusion-3',
+        steps: 22,
+        randomSeed: false,
+        seed: 202,
+        negativePrompt: 'B_F_NEG',
+      ),
+      generationCount: 2,
+      generationIntervalSec: 3,
+    );
+    final imported = GenerationProfile(
+      rootPromptConfig: PayloadConfig.fixedPromptConfig('IMP __tmpl__'),
+      negativePromptConfig:
+          PayloadConfig.fixedPromptConfig('IMP_NEG', negative: true),
+      characterConfigList: const [],
+      savedPromptConfigList: [tmpl],
+      paramConfig: ParamConfig(
+        model: 'nai-diffusion-4-full',
+        steps: 31,
+        randomSeed: false,
+        seed: 301,
+        negativePrompt: 'IMP_NEG',
+      ),
+      generationCount: 2,
+      generationIntervalSec: 0,
+    );
+    config.loadJson(
+      PayloadConfig(
+        rootPromptConfig: aRandom.rootPromptConfig,
+        negativePromptConfig: aRandom.negativePromptConfig,
+        characterConfigList: aRandom.characterConfigList,
+        savedPromptConfigList: aRandom.savedPromptConfigList,
+        paramConfig: aRandom.paramConfig,
+        settings: Settings.fromJson({
+          'debug_api_enabled': true,
+          'generation_count': 99,
+          'generation_interval': 0,
+        }),
+        overridePrompt: '',
+        useOverridePrompt: false,
+        useCharacterPromptWithOverride: false,
+        promptSchemes: [
+          PromptScheme(
+            name: 'A',
+            mode: PromptMode.random,
+            profile: aRandom,
+            fixedProfile: aFixed,
+          ),
+          PromptScheme(
+            name: 'B',
+            mode: PromptMode.random,
+            profile: bRandom,
+            fixedProfile: bFixed,
+          ),
+        ],
+        currentPromptSchemeIndex: 0,
+        fixedProfile: imported,
+        usingImportedFixedProfile: false,
+      ).toJson(),
+    );
+
+    final api = _FakeApiService(ApiResponse(
+      status: '200',
+      data: directorResponseZip([
+        Uint8List.fromList(img.encodePng(img.Image(width: 64, height: 64))),
+      ]),
+    ));
+    final vm = GenerationPageViewmodel(
+      apiService: api,
+      fileService: _RecordingFileService(),
+      accountService: _FakeAccountService(),
+    );
+    addTearDown(vm.dispose);
+
+    Future<List<ApiRequest>> runTarget() async {
+      final start = api.requests.length;
+      vm.startGeneration();
+      for (var attempt = 0;
+          attempt < 200 && vm.commandStatus.isGenerationActive.value;
+          attempt++) {
+        await tester.pump(const Duration(milliseconds: 25));
+      }
+      await tester.pump();
+      expect(vm.commandStatus.isGenerationActive.value, isFalse);
+      return api.requests.sublist(start);
+    }
+
+    // 1. A_RANDOM: expands template, count 2
+    final r1 = await runTarget();
+    expect(r1, hasLength(2));
+    expect(r1[0].payload['input'], contains('A_R EXP1'));
+    expect(r1[1].payload['input'], contains('A_R EXP2'));
+    expect(r1[0].payload['parameters']['negative_prompt'], 'A_R_NEG EXP1');
+    expect(r1[0].payload['parameters']['steps'], 11);
+    expect(r1[0].payload['model'], 'nai-diffusion-5-full');
+    expect(
+        r1[0].payload['parameters']['characterPrompts'][0]['prompt'], 'A_R_C');
+
+    // 2. A_FIXED: never expands __tmpl__, count 3
+    config.setPromptSchemeMode(0, PromptMode.fixed);
+    final r2 = await runTarget();
+    expect(r2, hasLength(3));
+    expect(r2[0].payload['input'], contains('A_F __tmpl__'));
+    expect(r2[0].payload['parameters']['negative_prompt'], 'A_F_NEG __tmpl__');
+    expect(r2[0].payload['parameters']['steps'], 12);
+    expect(r2[0].payload['model'], 'nai-diffusion-4-5-full');
+    expect(
+        r2[0].payload['parameters']['characterPrompts'][0]['prompt'], 'A_F_C');
+
+    // 3. B_RANDOM: count 1
+    config.selectPromptScheme(1);
+    final r3 = await runTarget();
+    expect(r3, hasLength(1));
+    expect(r3[0].payload['input'], 'B_R');
+    expect(r3[0].payload['parameters']['negative_prompt'], 'B_R_NEG');
+    expect(r3[0].payload['parameters']['steps'], 21);
+    expect(r3[0].payload['model'], 'nai-diffusion-5-curated');
+
+    // 4. B_FIXED: count 2 AND verifies non-zero interval (3s) even though settings interval is 0!
+    config.setPromptSchemeMode(1, PromptMode.fixed);
+    final startB = api.requests.length;
+    vm.startGeneration();
+    await tester.pump(const Duration(seconds: 1));
+    expect(api.requests.sublist(startB), hasLength(1));
+    expect(vm.commandStatus.isGenerationActive.value, isTrue);
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pump();
+    expect(vm.commandStatus.isGenerationActive.value, isFalse);
+    final r4 = api.requests.sublist(startB);
+    expect(r4, hasLength(2));
+    expect(r4[0].payload['input'], 'B_F __tmpl__');
+    expect(r4[0].payload['parameters']['negative_prompt'], 'B_F_NEG');
+    expect(r4[0].payload['parameters']['steps'], 22);
+    expect(r4[0].payload['model'], 'nai-diffusion-3');
+
+    // 5. IMPORTED: count 2, never expands __tmpl__ even with legacy saved list!
+    config.activateImportedFixedProfile();
+    final r5 = await runTarget();
+    expect(r5, hasLength(2));
+    expect(r5[0].payload['input'], 'IMP __tmpl__');
+    expect(r5[0].payload['parameters']['negative_prompt'], 'IMP_NEG');
+    expect(r5[0].payload['parameters']['steps'], 31);
+    expect(r5[0].payload['model'], 'nai-diffusion-4-full');
+  });
 }

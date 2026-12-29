@@ -15,6 +15,7 @@ import 'package:nai_casrand/data/models/payload_config.dart';
 import 'package:nai_casrand/data/services/config_service.dart';
 import 'package:nai_casrand/data/services/generated_image_storage.dart';
 import 'package:nai_casrand/ui/app_update/app_update_controller.dart';
+import 'package:nai_casrand/ui/core/utils/generation_lock.dart';
 import 'package:nai_casrand/ui/generation_page/view_models/generation_page_viewmodel.dart';
 import 'package:nai_casrand/ui/navigation/widgets/navigation_view.dart';
 import 'package:nai_casrand/ui/navigation/view_models/navigation_view_model.dart';
@@ -46,6 +47,7 @@ void main() async {
     () => ImageHandoffCoordinator(
       payloadConfig: GetIt.I<PayloadConfig>(),
       navigation: GetIt.I<NavigationRequest>(),
+      isGenerationLocked: () => isGenerationBusy(),
     ),
   );
 

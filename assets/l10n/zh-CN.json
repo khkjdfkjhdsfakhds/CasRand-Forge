@@ -747,5 +747,6 @@
     "prompt_mode_current_imported": "当前目标：独立固定提示词（导入区）",
     "prompt_mode_switch_scheme_to_fixed_effect": "切换后，方案“{name}”会使用它自己的固定提示词与固定生成参数；其他方案的当前模式不会改变。",
     "prompt_mode_switch_scheme_to_random_effect": "切换后，方案“{name}”会恢复使用它自己的随机级联提示词与生成参数；其他方案的当前模式不会改变。",
-    "prompt_mode_switch_imported_to_random_effect": "切换后，将离开独立固定提示词（导入区），切回方案“{name}”的随机提示词模式；其他方案的当前模式不会改变。"
+    "prompt_mode_switch_imported_to_random_effect": "切换后，将离开独立固定提示词（导入区），切回方案“{name}”的随机提示词模式；其他方案的当前模式不会改变。",
+    "prompt_mode_target_changed": "确认前当前方案或模式已发生变化，未执行切换。请重新点击按钮确认。"
 }

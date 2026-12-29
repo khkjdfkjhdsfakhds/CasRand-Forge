@@ -160,4 +160,23 @@ class CommandStatus extends ChangeNotifier {
   ValueNotifier<bool> isGenerationActive = ValueNotifier(false);
   ValueNotifier<bool> isStopping = ValueNotifier(false);
   ValueNotifier<bool> isWaitingForNextGeneration = ValueNotifier(false);
+  ValueNotifier<bool> isMutatingConfig = ValueNotifier(false);
+  int _configMutationDepth = 0;
+
+  void beginConfigMutation() {
+    _configMutationDepth++;
+    if (!isMutatingConfig.value) {
+      isMutatingConfig.value = true;
+    }
+  }
+
+  void endConfigMutation() {
+    if (_configMutationDepth > 0) {
+      _configMutationDepth--;
+    }
+    final active = _configMutationDepth > 0;
+    if (isMutatingConfig.value != active) {
+      isMutatingConfig.value = active;
+    }
+  }
 }

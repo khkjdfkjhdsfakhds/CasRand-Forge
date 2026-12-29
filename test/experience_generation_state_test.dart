@@ -156,10 +156,10 @@ void main() {
         fileService: files,
         generatedImageStorage: PngGeneratedImageStorage(fileService: files));
     final config = GetIt.I<PayloadConfig>();
-    config.settings
-      ..debugApiEnabled = true
+    config
       ..generationCount = 1
       ..generationIntervalSec = 0;
+    config.settings.debugApiEnabled = true;
     config.settings.updatePrimaryApiKey('TOKEN_A');
     vm.startGeneration();
     for (var i = 0; i < 100 && vm.commandStatus.isGenerationActive.value; i++) {
