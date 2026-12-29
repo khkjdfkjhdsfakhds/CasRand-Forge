@@ -352,10 +352,13 @@ class AgentControlService {
     final currentEntry = schemes is List && currentIndex < schemes.length
         ? schemes[currentIndex]
         : null;
+    const allowedCurrentKeys = {'name', 'mode', 'fixed_profile'};
     if (after['current_prompt_scheme'] != currentIndex ||
         !listEquals(beforeNames, afterNames) ||
         currentEntry is! Map ||
-        currentEntry.length != 1) {
+        !currentEntry.keys.every(allowedCurrentKeys.contains) ||
+        (currentEntry.containsKey('fixed_profile') &&
+            currentEntry['fixed_profile'] is! Map)) {
       throw const AgentControlException(
         'use_scheme_tools',
         'Use switch_prompt_scheme, create_prompt_scheme, rename_prompt_scheme '

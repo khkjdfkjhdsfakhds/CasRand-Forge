@@ -125,7 +125,24 @@ void main() {
     config.rootPromptConfig = PayloadConfig.fixedPromptConfig('__saved__');
     config.savedPromptConfigList
         .add(PayloadConfig.fixedPromptConfig('expanded')..comment = 'saved');
-    expect(PromptTokenSnapshot.fixed(config), isNull);
+    expect(PromptTokenSnapshot.fixed(config)!.positive, ['__saved__', 'girl']);
+  });
+
+  test(
+      'PromptTokenTicket invalidates stale snapshot when importedFixedRevision bumps',
+      () {
+    final config = configFor('nai-diffusion-5-full')
+      ..activateImportedFixedProfile();
+    final store = PromptTokenSnapshots();
+    final ticket = store.begin(config);
+    final payload = GeneratePayloadUseCase(payloadConfig: config)().payload;
+    store.record(config, ticket, payload);
+    expect(store.latest(config), isNotNull);
+
+    // Same model & same activeProfile instance, but loadParamJson bumps importedFixedRevision.
+    config.loadParamJson(const {'uc': 'updated negative'});
+    expect(store.latest(config), isNull);
+    store.dispose();
   });
 
   test(

@@ -316,7 +316,7 @@ void main() {
     expect(stripped, ['A1', 'A2', 'A3']);
   });
   test(
-      'fixed mode counts its own references negative and enabled character fields only',
+      'fixed mode keeps template syntax literal and counts negative and enabled character fields only',
       () {
     final config = payload(sequence('Inactive', 17))
       ..promptMode = PromptMode.fixed;
@@ -330,9 +330,9 @@ void main() {
         ..positivePromptConfig = sequence('OFF', 7)
         ..enabled = false
     ];
-    expect(config.totalCombinations, 30);
+    expect(config.totalCombinations, 10);
     final result = GeneratePayloadUseCase(payloadConfig: config)().payload;
-    expect(result['input'], '# A1');
+    expect(result['input'], '# __A__');
     expect(result['parameters']['characterPrompts'][0]['uc'], 'CN1');
   });
   test('reference positions in alternating text entries pause independently',

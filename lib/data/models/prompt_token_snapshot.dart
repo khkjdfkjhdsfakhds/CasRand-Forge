@@ -104,9 +104,7 @@ class PromptTokenSnapshot {
         p.strs.length > 1 ||
         p.selectionMethod != 'all' ||
         p.randomBracketsLower != 0 ||
-        p.randomBracketsUpper != 0 ||
-        (config.savedPromptConfigList.isNotEmpty &&
-            p.strs.any((text) => text.contains('__'))))) {
+        p.randomBracketsUpper != 0)) {
       return null;
     }
     String literal(PromptConfig p, {bool character = false}) {
@@ -166,16 +164,19 @@ class PromptTokenTicket {
   final String selectedModel;
   final Object? tool;
   final PromptMode mode;
+  final int importedFixedRevision;
   PromptTokenTicket(this.sequence, PayloadConfig config)
       : profile = config.activeProfile,
         selectedModel = config.paramConfig.model,
         tool = config.activeBatchTool,
-        mode = config.promptMode;
+        mode = config.promptMode,
+        importedFixedRevision = config.importedFixedRevision;
   bool matches(PayloadConfig config) =>
       identical(profile, config.activeProfile) &&
       selectedModel == config.paramConfig.model &&
       identical(tool, config.activeBatchTool) &&
-      mode == config.promptMode;
+      mode == config.promptMode &&
+      importedFixedRevision == config.importedFixedRevision;
 }
 
 /// Transient, text-only state. Recording never starts or awaits tokenization.
