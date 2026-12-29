@@ -7,6 +7,7 @@ import 'package:image_picker/image_picker.dart';
 import 'package:nai_casrand/core/constants/parameters.dart';
 import 'package:nai_casrand/data/services/image_service.dart';
 import 'package:nai_casrand/ui/core/utils/flushbar.dart';
+import 'package:nai_casrand/ui/core/utils/generation_lock.dart';
 import 'package:nai_casrand/ui/parameters_config/view_models/parameters_config_viewmodel.dart';
 import 'package:nai_casrand/ui/core/widgets/editable_list_tile.dart';
 import 'package:nai_casrand/ui/core/widgets/slider_list_tile.dart';
@@ -128,10 +129,22 @@ class ParametersConfigView extends StatelessWidget {
 
     if (embedded) return content;
 
-    final fab = FloatingActionButton(
-      tooltip: tr('import_metadata_from_image'),
-      onPressed: () => showImportMetadataDialog(context, viewmodel),
-      child: const Icon(Icons.image_outlined),
+    final fab = ListenableBuilder(
+      listenable: generationBusyListenable(),
+      builder: (context, _) {
+        final locked = isGenerationBusy();
+        return FloatingActionButton(
+          tooltip: tr(
+            locked
+                ? 'prompt_scheme_locked_generating'
+                : 'import_metadata_from_image',
+          ),
+          onPressed: locked
+              ? null
+              : () => showImportMetadataDialog(context, viewmodel),
+          child: const Icon(Icons.image_outlined),
+        );
+      },
     );
     return Scaffold(
       floatingActionButton: fab,
@@ -185,6 +198,10 @@ Future<void> showImportMetadataDialog(
   BuildContext context,
   ParametersConfigViewmodel viewmodel,
 ) async {
+  if (isGenerationBusy()) {
+    showGenerationLockedError(context);
+    return;
+  }
   try {
     final picker = ImagePicker();
     final result = await picker.pickImage(source: ImageSource.gallery);
@@ -192,6 +209,10 @@ Future<void> showImportMetadataDialog(
     final bytes = await result.readAsBytes();
     final metadataString = await ImageService().extractMetadataFromBytes(bytes);
     if (!context.mounted) return;
+    if (isGenerationBusy()) {
+      showGenerationLockedError(context);
+      return;
+    }
     if (metadataString == null) {
       showErrorBar(context, tr('metadata_not_found'));
       return;
@@ -202,91 +223,146 @@ Future<void> showImportMetadataDialog(
     final source = jsonData['Source'] ?? '';
     final String? model = modelFromSource(source);
     final String? prompt = jsonData['Description'];
-    final toolTip = Padding(
-      padding: const EdgeInsets.only(left: 8.0),
-      child: Text(tr('tap_to_paste_parameters')),
-    );
-    final promptTile = prompt != null
-        ? ListTile(
-            title: Text(tr('prompt')),
-            subtitle: Text(prompt),
-            onTap: () => viewmodel.setOverridePrompt(context, prompt),
-          )
-        : const SizedBox.shrink();
-    final modelTile = model != null
-        ? ListTile(
-            title: Text(tr('generation_model')),
-            subtitle: Text(model),
-            onTap: () => viewmodel.setModelFromMetadata(context, model),
-          )
-        : const SizedBox.shrink();
-    final sizeTile = ListTile(
-      title: Text(tr('image_size')),
-      subtitle: Text(
-        '${commentData['width']} × ${commentData['height']}',
-      ),
-      dense: true,
-      onTap: () => viewmodel.loadSingleImageMetadata(
-        context,
-        {'width': commentData['width'], 'height': commentData['height']},
-        tr('image_size'),
-      ),
-    );
-    final tiles = commentKeys.map((key) {
-      final value = commentData[key];
-      if (value == null) return const SizedBox.shrink();
-      return ListTile(
-        title: Text(key),
-        subtitle: Text(
-          value.toString(),
-          maxLines: 3,
-          overflow: TextOverflow.ellipsis,
-        ),
-        dense: true,
-        onTap: () =>
-            viewmodel.loadSingleImageMetadata(context, {key: value}, key),
-      );
-    }).toList();
-    showDialog(
-      context: context,
-      builder: (_) => AlertDialog(
-        title: Text(tr('metadata_found')),
-        content: SingleChildScrollView(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.end,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              toolTip,
-              promptTile,
-              modelTile,
-              sizeTile,
-              ...tiles,
-            ],
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: Text(tr('cancel')),
-          ),
-          TextButton(
-              onPressed: () {
-                viewmodel.loadAllMetadata(
-                  context,
-                  commentData,
-                  prompt,
-                  model,
-                );
-                Navigator.pop(context);
-              },
-              child: Text(tr('import_all_metadata_from_image')))
-        ],
-      ),
+    await showParsedMetadataImportDialog(
+      context,
+      viewmodel,
+      commentData: commentData,
+      prompt: prompt,
+      model: model,
     );
   } catch (e) {
     if (!context.mounted) return;
     showErrorBar(context, '${tr('import_metadata_from_image')}${tr('failed')}');
   }
+}
+
+Future<void> showParsedMetadataImportDialog(
+  BuildContext context,
+  ParametersConfigViewmodel viewmodel, {
+  required Map<String, dynamic> commentData,
+  String? prompt,
+  String? model,
+}) async {
+  if (isGenerationBusy()) {
+    showGenerationLockedError(context);
+    return;
+  }
+  await showDialog<void>(
+    context: context,
+    builder: (dialogContext) => ListenableBuilder(
+      listenable: generationBusyListenable(),
+      builder: (dialogContext, _) {
+        final locked = isGenerationBusy();
+        final toolTip = Padding(
+          padding: const EdgeInsets.only(left: 8.0),
+          child: Text(tr('tap_to_paste_parameters')),
+        );
+        final promptTile = prompt != null
+            ? ListTile(
+                title: Text(tr('prompt')),
+                subtitle: Text(prompt),
+                onTap: locked
+                    ? null
+                    : () => viewmodel.setOverridePrompt(context, prompt),
+              )
+            : const SizedBox.shrink();
+        final modelTile = model != null
+            ? ListTile(
+                title: Text(tr('generation_model')),
+                subtitle: Text(model),
+                onTap: locked
+                    ? null
+                    : () => viewmodel.setModelFromMetadata(context, model),
+              )
+            : const SizedBox.shrink();
+        final sizeTile = ListTile(
+          title: Text(tr('image_size')),
+          subtitle: Text(
+            '${commentData['width']} × ${commentData['height']}',
+          ),
+          dense: true,
+          onTap: locked
+              ? null
+              : () => viewmodel.loadSingleImageMetadata(
+                    context,
+                    {
+                      'width': commentData['width'],
+                      'height': commentData['height']
+                    },
+                    tr('image_size'),
+                  ),
+        );
+        final tiles = commentKeys.map((key) {
+          final value = commentData[key];
+          if (value == null) return const SizedBox.shrink();
+          return ListTile(
+            title: Text(key),
+            subtitle: Text(
+              value.toString(),
+              maxLines: 3,
+              overflow: TextOverflow.ellipsis,
+            ),
+            dense: true,
+            onTap: locked
+                ? null
+                : () => viewmodel.loadSingleImageMetadata(
+                    context, {key: value}, key),
+          );
+        }).toList();
+        return AlertDialog(
+          title: Text(tr('metadata_found')),
+          content: SingleChildScrollView(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (locked)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 8.0),
+                    child: Align(
+                      alignment: Alignment.centerLeft,
+                      child: Text(
+                        tr('prompt_scheme_locked_generating'),
+                        style: TextStyle(
+                          color: Theme.of(dialogContext).colorScheme.error,
+                        ),
+                      ),
+                    ),
+                  ),
+                toolTip,
+                promptTile,
+                modelTile,
+                sizeTile,
+                ...tiles,
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: Text(tr('cancel')),
+            ),
+            TextButton(
+              onPressed: locked
+                  ? null
+                  : () {
+                      final loaded = viewmodel.loadAllMetadata(
+                        context,
+                        commentData,
+                        prompt,
+                        model,
+                      );
+                      if (loaded > 0 || !isGenerationBusy()) {
+                        Navigator.pop(dialogContext);
+                      }
+                    },
+              child: Text(tr('import_all_metadata_from_image')),
+            ),
+          ],
+        );
+      },
+    ),
+  );
 }
 
 class _SamplingStepsInputDialog extends StatefulWidget {

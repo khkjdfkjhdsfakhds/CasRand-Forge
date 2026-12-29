@@ -285,6 +285,10 @@ class PayloadConfig extends ChangeNotifier {
   bool get usingImportedFixedProfile => _usingImportedFixedProfile;
   int get importedFixedRevision => _importedFixedRevision;
 
+  void bumpImportedFixedRevision() {
+    _importedFixedRevision++;
+  }
+
   GenerationTarget get generationTarget {
     if (_usingImportedFixedProfile) return GenerationTarget.importedFixed;
     return currentPromptScheme.mode == PromptMode.fixed
@@ -446,11 +450,22 @@ class PayloadConfig extends ChangeNotifier {
         null => null,
       };
 
-  PromptMode? _modeBeforeBatchTool;
+  PromptScheme? _schemeBeforeBatchTool;
+  PromptMode? _schemeModeBeforeBatchTool;
+  bool? _wasUsingImportedFixedBeforeBatchTool;
   bool? _i2iBeforeBatchTool;
 
+  void _clearBatchToolRestoreState() {
+    _schemeBeforeBatchTool = null;
+    _schemeModeBeforeBatchTool = null;
+    _wasUsingImportedFixedBeforeBatchTool = null;
+    _i2iBeforeBatchTool = null;
+  }
+
   void activateBatchTool(BatchToolSnapshot tool) {
-    _modeBeforeBatchTool ??= promptMode;
+    _schemeBeforeBatchTool ??= currentPromptScheme;
+    _schemeModeBeforeBatchTool ??= currentPromptScheme.mode;
+    _wasUsingImportedFixedBeforeBatchTool ??= _usingImportedFixedProfile;
     _i2iBeforeBatchTool ??= i2iEnabled;
     if (tool.kind == BatchToolKind.enhance) {
       enhanceBatchTool = tool;
@@ -464,17 +479,41 @@ class PayloadConfig extends ChangeNotifier {
     notifyListeners();
   }
 
-  void deactivateBatchTool({PromptMode? fallbackMode}) {
+  void deactivateBatchTool({
+    PromptMode? fallbackMode,
+    bool restoreI2i = true,
+  }) {
     batchToolKind = null;
+    final wasImported = _wasUsingImportedFixedBeforeBatchTool;
+    final savedScheme = _schemeBeforeBatchTool;
+    final savedSchemeMode = _schemeModeBeforeBatchTool;
+    final savedI2i = _i2iBeforeBatchTool;
+    _clearBatchToolRestoreState();
+
     if (fallbackMode != null) {
       _applyLegacyPromptMode(fallbackMode);
-    } else if (_modeBeforeBatchTool != null) {
-      _applyLegacyPromptMode(_modeBeforeBatchTool!);
+    } else if (wasImported == true) {
+      _usingImportedFixedProfile = true;
+      _syncSettingsWithActiveProfile();
+    } else if (wasImported == false && savedScheme != null) {
+      final restoredIndex = _promptSchemes.indexWhere(
+        (scheme) => identical(scheme, savedScheme),
+      );
+      _usingImportedFixedProfile = false;
+      if (restoredIndex >= 0) {
+        _currentPromptSchemeIndex = restoredIndex;
+        if (savedSchemeMode != null) {
+          _promptSchemes[restoredIndex].mode = savedSchemeMode;
+        }
+      } else {
+        _currentPromptSchemeIndex =
+            _currentPromptSchemeIndex.clamp(0, _promptSchemes.length - 1);
+      }
+      _syncSettingsWithActiveProfile();
     }
-    _modeBeforeBatchTool = null;
-    if (_i2iBeforeBatchTool != null) {
-      i2iEnabled = _i2iBeforeBatchTool!;
-      _i2iBeforeBatchTool = null;
+
+    if (restoreI2i && savedI2i != null) {
+      i2iEnabled = savedI2i;
     }
     notifyListeners();
   }
@@ -592,7 +631,7 @@ class PayloadConfig extends ChangeNotifier {
     i2iEnabled = value && i2iConfig.hasImage;
     if (userAction) _i2iManuallyDisabled = !value;
     if (i2iEnabled && batchToolKind != null) {
-      deactivateBatchTool();
+      deactivateBatchTool(restoreI2i: false);
     }
   }
 
@@ -770,6 +809,7 @@ class PayloadConfig extends ChangeNotifier {
     enhanceBatchTool = null;
     directorBatchTool = null;
     batchToolKind = null;
+    _clearBatchToolRestoreState();
     i2iConfig = I2IConfig(
       requestSize: i2iConfig.requestSize,
       sizeMode: i2iConfig.sizeMode,
@@ -1078,8 +1118,7 @@ class PayloadConfig extends ChangeNotifier {
     enhanceBatchTool = null;
     directorBatchTool = null;
     batchToolKind = null;
-    _modeBeforeBatchTool = null;
-    _i2iBeforeBatchTool = null;
+    _clearBatchToolRestoreState();
     final liveNavigation = settings.navigation;
     final loadedNavigation = parsed.settings.navigation;
     parsed.settings.navigation = liveNavigation;
@@ -1134,17 +1173,21 @@ class PayloadConfig extends ChangeNotifier {
     return loadedCount > 0 ? loadedCount : 1;
   }
 
-  void setNegativePromptFromString(String value) {
-    if (promptMode == PromptMode.fixed) {
-      activeProfile.negativePromptConfig = fixedPromptConfig(
+  static void writeNegativePromptToProfile(
+    GenerationProfile target,
+    String value, {
+    required bool isFixed,
+  }) {
+    if (isFixed) {
+      target.negativePromptConfig = fixedPromptConfig(
         value,
         negative: true,
       );
-      activeProfile.paramConfig.negativePrompt = value;
+      target.paramConfig.negativePrompt = value;
       return;
     }
     final migrated = _negativePromptConfigFromLegacy(value);
-    randomProfile.negativePromptConfig
+    target.negativePromptConfig
       ..selectionMethod = migrated.selectionMethod
       ..shuffled = migrated.shuffled
       ..prob = migrated.prob
@@ -1157,8 +1200,38 @@ class PayloadConfig extends ChangeNotifier {
       ..strs = migrated.strs
       ..prompts = migrated.prompts
       ..enabled = migrated.enabled;
-    randomProfile.negativePromptConfig.resetSequentialState();
-    randomProfile.paramConfig.negativePrompt = value;
+    target.negativePromptConfig.resetSequentialState();
+    target.paramConfig.negativePrompt = value;
+  }
+
+  void setNegativePromptFromString(String value) {
+    final isFixed = promptMode == PromptMode.fixed;
+    writeNegativePromptToProfile(
+      isFixed ? activeProfile : randomProfile,
+      value,
+      isFixed: isFixed,
+    );
+  }
+
+  bool setImportedFixedPrompt(String? prompt) {
+    if (prompt == null) return false;
+    fixedProfile.rootPromptConfig = fixedPromptConfig(prompt);
+    _usingImportedFixedProfile = true;
+    _importedFixedRevision++;
+    _syncSettingsWithActiveProfile();
+    notifyListeners();
+    return true;
+  }
+
+  bool setImportedFixedModel(String? model) {
+    final trimmed = model?.trim();
+    if (trimmed == null || trimmed.isEmpty) return false;
+    fixedProfile.paramConfig.model = trimmed;
+    _usingImportedFixedProfile = true;
+    _importedFixedRevision++;
+    _syncSettingsWithActiveProfile();
+    notifyListeners();
+    return true;
   }
 
   int importMetadataToFixedProfile(
@@ -1166,7 +1239,7 @@ class PayloadConfig extends ChangeNotifier {
     String? prompt,
     String? model,
   }) {
-    if (metadata.isEmpty &&
+    if (!_hasRecognizedMetadataKeys(metadata) &&
         prompt == null &&
         (model == null || model.isEmpty)) {
       return 0;
@@ -1229,22 +1302,26 @@ class PayloadConfig extends ChangeNotifier {
     String? prompt,
     String? model,
   }) {
-    final settingsJson = _metadataSettingsJson(metadata, model: model);
+    final hasRecord = _hasRecognizedMetadataKeys(metadata);
+    final settingsJson = hasRecord || (model != null && model.isNotEmpty)
+        ? _metadataSettingsJson(metadata, model: model)
+        : const <String, dynamic>{};
     final settingsProbe =
         ParamConfig.fromJson(fixedProfile.paramConfig.toJson());
-    final settingsCount = settingsProbe.loadJson(settingsJson);
+    final settingsCount =
+        settingsJson.isEmpty ? 0 : settingsProbe.loadJson(settingsJson);
     return MetadataImportAvailability(
       // A missing prompt in an otherwise valid generation record must be able
       // to clear stale fixed text instead of silently keeping it.
-      prompt: metadata.isNotEmpty,
+      prompt: hasRecord,
       // Missing categories in a valid generation record mean "use the model
       // default", not "keep unrelated values from the current profile".
-      undesiredContent: metadata.isNotEmpty,
+      undesiredContent: hasRecord,
       // Empty or absent character metadata means there were no characters;
       // importing that category must clear stale characters in the profile.
-      characters: metadata.isNotEmpty,
+      characters: hasRecord,
       settings: settingsCount > 0,
-      seed: metadata.isNotEmpty,
+      seed: hasRecord,
     );
   }
 
@@ -1254,6 +1331,11 @@ class PayloadConfig extends ChangeNotifier {
     String? model,
     required MetadataImportOptions options,
   }) {
+    if (!_hasRecognizedMetadataKeys(metadata) &&
+        prompt == null &&
+        (model == null || model.isEmpty)) {
+      return 0;
+    }
     final working = fixedProfile.copy();
     var loadedCount = 0;
 
@@ -1486,6 +1568,32 @@ class PayloadConfig extends ChangeNotifier {
     }
     final value = json['negative_prompt'] ?? json['uc'];
     return value is String ? value : null;
+  }
+
+  static const Set<String> _recognizedExtraMetadataKeys = {
+    'seed',
+    'random_seed',
+    'skip_cfg_above_sigma',
+    'model',
+    'input',
+    'prompt',
+    'negative_prompt',
+    'uc',
+    'v4_prompt',
+    'v4_negative_prompt',
+    'characterPrompts',
+    'model_name',
+    'model_hash',
+  };
+
+  static bool _hasRecognizedMetadataKeys(Map<String, dynamic> metadata) {
+    for (final key in metadata.keys) {
+      if (_metadataSettingKeys.contains(key) ||
+          _recognizedExtraMetadataKeys.contains(key)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   static const Set<String> _metadataSettingKeys = {

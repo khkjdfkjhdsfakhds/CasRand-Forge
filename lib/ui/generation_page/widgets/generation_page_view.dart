@@ -173,6 +173,7 @@ class _GenerationPageViewState extends State<GenerationPageView> {
             payloadConfig: viewmodel.payloadConfig,
             onChanged: viewmodel.promptModeChanged,
             heroTag: 'gpfab-mode',
+            generationViewmodel: viewmodel,
           ),
           const SizedBox(height: 12.0),
           _buildGenerationFab(context),
