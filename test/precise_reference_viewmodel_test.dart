@@ -1,18 +1,22 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:easy_localization/easy_localization.dart';
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:get_it/get_it.dart';
 import 'package:image/image.dart' as img;
+import 'package:nai_casrand/data/models/command_status.dart';
 import 'package:nai_casrand/data/models/param_config.dart';
 import 'package:nai_casrand/data/models/payload_config.dart';
 import 'package:nai_casrand/data/models/precise_reference_config.dart';
 import 'package:nai_casrand/data/models/prompt_config.dart';
 import 'package:nai_casrand/data/models/settings.dart';
 import 'package:nai_casrand/data/models/vibe_config_v4.dart';
+import 'package:nai_casrand/data/services/config_service.dart';
 import 'package:nai_casrand/ui/precise_reference/view_models/precise_reference_list_viewmodel.dart';
 import 'package:nai_casrand/ui/i2i_tab/view_models/i2i_tab_viewmodel.dart';
 import 'package:nai_casrand/ui/i2i_tab/widgets/i2i_tab_view.dart';
@@ -295,7 +299,8 @@ void main() {
         isNull);
   });
 
-  testWidgets('V4.5 toggling PR switch immediately flips Vibe switch off in the same view',
+  testWidgets(
+      'V4.5 toggling PR switch immediately flips Vibe switch off in the same view',
       (tester) async {
     final config = GetIt.I<PayloadConfig>()
       ..paramConfig.model = 'nai-diffusion-4-5-full';
@@ -330,4 +335,148 @@ void main() {
     expect(tester.widget<Switch>(prFinder).value, isTrue);
     expect(tester.widget<Switch>(vibeFinder).value, isFalse);
   });
+
+  testWidgets(
+      'R3-M02 & R3-m01: list addReferenceBytes aborts on UUID switch, loadJson, target switch, or busy state and suppresses Added infobar',
+      (tester) async {
+    final baseJson =
+        jsonDecode(await rootBundle.loadString('assets/json/example.json'))
+            as Map<String, dynamic>;
+    final config = GetIt.I<PayloadConfig>()
+      ..paramConfig.model = 'nai-diffusion-5-full';
+    config.createPromptSchemeFromCurrent('B', activate: false);
+    config.setPromptSchemeMode(1, PromptMode.fixed);
+
+    final status = CommandStatus();
+    final store = ConfigService()..currentUuid = 'uuid-a';
+    GetIt.I.registerSingleton<CommandStatus>(status);
+    GetIt.I.registerSingleton<ConfigService>(store);
+
+    final bytes = _png();
+    final prepared = PreciseReferenceConfig(
+      imageB64: base64Encode(bytes),
+      fileName: 'paused.png',
+    );
+    late Completer<PreciseReferenceConfig> decodeGate;
+    final viewmodel = PreciseReferenceListViewmodel(
+      preciseReferencePreparer: (b, name) => decodeGate.future,
+    );
+    addTearDown(viewmodel.dispose);
+
+    // 1. Mid-decode ConfigService.currentUuid change aborts and returns false.
+    decodeGate = Completer<PreciseReferenceConfig>();
+    var pending = viewmodel.addReferenceBytes(bytes, 'uuid-race.png');
+    await tester.pump();
+    store.currentUuid = 'uuid-b';
+    decodeGate.complete(prepared);
+    expect(await pending, isFalse);
+    expect(viewmodel.referenceList, isEmpty);
+    expect(viewmodel.featureEnabled, isFalse);
+    store.currentUuid = 'uuid-a';
+
+    // 2. Mid-decode loadJson onto the same PayloadConfig instance aborts.
+    decodeGate = Completer<PreciseReferenceConfig>();
+    pending = viewmodel.addReferenceBytes(bytes, 'loadjson-race.png');
+    await tester.pump();
+    config.loadJson(baseJson);
+    decodeGate.complete(prepared);
+    expect(await pending, isFalse);
+    expect(viewmodel.referenceList, isEmpty);
+    expect(viewmodel.featureEnabled, isFalse);
+
+    // 3. Mid-decode generationTarget switch aborts.
+    config.createPromptSchemeFromCurrent('B2', activate: false);
+    config.setPromptSchemeMode(1, PromptMode.fixed);
+    decodeGate = Completer<PreciseReferenceConfig>();
+    pending = viewmodel.addReferenceBytes(bytes, 'target-race.png');
+    await tester.pump();
+    config.selectPromptScheme(1);
+    decodeGate.complete(prepared);
+    expect(await pending, isFalse);
+    expect(viewmodel.referenceList, isEmpty);
+    expect(viewmodel.featureEnabled, isFalse);
+
+    // 4. Mid-decode generation start aborts and returns false.
+    decodeGate = Completer<PreciseReferenceConfig>();
+    pending = viewmodel.addReferenceBytes(bytes, 'busy-race.png');
+    await tester.pump();
+    status.isGenerationActive.value = true;
+    decodeGate.complete(prepared);
+    expect(await pending, isFalse);
+    expect(viewmodel.referenceList, isEmpty);
+    expect(viewmodel.featureEnabled, isFalse);
+    status.isGenerationActive.value = false;
+
+    // 5. pickAndAddNewReference suppresses Added infobar when aborted mid-decode,
+    // and shows it ONLY when addReferenceBytes returns true.
+    FilePicker? prevPicker;
+    try {
+      prevPicker = FilePicker.platform;
+    } catch (_) {
+      prevPicker = null;
+    }
+    FilePicker.platform = _StubFilePicker(bytes, 'picked.png');
+    if (prevPicker != null) {
+      addTearDown(() => FilePicker.platform = prevPicker!);
+    }
+
+    await tester.pumpWidget(
+      page(
+        Builder(
+          builder: (context) => ElevatedButton(
+            onPressed: () => viewmodel.pickAndAddNewReference(context),
+            child: const Text('Pick'),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    decodeGate = Completer<PreciseReferenceConfig>();
+    await tester.tap(find.text('Pick'));
+    await tester.pump();
+    store.currentUuid = 'uuid-c';
+    decodeGate.complete(prepared);
+    await tester.pumpAndSettle();
+    expect(find.text('Added picked.png as Precise Reference.'), findsNothing);
+    expect(viewmodel.referenceList, isEmpty);
+    expect(viewmodel.featureEnabled, isFalse);
+
+    // Now succeed cleanly -> returns true and shows infobar.
+    decodeGate = Completer<PreciseReferenceConfig>();
+    await tester.tap(find.text('Pick'));
+    await tester.pump();
+    decodeGate.complete(prepared);
+    await tester.pumpAndSettle();
+    expect(find.text('Added picked.png as Precise Reference.'), findsOneWidget);
+    expect(viewmodel.referenceList, hasLength(1));
+    expect(viewmodel.featureEnabled, isTrue);
+  });
+}
+
+class _StubFilePicker extends FilePicker {
+  _StubFilePicker(this.bytes, this.fileName);
+
+  final Uint8List bytes;
+  final String fileName;
+
+  @override
+  Future<FilePickerResult?> pickFiles({
+    String? dialogTitle,
+    String? initialDirectory,
+    FileType type = FileType.any,
+    List<String>? allowedExtensions,
+    Function(FilePickerStatus)? onFileLoading,
+    bool allowCompression = false,
+    int compressionQuality = 0,
+    bool allowMultiple = false,
+    bool withData = false,
+    bool withReadStream = false,
+    bool lockParentWindow = false,
+    bool readSequential = false,
+  }) async {
+    return FilePickerResult([
+      PlatformFile(name: fileName, size: bytes.length, bytes: bytes),
+    ]);
+  }
 }

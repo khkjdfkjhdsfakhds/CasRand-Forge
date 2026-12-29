@@ -10,7 +10,6 @@ import 'package:nai_casrand/data/models/navigation_request.dart';
 import 'package:nai_casrand/data/models/param_config.dart';
 import 'package:nai_casrand/data/models/payload_config.dart';
 import 'package:nai_casrand/data/models/precise_reference_config.dart';
-import 'package:nai_casrand/data/services/config_service.dart';
 import 'package:nai_casrand/ui/core/utils/fixed_metadata_import.dart';
 import 'package:nai_casrand/ui/core/utils/generation_lock.dart';
 
@@ -97,28 +96,11 @@ class MetadataDropAreaViewmodel extends ChangeNotifier {
     if (isGenerationBusy()) return false;
     if (!imageImportCapabilities.supportsPreciseReference()) return false;
     final navigation = _navigation ?? GetIt.I<NavigationRequest>();
-    final startConfig = payloadConfig;
-    final configService =
-        GetIt.I.isRegistered<ConfigService>() ? GetIt.I<ConfigService>() : null;
-    final startUuid = configService?.currentUuid;
-    final startTarget = startConfig.generationTarget;
-    final startScheme = startConfig.currentPromptScheme;
-    final startActiveProfile = startConfig.activeProfile;
-    bool canCommit() {
-      if (isGenerationBusy()) return false;
-      if (!identical(payloadConfig, startConfig)) return false;
-      if (configService != null && configService.currentUuid != startUuid) {
-        return false;
-      }
-      if (payloadConfig.generationTarget != startTarget) return false;
-      if (!identical(payloadConfig.currentPromptScheme, startScheme)) {
-        return false;
-      }
-      if (!identical(payloadConfig.activeProfile, startActiveProfile)) {
-        return false;
-      }
-      return imageImportCapabilities.supportsPreciseReference();
-    }
+    final guard = PreciseReferenceCommitGuard.capture(payloadConfig);
+    bool canCommit() => guard.canCommit(
+          () => payloadConfig,
+          isSupported: () => imageImportCapabilities.supportsPreciseReference(),
+        );
 
     final importer = _preciseReferenceImporter;
     if (importer != null) {

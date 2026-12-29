@@ -1865,6 +1865,19 @@ void main() {
       expect(config.preciseReferenceConfigList, isEmpty);
       expect(config.preciseReferenceEnabled, isFalse);
       expect(nav.requestedDestination.value, isNull);
+
+      // 4. Call loadJson onto same PayloadConfig while paused.
+      final snapshotJson =
+          jsonDecode(jsonEncode(config.toJson())) as Map<String, dynamic>;
+      decodeGate = Completer<PreciseReferenceConfig>();
+      pending = pausedVm.useAsPreciseReference(_solidPng(), 'paused.png');
+      await tester.pump();
+      config.loadJson(snapshotJson);
+      decodeGate.complete(prepared);
+      expect(await pending, isFalse);
+      expect(config.preciseReferenceConfigList, isEmpty);
+      expect(config.preciseReferenceEnabled, isFalse);
+      expect(nav.requestedDestination.value, isNull);
     });
   });
 }

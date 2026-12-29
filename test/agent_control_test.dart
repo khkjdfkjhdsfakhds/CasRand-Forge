@@ -1564,13 +1564,26 @@ void main() {
             reason: protectedKey,
           );
         }
-        // Full get_config round-trip editing top-level fields (leaving
-        // prompt_schemes untouched) AND JSON Pointer operations on
-        // /prompt_schemes/<idx>/... both preserve protected credentials/proxy.
+        // Incremental patch AND JSON Pointer operations on /prompt_schemes/<idx>/...
+        // preserve protected credentials/proxy, whereas feeding back a full
+        // get_config snapshot (containing prompt_schemes) MUST always reject.
         final fullDoc = Map<String, dynamic>.from(await call('get_config'));
         (fullDoc['param_config'] as Map)['steps'] = 29;
-        await call('update_config', {'patch': fullDoc});
-        expect(config.promptSchemes[0].profile.paramConfig.steps, 29);
+        await expectLater(
+          service.call('update_config', {'patch': fullDoc}),
+          throwsA(
+            isA<AgentControlException>()
+                .having((e) => e.code, 'code', 'use_scheme_tools')
+                .having((e) => e.status, 'status', 400),
+          ),
+        );
+
+        await call('update_config', {
+          'patch': {
+            'param_config': {'steps': 14},
+          },
+        });
+        expect(config.promptSchemes[0].profile.paramConfig.steps, 14);
 
         await call('update_config', {
           'operations': [
@@ -1772,6 +1785,84 @@ void main() {
         expect(
           jsonEncode(await store.loadSavedConfigFromBox(box)),
           diskBefore,
+        );
+      });
+
+      test(
+          'R3-B02: stale full get_config snapshot cannot overwrite concurrent top-level random or imported_fixed_profile edits',
+          () async {
+        // 1. Client A reads S1 -> Client B updates top-level /param_config/steps = 33
+        // -> Client A edits another top-level field in S1 and calls update_config({'patch': S1})
+        // -> rejected (use_scheme_tools, 400), memory & Hive keep steps == 33!
+        config.paramConfig.steps = 20;
+        config.fixedProfile.paramConfig.steps = 21;
+        await store.saveConfig(config.toJson());
+        await store.flush();
+
+        final s1 = Map<String, dynamic>.from(await call('get_config'));
+        await call('update_config', {
+          'operations': [
+            {
+              'op': 'set',
+              'path': '/param_config/steps',
+              'value': 33,
+            },
+          ],
+        });
+        await store.flush();
+        final diskAfterB1 = jsonEncode(await store.loadSavedConfigFromBox(box));
+
+        final editedS1Random =
+            Map<String, dynamic>.from(deepCopyJson(s1) as Map);
+        editedS1Random['generation_count'] = 9;
+        await expectLater(
+          service.call('update_config', {'patch': editedS1Random}),
+          throwsA(
+            isA<AgentControlException>()
+                .having((e) => e.code, 'code', 'use_scheme_tools')
+                .having((e) => e.status, 'status', 400),
+          ),
+        );
+        expect(config.paramConfig.steps, 33);
+        expect(config.generationCount, isNot(9));
+        await store.flush();
+        expect(
+          jsonEncode(await store.loadSavedConfigFromBox(box)),
+          diskAfterB1,
+        );
+
+        // 2. Client A reads S1 -> Client B updates /imported_fixed_profile/param_config/steps = 35
+        // -> Client A submits update_config({'patch': S1})
+        // -> rejected (use_scheme_tools, 400), memory & Hive keep 35!
+        final s1Imported = Map<String, dynamic>.from(await call('get_config'));
+        await call('update_config', {
+          'operations': [
+            {
+              'op': 'set',
+              'path': '/imported_fixed_profile/param_config/steps',
+              'value': 35,
+            },
+          ],
+        });
+        await store.flush();
+        final diskAfterB2 = jsonEncode(await store.loadSavedConfigFromBox(box));
+
+        final editedS1Imported =
+            Map<String, dynamic>.from(deepCopyJson(s1Imported) as Map);
+        (editedS1Imported['param_config'] as Map)['scale'] = 6.5;
+        await expectLater(
+          service.call('update_config', {'patch': editedS1Imported}),
+          throwsA(
+            isA<AgentControlException>()
+                .having((e) => e.code, 'code', 'use_scheme_tools')
+                .having((e) => e.status, 'status', 400),
+          ),
+        );
+        expect(config.fixedProfile.paramConfig.steps, 35);
+        await store.flush();
+        expect(
+          jsonEncode(await store.loadSavedConfigFromBox(box)),
+          diskAfterB2,
         );
       });
 
@@ -2106,17 +2197,32 @@ void main() {
           }
         }
 
-        // Untouched full-doc get_config round-trip with saved_config in
-        // imported_fixed_profile must not spuriously conflict.
-        final fullDoc = Map<String, dynamic>.from(await call('get_config'));
-        (fullDoc['param_config'] as Map)['steps'] = 27;
-        await call('update_config', {'patch': fullDoc});
-        expect(config.promptSchemes[0].profile.paramConfig.steps, 27);
+        // Incremental patch on imported_fixed_profile preserves saved_config
+        // templates, while full-doc get_config round-trip is always rejected.
+        await call('update_config', {
+          'patch': {
+            'imported_fixed_profile': {
+              'param_config': {'steps': 14},
+            },
+          },
+        });
+        expect(config.fixedProfile.paramConfig.steps, 14);
         expect(
           config.fixedProfile.savedPromptConfigList
               .map((p) => p.toJson())
               .toList(),
           [tmpl.toJson()],
+        );
+
+        final fullDoc = Map<String, dynamic>.from(await call('get_config'));
+        (fullDoc['param_config'] as Map)['steps'] = 27;
+        await expectLater(
+          service.call('update_config', {'patch': fullDoc}),
+          throwsA(
+            isA<AgentControlException>()
+                .having((e) => e.code, 'code', 'use_scheme_tools')
+                .having((e) => e.status, 'status', 400),
+          ),
         );
 
         // schemeFixed still rejects ambiguous /fixed_profile edits.
@@ -2286,6 +2392,191 @@ void main() {
         await pausedStore.flush();
         expect(box.get('savedConfig-$startUuid'), startDiskBeforeUuidRace);
         expect(box.get('savedConfig-$otherUuid'), otherDiskBefore);
+      });
+
+      test(
+          'R3-M01: mid-putAll mutation rolls back to current config (and restores on UUID switch), while rollback failure surfaces instead of false 409',
+          () async {
+        final startUuid = store.currentUuid;
+        config.paramConfig.steps = 15;
+        await store.saveConfig(config.toJson());
+        await store.flush();
+
+        final otherRes = await call('save_config_as', {'title': 'OtherM01'});
+        final otherUuid = otherRes['uuid'] as String;
+        final otherDiskBefore = box.get('savedConfig-$otherUuid') as String;
+
+        // 1. Pause INSIDE Hive putAll after pre-write isFresh() already passed;
+        // mutate config.paramConfig.steps = 77, resume putAll (so candidate 19
+        // actually hits disk before rollback restores 77).
+        var putAllPaused = Completer<void>();
+        var putAllGate = Completer<void>();
+        var wrappedBox = _PausingPutAllBox(
+          box,
+          pauseOnCall: 1,
+          onPaused: () {
+            if (!putAllPaused.isCompleted) putAllPaused.complete();
+          },
+          gate: putAllGate,
+        );
+        var racingStore = ConfigService()
+          ..saveBox = wrappedBox
+          ..currentUuid = startUuid
+          ..configIndex = Map<String, SavedConfigInfo>.from(store.configIndex);
+        var racingService = AgentControlService(
+          payloadConfig: () => config,
+          configService: () => racingStore,
+          generation: () => port,
+        );
+
+        final pendingRollback = racingService.call('update_config', {
+          'patch': {
+            'param_config': {'steps': 19},
+          },
+        });
+        await putAllPaused.future;
+        config.paramConfig.steps = 77;
+        putAllGate.complete();
+
+        await expectLater(
+          pendingRollback,
+          throwsA(
+            isA<AgentControlException>()
+                .having((e) => e.code, 'code', 'config_changed')
+                .having((e) => e.status, 'status', 409),
+          ),
+        );
+        await racingStore.flush();
+        expect(wrappedBox.putAllCalls, 2);
+        expect(config.paramConfig.steps, 77);
+        expect(
+          (json.decode(box.get('savedConfig-$startUuid') as String)
+              as Map)['param_config']['steps'],
+          77,
+        );
+
+        // Cold Hive close & reopen reloads 77!
+        await Hive.close();
+        Hive.init(directory.path);
+        box = await Hive.openBox<dynamic>('savedBox');
+        store = ConfigService();
+        final coldJson = await store.loadSavedConfigFromBox(box);
+        config = PayloadConfig.fromJson(coldJson);
+        config.settings.updatePrimaryApiKey('pst-secret-token');
+        config.settings.proxy = 'http://127.0.0.1:7890';
+        expect(config.paramConfig.steps, 77);
+        expect(store.currentUuid, startUuid);
+
+        // 2. UUID switch inside putAll restores the original Hive entry for startUuid.
+        final startDiskBeforeUuidSwitch =
+            box.get('savedConfig-$startUuid') as String;
+        putAllPaused = Completer<void>();
+        putAllGate = Completer<void>();
+        wrappedBox = _PausingPutAllBox(
+          box,
+          pauseOnCall: 1,
+          onPaused: () {
+            if (!putAllPaused.isCompleted) putAllPaused.complete();
+          },
+          gate: putAllGate,
+        );
+        racingStore = ConfigService()
+          ..saveBox = wrappedBox
+          ..currentUuid = startUuid
+          ..configIndex = Map<String, SavedConfigInfo>.from(store.configIndex);
+        racingService = AgentControlService(
+          payloadConfig: () => config,
+          configService: () => racingStore,
+          generation: () => port,
+        );
+
+        final pendingUuidSwitch = racingService.call('update_config', {
+          'patch': {
+            'param_config': {'steps': 19},
+          },
+        });
+        await putAllPaused.future;
+        racingStore.currentUuid = otherUuid;
+        putAllGate.complete();
+
+        await expectLater(
+          pendingUuidSwitch,
+          throwsA(
+            isA<AgentControlException>()
+                .having((e) => e.code, 'code', 'config_changed')
+                .having((e) => e.status, 'status', 409),
+          ),
+        );
+        await racingStore.flush();
+        expect(box.get('savedConfig-$startUuid'), startDiskBeforeUuidSwitch);
+        expect(box.get('savedConfig-$otherUuid'), otherDiskBefore);
+
+        // 3. Same mid-putAll mutation where compensation rollback putAll THROWS:
+        // caller MUST NOT get false config_changed (409); gets StateError,
+        // memory keeps 77, and flush() surfaces the persistence error!
+        putAllPaused = Completer<void>();
+        putAllGate = Completer<void>();
+        wrappedBox = _PausingPutAllBox(
+          box,
+          pauseOnCall: 1,
+          failOnCall: 2,
+          onPaused: () {
+            if (!putAllPaused.isCompleted) putAllPaused.complete();
+          },
+          gate: putAllGate,
+        );
+        racingStore = ConfigService()
+          ..saveBox = wrappedBox
+          ..currentUuid = startUuid
+          ..configIndex = Map<String, SavedConfigInfo>.from(store.configIndex);
+        racingService = AgentControlService(
+          payloadConfig: () => config,
+          configService: () => racingStore,
+          generation: () => port,
+        );
+
+        final pendingFailRollback = racingService.call('update_config', {
+          'patch': {
+            'param_config': {'steps': 19},
+          },
+        });
+        await putAllPaused.future;
+        config.paramConfig.steps = 88;
+        putAllGate.complete();
+
+        await expectLater(
+          pendingFailRollback,
+          throwsA(isA<StateError>()),
+        );
+        expect(config.paramConfig.steps, 88);
+        await expectLater(racingStore.flush(), throwsA(isA<StateError>()));
+        // Reset config back to 77 on disk so tearDown flush stays clean.
+        config.paramConfig.steps = 77;
+        await store.saveConfig(config.toJson());
+        await store.flush();
+
+        // 4. Lock entry safety: beginConfigMutation() throwing must not leak
+        // _mutatingConfigDepth and block subsequent start_generation.
+        final flakyPort = _ThrowingEntryGenerationPort();
+        config.settings.debugApiEnabled = true;
+        final flakyService = AgentControlService(
+          payloadConfig: () => config,
+          configService: () => store,
+          generation: () => flakyPort,
+        );
+        await expectLater(
+          flakyService.call('update_config', {
+            'patch': {
+              'param_config': {'steps': 25},
+            },
+          }),
+          throwsA(isA<StateError>()),
+        );
+        flakyPort.throwOnEntry = false;
+        final startRes = await flakyService.call('start_generation', {});
+        expect(startRes.data, containsPair('started', true));
+        expect(flakyPort.mutationDepth, 0);
+        flakyPort.stop();
       });
 
       test(
@@ -2741,5 +3032,68 @@ class _StubNoopApiService extends ApiService {
   Future<ApiResponse> fetchData(ApiRequest request) async {
     calls++;
     return ApiResponse(status: '500', data: Uint8List(0));
+  }
+}
+
+class _PausingPutAllBox implements Box<dynamic> {
+  _PausingPutAllBox(
+    this.delegate, {
+    required this.pauseOnCall,
+    required this.onPaused,
+    required this.gate,
+    this.failOnCall,
+  });
+
+  final Box<dynamic> delegate;
+  final int pauseOnCall;
+  final int? failOnCall;
+  final VoidCallback onPaused;
+  final Completer<void> gate;
+  int putAllCalls = 0;
+
+  @override
+  dynamic get(dynamic key, {dynamic defaultValue}) =>
+      delegate.get(key, defaultValue: defaultValue);
+
+  @override
+  bool containsKey(dynamic key) => delegate.containsKey(key);
+
+  @override
+  Iterable<dynamic> get keys => delegate.keys;
+
+  @override
+  Future<void> put(dynamic key, dynamic value) => delegate.put(key, value);
+
+  @override
+  Future<void> putAll(Map<dynamic, dynamic> entries) async {
+    final callNumber = ++putAllCalls;
+    if (failOnCall == callNumber) {
+      throw StateError('simulated rollback putAll failure');
+    }
+    if (pauseOnCall == callNumber) {
+      onPaused();
+      await gate.future;
+    }
+    await delegate.putAll(entries);
+  }
+
+  @override
+  Future<void> delete(dynamic key) => delegate.delete(key);
+
+  @override
+  Future<void> compact() => delegate.compact();
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) =>
+      throw UnsupportedError('Unexpected Box call: $invocation');
+}
+
+class _ThrowingEntryGenerationPort extends _FakeGenerationPort {
+  bool throwOnEntry = true;
+
+  @override
+  void beginConfigMutation() {
+    if (throwOnEntry) throw StateError('simulated lock entry error');
+    super.beginConfigMutation();
   }
 }

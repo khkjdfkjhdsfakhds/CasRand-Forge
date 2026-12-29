@@ -33,10 +33,11 @@ at the top level (""), per-scheme fixed profiles at
 projection; re-saving a vNext document in v1.06 drops per-scheme fixed
 profiles, per-scheme modes, and the imported_fixed distinction). Use
 switch_prompt_scheme with either index or name (not both; plus optional mode)
-or imported_fixed=true to switch generation targets. Never modify
-prompt_schemes via update_config patch.prompt_schemes; edit inside
-prompt_schemes only with JSON Pointer operations (/prompt_schemes/<index>/...)
-or the *_prompt_scheme tools.
+or imported_fixed=true to switch generation targets. NEVER feed back a full
+get_config document into update_config.patch (any patch.prompt_schemes is
+unconditionally rejected); always send minimal incremental patches (without
+prompt_schemes) or JSON Pointer operations (/prompt_schemes/<index>/...), and
+use the *_prompt_scheme tools for scheme management.
 Every generation spends the user's NovelAI Anlas, so generate only what the
 user asked for. Credentials are never exposed.''';
 

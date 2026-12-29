@@ -721,4 +721,89 @@ void main() {
     expect(cold.generationCount, 8);
     expect(cold.fixedProfile.savedPromptConfigList, hasLength(1));
   });
+
+  test(
+      'R3-M01: saveConfigIfFresh Zone guard is 1-shot and isolated per ConfigService instance',
+      () async {
+    final otherService = ConfigService()
+      ..saveBox = saveBox
+      ..currentUuid = 'other-uuid'
+      ..configIndex = {
+        'other-uuid': SavedConfigInfo(
+          title: 'Other',
+          lastModified: DateTime(2026),
+        ),
+      };
+
+    var freshCalls = 0;
+    Future<void>? siblingSave;
+    Future<void>? otherInstanceSave;
+    var freshResult = true;
+
+    await expectLater(
+      configService.saveConfigIfFresh(
+        {'marker': 'guarded-stale'},
+        isFresh: () {
+          freshCalls++;
+          // On the first pre-check inside saveConfigIfFresh, both a sibling save
+          // on a second ConfigService instance and a second save inside the
+          // Zone (Wait: after saveConfig already consumed the guard in
+          // saveConfig, a sibling save in isFresh sees the Zone!).
+          otherInstanceSave ??=
+              otherService.saveConfig({'marker': 'sibling-2'});
+          siblingSave ??= Future<void>.microtask(
+            () => configService.saveConfig({'marker': 'sibling-same'}),
+          );
+          return freshResult;
+        },
+      ),
+      completes,
+    );
+    await siblingSave;
+    await otherInstanceSave;
+
+    // Now test when isFresh transitions to false ONLY for the guarded call:
+    // sibling save on otherService inside the same Zone must STILL succeed!
+    freshResult = false;
+    var secondFreshChecks = 0;
+    late Future<void> guarded;
+    late Future<void> unguardedSameService;
+    late Future<void> unguardedOtherService;
+
+    // Trigger inside a subclass/callback where isFresh runs inside the Zone:
+    var allowCheck = true;
+    guarded = configService.saveConfigIfFresh(
+      {'marker': 'should-abort'},
+      isFresh: () {
+        secondFreshChecks++;
+        if (secondFreshChecks == 1) {
+          // Return true synchronously before saveConfig runs, then test sibling
+          // call in Zone during _enqueue's delayed pre-write check.
+          return true;
+        }
+        unguardedOtherService =
+            otherService.saveConfig({'marker': 'other-unaffected'});
+        unguardedSameService =
+            configService.saveConfig({'marker': 'same-unaffected'});
+        return allowCheck;
+      },
+    );
+    allowCheck = false;
+
+    await expectLater(guarded, throwsA(isA<ConfigSaveStaleException>()));
+    await unguardedOtherService;
+    await unguardedSameService;
+    await configService.flush();
+    await otherService.flush();
+
+    expect(
+      json.decode(saveBox.get('savedConfig-other-uuid') as String),
+      {'marker': 'other-unaffected'},
+    );
+    expect(
+      json.decode(saveBox.get('savedConfig-existing-config') as String),
+      {'marker': 'same-unaffected'},
+    );
+    expect(freshCalls, greaterThanOrEqualTo(1));
+  });
 }

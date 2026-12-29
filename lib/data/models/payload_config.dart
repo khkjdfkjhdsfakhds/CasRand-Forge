@@ -1256,7 +1256,7 @@ class PayloadConfig extends ChangeNotifier {
     final workingParam =
         ParamConfig.fromJson(fixedProfile.paramConfig.toJson());
     final loadedCount = workingParam.loadJson(paramJson);
-    final negative = _metadataNegativePrompt(json);
+    final negative = _extractNegativePrompt(json).value;
     if (loadedCount == 0 && negative == null) return 0;
     if (negative != null) {
       fixedProfile.negativePromptConfig = fixedPromptConfig(
@@ -1349,6 +1349,11 @@ class PayloadConfig extends ChangeNotifier {
     String? positivePrompt,
     String? negativePrompt,
     List<CharacterConfig>? characters,
+    bool hasImageDimensions,
+    bool promptCorrupted,
+    bool negativeCorrupted,
+    bool charactersCorrupted,
+    bool seedCorrupted,
     bool hasValidContent,
   }) _extractMetadataSource(
     Map<String, dynamic> metadata, {
@@ -1360,25 +1365,34 @@ class PayloadConfig extends ChangeNotifier {
     final sourceSettingsJson =
         _metadataSourceSettingsJson(metadata, validModel: validModel);
     final sourceSeedJson = _metadataSourceSeedJson(metadata);
-    final positivePrompt = prompt ?? _metadataBasePrompt(metadata);
-    final negativePrompt = _metadataNegativePrompt(metadata);
-    final characters = _metadataCharacters(metadata, model: validModel);
+    final promptInfo = _extractPositivePrompt(metadata, promptArg: prompt);
+    final negativeInfo = _extractNegativePrompt(metadata);
+    final charactersInfo = _extractCharacters(metadata, model: validModel);
     final settingsProbe = ParamConfig.fromJson(ParamConfig().toJson());
     final settingsLoadable = sourceSettingsJson.isNotEmpty &&
         settingsProbe.loadJson(sourceSettingsJson) > 0;
+    final hasImageDimensions = sourceSettingsJson.containsKey('width') &&
+        sourceSettingsJson.containsKey('height');
+    final seedCorrupted = sourceSeedJson.isEmpty &&
+        (metadata.containsKey('seed') || metadata.containsKey('random_seed'));
     final hasValidContent = settingsLoadable ||
         sourceSeedJson.isNotEmpty ||
-        positivePrompt != null ||
-        negativePrompt != null ||
-        characters != null;
+        promptInfo.value != null ||
+        negativeInfo.value != null ||
+        charactersInfo.value != null;
     return (
       sourceSettingsJson:
           settingsLoadable ? sourceSettingsJson : const <String, dynamic>{},
       sourceSeedJson: sourceSeedJson,
       validModel: validModel,
-      positivePrompt: positivePrompt,
-      negativePrompt: negativePrompt,
-      characters: characters,
+      positivePrompt: promptInfo.value,
+      negativePrompt: negativeInfo.value,
+      characters: charactersInfo.value,
+      hasImageDimensions: hasImageDimensions,
+      promptCorrupted: promptInfo.corrupted,
+      negativeCorrupted: negativeInfo.corrupted,
+      charactersCorrupted: charactersInfo.corrupted,
+      seedCorrupted: seedCorrupted,
       hasValidContent: hasValidContent,
     );
   }
@@ -1393,6 +1407,11 @@ class PayloadConfig extends ChangeNotifier {
       String? positivePrompt,
       String? negativePrompt,
       List<CharacterConfig>? characters,
+      bool hasImageDimensions,
+      bool promptCorrupted,
+      bool negativeCorrupted,
+      bool charactersCorrupted,
+      bool seedCorrupted,
       bool hasValidContent,
     }) source,
   }) {
@@ -1531,19 +1550,26 @@ class PayloadConfig extends ChangeNotifier {
       prompt: prompt,
       model: model,
     );
-    final hasRecord = source.hasValidContent;
+    final hasRecord = source.hasValidContent && source.hasImageDimensions;
     return MetadataImportAvailability(
-      // A missing prompt in an otherwise valid generation record must be able
-      // to clear stale fixed text instead of silently keeping it.
-      prompt: hasRecord,
-      // Missing categories in a valid generation record mean "use the model
-      // default", not "keep unrelated values from the current profile".
-      undesiredContent: hasRecord,
-      // Empty or absent character metadata means there were no characters;
-      // importing that category must clear stale characters in the profile.
-      characters: hasRecord,
+      // A missing (non-corrupted) prompt in a full generation record with
+      // image dimensions must be able to clear stale fixed text instead of
+      // silently keeping it; partial settings-only snippets leave absent
+      // categories unavailable.
+      prompt: !source.promptCorrupted &&
+          (source.positivePrompt != null || hasRecord),
+      // Missing (non-corrupted) categories in a full generation record mean
+      // "use the model default", not "keep unrelated values from the profile".
+      undesiredContent: !source.negativeCorrupted &&
+          (source.negativePrompt != null || hasRecord),
+      // Explicit empty character lists or absent characters in a full generation
+      // record mean there were no characters; corrupted or absent categories in
+      // partial metadata stay unavailable.
+      characters: !source.charactersCorrupted &&
+          (source.characters != null || hasRecord),
       settings: source.sourceSettingsJson.isNotEmpty,
-      seed: hasRecord,
+      seed: !source.seedCorrupted &&
+          (source.sourceSeedJson.isNotEmpty || hasRecord),
     );
   }
 
@@ -1582,7 +1608,9 @@ class PayloadConfig extends ChangeNotifier {
           working.paramConfig.negativePrompt = value;
           loadedCount++;
         }
-      } else if (!options.append) {
+      } else if (!options.append &&
+          !source.negativeCorrupted &&
+          source.hasImageDimensions) {
         final modelDefaults = _metadataDefaultsForModel(
           source.validModel ?? working.paramConfig.model,
         );
@@ -1632,7 +1660,9 @@ class PayloadConfig extends ChangeNotifier {
                 !(v4Prompt['use_coords'] as bool);
           }
         }
-      } else if (!options.append) {
+      } else if (!options.append &&
+          !source.charactersCorrupted &&
+          source.hasImageDimensions) {
         working.characterConfigList = [];
         loadedCount++;
       }
@@ -1663,7 +1693,9 @@ class PayloadConfig extends ChangeNotifier {
     if (options.seed) {
       if (source.sourceSeedJson.isNotEmpty) {
         loadedCount += working.paramConfig.loadJson(source.sourceSeedJson);
-      } else if (!options.append) {
+      } else if (!options.append &&
+          !source.seedCorrupted &&
+          source.hasImageDimensions) {
         loadedCount += working.paramConfig.loadJson(
           const <String, dynamic>{'random_seed': true},
         );
@@ -1689,7 +1721,9 @@ class PayloadConfig extends ChangeNotifier {
           working.rootPromptConfig = fixedPromptConfig(value);
           loadedCount++;
         }
-      } else if (!options.append) {
+      } else if (!options.append &&
+          !source.promptCorrupted &&
+          source.hasImageDimensions) {
         working.rootPromptConfig = fixedPromptConfig('');
         loadedCount++;
       }
@@ -1790,37 +1824,61 @@ class PayloadConfig extends ChangeNotifier {
     return '';
   }
 
-  static String? _metadataBasePrompt(Map<String, dynamic> json) {
-    final v4 = json['v4_prompt'];
-    if (v4 is Map) {
-      final caption = v4['caption'];
-      if (caption is Map && caption.containsKey('base_caption')) {
-        final baseCaption = caption['base_caption'];
-        if (baseCaption != null) {
-          return baseCaption is String ? baseCaption : null;
+  static ({String? value, bool corrupted}) _extractCaptionOrFallback(
+    Map<String, dynamic> json, {
+    required String v4Key,
+    required List<String> fallbackKeys,
+  }) {
+    if (json.containsKey(v4Key)) {
+      final v4 = json[v4Key];
+      if (v4 != null && (v4 is! Map || v4.isEmpty)) {
+        return (value: null, corrupted: true);
+      }
+      if (v4 is Map && v4.containsKey('caption')) {
+        final caption = v4['caption'];
+        if (caption != null && (caption is! Map || caption.isEmpty)) {
+          return (value: null, corrupted: true);
+        }
+        if (caption is Map && caption.containsKey('base_caption')) {
+          final baseCaption = caption['base_caption'];
+          if (baseCaption != null) {
+            return baseCaption is String
+                ? (value: baseCaption, corrupted: false)
+                : (value: null, corrupted: true);
+          }
         }
       }
     }
-    final input = json['input'];
-    return input is String ? input : null;
+    for (final key in fallbackKeys) {
+      if (!json.containsKey(key) || json[key] == null) continue;
+      final value = json[key];
+      return value is String
+          ? (value: value, corrupted: false)
+          : (value: null, corrupted: true);
+    }
+    return (value: null, corrupted: false);
   }
 
-  static String? _metadataNegativePrompt(Map<String, dynamic> json) {
-    final v4 = json['v4_negative_prompt'];
-    if (v4 is Map) {
-      final caption = v4['caption'];
-      if (caption is Map && caption.containsKey('base_caption')) {
-        final baseCaption = caption['base_caption'];
-        if (baseCaption != null) {
-          return baseCaption is String ? baseCaption : null;
-        }
-      }
-    }
-    final value =
-        json.containsKey('negative_prompt') && json['negative_prompt'] != null
-            ? json['negative_prompt']
-            : json['uc'];
-    return value is String ? value : null;
+  static ({String? value, bool corrupted}) _extractPositivePrompt(
+    Map<String, dynamic> json, {
+    String? promptArg,
+  }) {
+    if (promptArg != null) return (value: promptArg, corrupted: false);
+    return _extractCaptionOrFallback(
+      json,
+      v4Key: 'v4_prompt',
+      fallbackKeys: const ['input', 'prompt'],
+    );
+  }
+
+  static ({String? value, bool corrupted}) _extractNegativePrompt(
+    Map<String, dynamic> json,
+  ) {
+    return _extractCaptionOrFallback(
+      json,
+      v4Key: 'v4_negative_prompt',
+      fallbackKeys: const ['negative_prompt', 'uc'],
+    );
   }
 
   static const Set<String> _metadataSettingKeys = {
@@ -1953,8 +2011,11 @@ class PayloadConfig extends ChangeNotifier {
   static Map<String, dynamic> _metadataSourceSeedJson(
     Map<String, dynamic> metadata,
   ) {
-    final seed = metadata['seed'];
-    if (seed is num && seed.isFinite) return {'seed': seed};
+    if (metadata.containsKey('seed') && metadata['seed'] != null) {
+      final seed = metadata['seed'];
+      if (seed is num && seed.isFinite) return {'seed': seed};
+      return const <String, dynamic>{};
+    }
     final randomSeed = metadata['random_seed'];
     if (randomSeed is bool) {
       return {'random_seed': randomSeed};
@@ -2075,6 +2136,44 @@ class PayloadConfig extends ChangeNotifier {
     final x = rawPoint['x'];
     final y = rawPoint['y'];
     return x is num && x.isFinite && y is num && y.isFinite;
+  }
+
+  static ({List<CharacterConfig>? value, bool corrupted}) _extractCharacters(
+    Map<String, dynamic> json, {
+    String? model,
+  }) {
+    var hasSource = false;
+    if (json.containsKey('v4_prompt') && json['v4_prompt'] != null) {
+      final v4 = json['v4_prompt'];
+      if (v4 is! Map || v4.isEmpty) {
+        hasSource = true;
+      } else if (v4.containsKey('caption')) {
+        final caption = v4['caption'];
+        if (caption != null && (caption is! Map || caption.isEmpty)) {
+          hasSource = true;
+        } else if (caption is Map &&
+            caption.containsKey('char_captions') &&
+            caption['char_captions'] != null) {
+          hasSource = true;
+        }
+      }
+    }
+    if (json.containsKey('v4_negative_prompt') &&
+        json['v4_negative_prompt'] is Map) {
+      final caption = (json['v4_negative_prompt'] as Map)['caption'];
+      if (caption is Map && caption.containsKey('char_captions')) {
+        final negChars = caption['char_captions'];
+        if (negChars != null && (negChars is! List || negChars.isNotEmpty)) {
+          hasSource = true;
+        }
+      }
+    }
+    if (json.containsKey('characterPrompts') &&
+        json['characterPrompts'] != null) {
+      hasSource = true;
+    }
+    final value = _metadataCharacters(json, model: model);
+    return (value: value, corrupted: value == null && hasSource);
   }
 
   static List<CharacterConfig>? _metadataCharacters(

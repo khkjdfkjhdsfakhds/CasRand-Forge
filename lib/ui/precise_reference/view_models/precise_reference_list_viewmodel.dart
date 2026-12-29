@@ -9,9 +9,16 @@ import 'package:nai_casrand/data/use_cases/anlas_cost.dart';
 import 'package:nai_casrand/data/use_cases/takoma_generation_request_use_case.dart';
 import 'package:nai_casrand/ui/core/utils/flushbar.dart';
 import 'package:nai_casrand/ui/core/utils/generation_lock.dart';
+import 'package:nai_casrand/ui/navigation/view_models/metadata_drop_area_viewmodel.dart';
 import 'package:super_drag_and_drop/super_drag_and_drop.dart';
 
 class PreciseReferenceListViewmodel extends ChangeNotifier {
+  PreciseReferenceListViewmodel({
+    PreciseReferenceImagePreparer? preciseReferencePreparer,
+  }) : _preciseReferencePreparer = preciseReferencePreparer;
+
+  final PreciseReferenceImagePreparer? _preciseReferencePreparer;
+
   PayloadConfig get payloadConfig => GetIt.I<PayloadConfig>();
   List<PreciseReferenceConfig> get referenceList =>
       payloadConfig.preciseReferenceConfigList;
@@ -94,8 +101,8 @@ class PreciseReferenceListViewmodel extends ChangeNotifier {
       );
       if (result == null || result.files.single.bytes == null) return;
       final file = result.files.single;
-      await addReferenceBytes(file.bytes!, file.name);
-      if (!context.mounted) return;
+      final added = await addReferenceBytes(file.bytes!, file.name);
+      if (!added || !context.mounted) return;
       showInfoBar(context, 'Added ${file.name} as Precise Reference.');
     } catch (err) {
       if (!context.mounted) return;
@@ -103,20 +110,31 @@ class PreciseReferenceListViewmodel extends ChangeNotifier {
     }
   }
 
-  Future<void> addReferenceBytes(Uint8List bytes, String fileName) async {
-    if (isGenerationBusy() || !isSupported) return;
-    final startConfig = payloadConfig;
-    final added = await startConfig.addPreciseReferenceImage(
-      bytes,
-      fileName,
-      canCommit: () =>
-          !isGenerationBusy() &&
-          identical(payloadConfig, startConfig) &&
-          isSupported,
-    );
-    if (!added) return;
+  Future<bool> addReferenceBytes(Uint8List bytes, String fileName) async {
+    if (isGenerationBusy() || !isSupported) return false;
+    final guard = PreciseReferenceCommitGuard.capture(payloadConfig);
+    bool canCommit() => guard.canCommit(
+          () => payloadConfig,
+          isSupported: () => isSupported,
+        );
+    final preparer = _preciseReferencePreparer;
+    final bool added;
+    if (preparer != null) {
+      final reference = await preparer(bytes, fileName);
+      if (!canCommit()) return false;
+      payloadConfig.commitPreciseReferenceImage(reference);
+      added = true;
+    } else {
+      added = await guard.startConfig.addPreciseReferenceImage(
+        bytes,
+        fileName,
+        canCommit: canCommit,
+      );
+    }
+    if (!added) return false;
     payloadConfig.notifyExternalChange();
     notifyListeners();
+    return true;
   }
 
   Future<void> handleReferenceDropEvent(
@@ -130,8 +148,11 @@ class PreciseReferenceListViewmodel extends ChangeNotifier {
     reader.getFile(null, (file) async {
       try {
         final bytes = await file.readAll();
-        await addReferenceBytes(bytes, file.fileName ?? 'Imported reference');
-        if (!context.mounted) return;
+        final added = await addReferenceBytes(
+          bytes,
+          file.fileName ?? 'Imported reference',
+        );
+        if (!added || !context.mounted) return;
         showInfoBar(context, 'Added Precise Reference.');
       } catch (err) {
         if (!context.mounted) return;

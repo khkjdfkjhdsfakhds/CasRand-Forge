@@ -244,12 +244,14 @@ class AgentControlService {
   }
 
   Future<T> _withConfigMutationLock<T>(Future<T> Function() action) async {
+    var enteredPort = false;
     _mutatingConfigDepth++;
-    _port.beginConfigMutation();
     try {
+      _port.beginConfigMutation();
+      enteredPort = true;
       return await action();
     } finally {
-      _port.endConfigMutation();
+      if (enteredPort) _port.endConfigMutation();
       _mutatingConfigDepth--;
     }
   }
@@ -371,8 +373,16 @@ class AgentControlService {
           startUuid: startUuid,
           startSnapshot: startSnapshot,
         );
+    Map<String, dynamic>? recoverySnapshot() =>
+        identical(_config, startConfig) && _store.currentUuid == startUuid
+            ? _config.toJson()
+            : null;
     try {
-      await _store.saveConfigIfFresh(candidateJson, isFresh: isFresh);
+      await _store.saveConfigIfFresh(
+        candidateJson,
+        isFresh: isFresh,
+        recoverySnapshot: recoverySnapshot,
+      );
     } on ConfigSaveStaleException {
       throw const AgentControlException(
         'config_changed',
@@ -382,11 +392,7 @@ class AgentControlService {
     }
     if (!isFresh()) {
       if (identical(_config, startConfig) && _store.currentUuid == startUuid) {
-        try {
-          await _store.saveConfig(_config.toJson());
-        } catch (_) {
-          // Best-effort repair if a custom store bypassed ConfigService guard.
-        }
+        await _store.saveConfig(_config.toJson());
       }
       throw const AgentControlException(
         'config_changed',
@@ -518,7 +524,6 @@ class AgentControlService {
   }
 
   _UpdateTouches _inspectUpdateTouches(
-    Map<String, dynamic> before,
     Map<String, dynamic>? patchMap,
     List<dynamic>? operations,
     int currentIndex,
@@ -542,31 +547,15 @@ class AgentControlService {
         (schemes[currentIndex] as Map).containsKey('mode');
 
     if (patchMap != null) {
-      final isFullDocPatch = before.keys.every(patchMap.containsKey);
-      bool isUntouchedFullDocField(String key) =>
-          isFullDocPatch && _semanticJsonEquals(patchMap[key], before[key]);
-
-      promptMode = patchMap.containsKey('prompt_mode') &&
-          !isUntouchedFullDocField('prompt_mode');
-      useImportedFixed = patchMap.containsKey('use_imported_fixed') &&
-          !isUntouchedFullDocField('use_imported_fixed');
-      if (patchMap.containsKey('prompt_schemes') &&
-          !_semanticJsonEquals(
-              patchMap['prompt_schemes'], before['prompt_schemes'])) {
-        replacedSchemesInPatchOrOps = true;
-        if (listSetsCurrentSchemeMode(patchMap['prompt_schemes'])) {
-          schemeMode = true;
-        }
-      }
-      legacyFixedInPartialPatch = patchMap.containsKey('fixed_profile') &&
-          !isUntouchedFullDocField('fixed_profile');
+      promptMode = patchMap.containsKey('prompt_mode');
+      useImportedFixed = patchMap.containsKey('use_imported_fixed');
+      legacyFixedInPartialPatch = patchMap.containsKey('fixed_profile');
       if (patchMap['fixed_profile'] is Map &&
           (patchMap['fixed_profile'] as Map).containsKey('saved_config')) {
         legacyFixedSavedConfigTouched = true;
       }
       importedFixedInPartialPatch =
-          patchMap.containsKey('imported_fixed_profile') &&
-              !isUntouchedFullDocField('imported_fixed_profile');
+          patchMap.containsKey('imported_fixed_profile');
     }
 
     if (operations != null) {
@@ -1357,28 +1346,21 @@ class AgentControlService {
       _requireIdle();
       final before = _shareableConfig();
       var edited = _shareableConfig();
-      Map<String, dynamic>? effectivePatch = patchMap;
       if (patchMap != null && patchMap.containsKey('prompt_schemes')) {
-        if (!_semanticJsonEquals(
-          patchMap['prompt_schemes'],
-          before['prompt_schemes'],
-        )) {
-          throw const AgentControlException(
-            'use_scheme_tools',
-            'Use switch_prompt_scheme, create_prompt_scheme, '
-                'rename_prompt_scheme or delete_prompt_scheme to change '
-                'schemes, and use JSON Pointer operations '
-                '(/prompt_schemes/<index>/...) to edit inside '
-                'prompt_schemes rather than patch.prompt_schemes.',
-          );
-        }
-        effectivePatch = Map<String, dynamic>.from(patchMap)
-          ..remove('prompt_schemes');
+        throw const AgentControlException(
+          'use_scheme_tools',
+          'Never feed back prompt_schemes or a full get_config snapshot into '
+              'update_config.patch. Use switch_prompt_scheme, '
+              'create_prompt_scheme, rename_prompt_scheme or '
+              'delete_prompt_scheme to change schemes, and pass minimal '
+              'incremental patches (without prompt_schemes) or JSON Pointer '
+              'operations (/prompt_schemes/<index>/...) instead.',
+        );
       }
       try {
-        if (effectivePatch != null) {
+        if (patchMap != null) {
           edited = Map<String, dynamic>.from(
-            applyJsonMergePatch(edited, effectivePatch) as Map,
+            applyJsonMergePatch(edited, patchMap) as Map,
           );
         }
         if (operationList != null && operationList.isNotEmpty) {
@@ -1388,7 +1370,6 @@ class AgentControlService {
         throw AgentControlException('invalid_edit', error.message);
       }
       final touches = _inspectUpdateTouches(
-        before,
         patchMap,
         operationList,
         before['current_prompt_scheme'] as int,
@@ -2141,10 +2122,12 @@ class AgentControlService {
             '/imported_fixed_profile except while a scheme is in fixed mode, '
             'where /fixed_profile is rejected as ambiguous. Credentials, API '
             'base URL and proxy cannot be changed. Scheme list structure and '
-            'selection are changed with *_prompt_scheme tools; edits inside '
-            'prompt_schemes must use JSON Pointer operations '
-            '(/prompt_schemes/<index>/...), never patch.prompt_schemes. '
-            'Refused while generating.',
+            'selection are changed with *_prompt_scheme tools; never feed back '
+            'a full get_config document into update_config.patch (any '
+            'patch.prompt_schemes is always rejected). Always send minimal '
+            'incremental patches without prompt_schemes, or use JSON Pointer '
+            'operations (/prompt_schemes/<index>/...) to edit inside '
+            'prompt_schemes. Refused while generating.',
         inputSchema: schema({
           'patch': {'type': 'object'},
           'operations': {

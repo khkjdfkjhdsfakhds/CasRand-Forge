@@ -1013,4 +1013,232 @@ void main() {
       expect(config.preciseReferenceEnabled, isTrue, reason: sample.label);
     }
   });
+
+  test(
+      'R3-B01: overwrite-mode selective import of corrupted or absent categories from partial metadata is a strict no-op',
+      () {
+    final samples = <({
+      String label,
+      Map<String, dynamic> metadata,
+      MetadataImportOptions options,
+      bool Function(MetadataImportAvailability) expectedAvailable,
+    })>[
+      (
+        label: 'steps + corrupted characterPrompts [{}], characters only',
+        metadata: {
+          'steps': 28,
+          'characterPrompts': [<String, dynamic>{}],
+        },
+        options: const MetadataImportOptions(
+          prompt: false,
+          undesiredContent: false,
+          characters: true,
+          settings: false,
+          seed: false,
+        ),
+        expectedAvailable: (a) => !a.characters && a.settings,
+      ),
+      (
+        label:
+            'width/height + corrupted characterPrompts [{}], characters only',
+        metadata: {
+          'width': 832,
+          'height': 1216,
+          'characterPrompts': [<String, dynamic>{}],
+        },
+        options: const MetadataImportOptions(
+          prompt: false,
+          undesiredContent: false,
+          characters: true,
+          settings: false,
+          seed: false,
+        ),
+        expectedAvailable: (a) =>
+            !a.characters && a.settings && a.prompt && a.undesiredContent,
+      ),
+      (
+        label: 'settings-only {steps: 28}, characters only',
+        metadata: {'steps': 28},
+        options: const MetadataImportOptions(
+          prompt: false,
+          undesiredContent: false,
+          characters: true,
+          settings: false,
+          seed: false,
+        ),
+        expectedAvailable: (a) =>
+            !a.characters &&
+            !a.prompt &&
+            !a.undesiredContent &&
+            !a.seed &&
+            a.settings,
+      ),
+      (
+        label: 'settings-only {steps: 28}, prompt only',
+        metadata: {'steps': 28},
+        options: const MetadataImportOptions(
+          prompt: true,
+          undesiredContent: false,
+          characters: false,
+          settings: false,
+          seed: false,
+        ),
+        expectedAvailable: (a) => !a.prompt && a.settings,
+      ),
+      (
+        label: 'settings-only {steps: 28}, undesiredContent only',
+        metadata: {'steps': 28},
+        options: const MetadataImportOptions(
+          prompt: false,
+          undesiredContent: true,
+          characters: false,
+          settings: false,
+          seed: false,
+        ),
+        expectedAvailable: (a) => !a.undesiredContent && a.settings,
+      ),
+      (
+        label: 'settings-only {steps: 28}, seed only',
+        metadata: {'steps': 28},
+        options: const MetadataImportOptions(
+          prompt: false,
+          undesiredContent: false,
+          characters: false,
+          settings: false,
+          seed: true,
+        ),
+        expectedAvailable: (a) => !a.seed && a.settings,
+      ),
+      (
+        label: 'steps + corrupted prompt 123, prompt only',
+        metadata: {'steps': 28, 'prompt': 123},
+        options: const MetadataImportOptions(
+          prompt: true,
+          undesiredContent: false,
+          characters: false,
+          settings: false,
+          seed: false,
+        ),
+        expectedAvailable: (a) => !a.prompt && a.settings,
+      ),
+      (
+        label: 'steps + corrupted uc {}, undesiredContent only',
+        metadata: {'steps': 28, 'uc': <String, dynamic>{}},
+        options: const MetadataImportOptions(
+          prompt: false,
+          undesiredContent: true,
+          characters: false,
+          settings: false,
+          seed: false,
+        ),
+        expectedAvailable: (a) => !a.undesiredContent && a.settings,
+      ),
+      (
+        label: 'steps + corrupted seed bad, seed only',
+        metadata: {'steps': 28, 'seed': 'bad'},
+        options: const MetadataImportOptions(
+          prompt: false,
+          undesiredContent: false,
+          characters: false,
+          settings: false,
+          seed: true,
+        ),
+        expectedAvailable: (a) => !a.seed && a.settings,
+      ),
+      (
+        label: 'width/height + corrupted prompt/uc/seed, those categories only',
+        metadata: {
+          'width': 832,
+          'height': 1216,
+          'prompt': 123,
+          'uc': <String, dynamic>{},
+          'seed': 'bad',
+        },
+        options: const MetadataImportOptions(
+          prompt: true,
+          undesiredContent: true,
+          characters: false,
+          settings: false,
+          seed: true,
+        ),
+        expectedAvailable: (a) =>
+            !a.prompt && !a.undesiredContent && !a.seed && a.characters,
+      ),
+    ];
+
+    for (final sample in samples) {
+      final config = _config()
+        ..i2iEnabled = true
+        ..vibeEnabled = true
+        ..preciseReferenceEnabled = true;
+      config.fixedProfile.characterConfigList = [
+        CharacterConfig(
+          positions: const [],
+          positivePromptConfig: PayloadConfig.fixedPromptConfig('keep char'),
+          negativePromptConfig:
+              PayloadConfig.fixedPromptConfig('keep char neg', negative: true),
+          gender: CharacterConfig.genderUnset,
+          enabled: true,
+        ),
+      ];
+      final fixedBefore = config.fixedProfile.toJson();
+      final revBefore = config.importedFixedRevision;
+      var notifications = 0;
+      config.addListener(() => notifications++);
+
+      final availability = config.metadataImportAvailability(sample.metadata);
+      expect(sample.expectedAvailable(availability), isTrue,
+          reason: '${sample.label} availability');
+
+      final loaded = config.importMetadataSelectively(
+        sample.metadata,
+        options: sample.options,
+      );
+
+      expect(loaded, 0, reason: sample.label);
+      expect(config.generationTarget, GenerationTarget.schemeRandom,
+          reason: sample.label);
+      expect(config.importedFixedRevision, revBefore, reason: sample.label);
+      expect(notifications, 0, reason: sample.label);
+      expect(config.fixedProfile.toJson(), fixedBefore, reason: sample.label);
+      expect(config.fixedProfile.characterConfigList, hasLength(1),
+          reason: sample.label);
+      expect(config.i2iEnabled, isTrue, reason: sample.label);
+      expect(config.vibeEnabled, isTrue, reason: sample.label);
+      expect(config.preciseReferenceEnabled, isTrue, reason: sample.label);
+    }
+
+    // Explicit empty character list still clears characterConfigList in overwrite mode.
+    final explicitClear = _config();
+    explicitClear.fixedProfile.characterConfigList = [
+      CharacterConfig(
+        positions: const [],
+        positivePromptConfig: PayloadConfig.fixedPromptConfig('clear me'),
+        negativePromptConfig:
+            PayloadConfig.fixedPromptConfig('clear me neg', negative: true),
+        gender: CharacterConfig.genderUnset,
+        enabled: true,
+      ),
+    ];
+    expect(
+      explicitClear.metadataImportAvailability(
+        const {'characterPrompts': <Object>[]},
+      ).characters,
+      isTrue,
+    );
+    expect(
+      explicitClear.importMetadataSelectively(
+        const {'characterPrompts': <Object>[]},
+        options: const MetadataImportOptions(
+          prompt: false,
+          undesiredContent: false,
+          characters: true,
+          settings: false,
+          seed: false,
+        ),
+      ),
+      1,
+    );
+    expect(explicitClear.fixedProfile.characterConfigList, isEmpty);
+  });
 }

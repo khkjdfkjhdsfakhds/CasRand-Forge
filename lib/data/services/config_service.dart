@@ -66,6 +66,17 @@ class ConfigSaveStaleException implements Exception {
   const ConfigSaveStaleException();
 }
 
+class _PendingSaveGuard {
+  _PendingSaveGuard({
+    required this.isFresh,
+    this.recoverySnapshot,
+  });
+
+  final bool Function() isFresh;
+  final Map<String, dynamic>? Function()? recoverySnapshot;
+  bool consumed = false;
+}
+
 class ConfigService {
   late PackageInfo packageInfo;
   late Box saveBox;
@@ -254,34 +265,82 @@ class ConfigService {
     await saveBox.compact();
   }
 
-  static final Object _writeGuardZoneKey = Object();
+  final Object _writeGuardZoneKey = Object();
 
   Future<void> saveConfig(Map<String, dynamic> jsonData) {
     final targetUuid = currentUuid;
     final snapshot = json.encode(jsonData);
-    final guard = Zone.current[_writeGuardZoneKey] as bool Function()?;
+    final pending = Zone.current[_writeGuardZoneKey];
+    _PendingSaveGuard? guard;
+    if (pending is _PendingSaveGuard && !pending.consumed) {
+      pending.consumed = true;
+      guard = pending;
+    }
     return _enqueue(() async {
       // Let the initiating UI event finish before writing the config.
       await Future<void>.delayed(Duration.zero);
-      if (guard != null && !guard()) {
+      if (guard != null && !guard.isFresh()) {
         throw const ConfigSaveStaleException();
       }
+      final previousRaw =
+          guard != null ? saveBox.get('savedConfig-$targetUuid') : null;
+      final previousIndex = guard != null ? saveBox.get('configIndex') : null;
       await _saveConfigByUuid(targetUuid, snapshot);
+      if (guard != null && !guard.isFresh()) {
+        final recovery = guard.recoverySnapshot?.call();
+        if (recovery != null) {
+          await _saveConfigByUuid(targetUuid, json.encode(recovery));
+        } else {
+          await _restorePreviousSavedConfig(
+            targetUuid,
+            previousRaw: previousRaw,
+            previousIndex: previousIndex,
+          );
+        }
+        throw const ConfigSaveStaleException();
+      }
     });
   }
 
-  /// Persists [jsonData] only when [isFresh] still holds at the write
-  /// boundary; otherwise throws [ConfigSaveStaleException] without writing.
+  Future<void> _restorePreviousSavedConfig(
+    String uuid, {
+    required dynamic previousRaw,
+    required dynamic previousIndex,
+  }) async {
+    final writes = <String, dynamic>{
+      if (previousRaw is String) 'savedConfig-$uuid': previousRaw,
+      if (previousIndex is String) 'configIndex': previousIndex,
+    };
+    if (previousRaw is! String) {
+      await saveBox.delete('savedConfig-$uuid');
+    }
+    if (previousIndex is! String) {
+      await saveBox.delete('configIndex');
+    }
+    if (writes.isNotEmpty) {
+      await saveBox.putAll(writes);
+    }
+    configIndex = loadConfigIndex();
+  }
+
+  /// Persists [jsonData] only when [isFresh] still holds across the write
+  /// boundary; otherwise rolls back any intermediate write and throws
+  /// [ConfigSaveStaleException].
   Future<void> saveConfigIfFresh(
     Map<String, dynamic> jsonData, {
     required bool Function() isFresh,
+    Map<String, dynamic>? Function()? recoverySnapshot,
   }) {
     if (!isFresh()) {
       return Future<void>.error(const ConfigSaveStaleException());
     }
+    final pending = _PendingSaveGuard(
+      isFresh: isFresh,
+      recoverySnapshot: recoverySnapshot,
+    );
     return runZoned(
       () => saveConfig(jsonData),
-      zoneValues: {_writeGuardZoneKey: isFresh},
+      zoneValues: {_writeGuardZoneKey: pending},
     );
   }
 

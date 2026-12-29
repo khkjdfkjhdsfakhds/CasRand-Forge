@@ -22,6 +22,7 @@ import 'package:nai_casrand/data/models/prompt_config.dart';
 import 'package:nai_casrand/data/models/prompt_token_snapshot.dart';
 import 'package:nai_casrand/data/models/settings.dart';
 import 'package:nai_casrand/data/services/config_service.dart';
+import 'package:nai_casrand/data/services/image_service.dart';
 import 'package:nai_casrand/data/use_cases/generate_payload_use_case.dart';
 import 'package:nai_casrand/ui/config_page/view_models/config_page_viewmodel.dart';
 import 'package:nai_casrand/ui/config_page/widgets/config_page_view.dart';
@@ -1339,330 +1340,25 @@ void main() {
     test(
         'frozen v1.06 compatibility parser reads accurate active prompt across all 3 exported states without matching v1.06 template expansion leak',
         () {
-      // Standalone frozen v1.06 validation, parsing, and prompt expansion
-      // semantics copied from forge-main@f299595 WITHOUT calling any current
-      // Settings/PromptConfig/ParamConfig/CharacterConfig/GenerationProfile
-      // constructors or expansion methods.
-      void validateV106(Map<String, dynamic> jsonData) {
-        for (final key in [
-          'prompt_config',
-          'negative_prompt_config',
-          'param_config',
-          'settings',
-          'fixed_profile',
-          'i2i_request_size',
-        ]) {
-          final v = jsonData[key];
-          if (key == 'prompt_config' && v is! Map<String, dynamic>) {
-            throw const FormatException('prompt_config');
-          }
-          if (v != null && v is! Map<String, dynamic>) {
-            throw FormatException(key);
-          }
-        }
-        final schemes = jsonData['prompt_schemes'];
-        if (schemes is! List || schemes.isEmpty) {
-          throw const FormatException('prompt_schemes');
-        }
-        final cur = jsonData['current_prompt_scheme'] ?? 0;
-        if (cur is! int || cur < 0 || cur >= schemes.length) {
-          throw const FormatException('current_prompt_scheme');
-        }
-        for (final (i, s) in schemes.indexed) {
-          if (s is! Map<String, dynamic>) throw const FormatException('scheme');
-          if (i != cur && s['prompt_config'] is! Map) {
-            throw const FormatException('non-current prompt_config');
-          }
-        }
-      }
-
-      final seqIndex = Map<Object, int>.identity();
-      final seqRepeat = Map<Object, int>.identity();
-
-      String? frozenEntryText(String entry) {
-        final promptLines = entry
-            .split(RegExp(r'\r?\n'))
-            .where((line) => !line.trimLeft().startsWith('#'))
-            .toList(growable: false);
-        if (!promptLines.any((line) => line.trim().isNotEmpty)) return null;
-        return promptLines.join('\n');
-      }
-
-      String addFrozenBrackets(
-          String s, Map<String, dynamic> node, Random rng) {
-        final upper = (node['randomBracketsUpper'] as num?)?.toInt() ?? 0;
-        final lower = (node['randomBracketsLower'] as num?)?.toInt() ?? 0;
-        var n = lower + rng.nextInt(upper - lower + 1);
-        final left = n < 0 ? '[' : '{';
-        final right = n < 0 ? ']' : '}';
-        n = n.abs();
-        return '${left * n}$s${right * n}';
-      }
-
-      String joinFrozenPrompt(
-        Map<String, dynamic>? node,
-        List<Map<String, dynamic>> savedTemplates, {
-        Random? rng,
-        Map<Object, int>? customSeqIndex,
-        Map<Object, int>? customSeqRepeat,
-      }) {
-        if (node == null || node['enabled'] == false) return '';
-        final activeSeqIndex = customSeqIndex ?? seqIndex;
-        final activeSeqRepeat = customSeqRepeat ?? seqRepeat;
-        final random = rng ?? Random(0);
-        final type = node['type'] as String? ?? 'str';
-        final method = node['selectionMethod'] as String? ?? 'all';
-        final shuffled = node['shuffled'] == true;
-        final numLimit = max(1, (node['num'] as num?)?.toInt() ?? 1);
-        final prob = (node['prob'] as num?)?.toDouble() ?? 0.0;
-        final refPattern = RegExp(
-          r'__([\p{L}0-9_\-（）().\u4e00-\u9fff\uff00-\uffef]+?)__',
-          unicode: true,
-        );
-        String expandRefs(String text) {
-          return text.replaceAllMapped(refPattern, (m) {
-            for (final t in savedTemplates) {
-              if (t['comment'] == m[1]) {
-                return joinFrozenPrompt(t, const [], rng: random);
-              }
-            }
-            return m[0]!;
-          });
-        }
-
-        final candidates = <dynamic>[
-          if (type == 'str')
-            for (final s in (node['strs'] as List<dynamic>? ?? const [])
-                .whereType<String>())
-              if (frozenEntryText(s) case final String usable)
-                usable
-              else if (type == 'config')
-                for (final child
-                    in (node['prompts'] as List<dynamic>? ?? const [])
-                        .whereType<Map<String, dynamic>>())
-                  if (child['enabled'] != false) child,
-        ];
-        List<dynamic> chosen;
-        switch (method) {
-          case 'single':
-            chosen = candidates.isEmpty
-                ? const []
-                : [candidates[random.nextInt(candidates.length)]];
-          case 'all':
-            chosen = List<dynamic>.from(candidates);
-          case 'multiple_prob':
-            chosen = [
-              for (final item in candidates)
-                if (random.nextDouble() < prob) item,
-            ];
-          case 'multiple_num':
-            chosen = List<dynamic>.from(candidates)..shuffle(random);
-            chosen = chosen.take(numLimit).toList();
-          case 'single_sequential':
-            if (candidates.isEmpty) {
-              chosen = const [];
-              break;
-            }
-            var idx = activeSeqIndex[node] ?? 0;
-            var rep = activeSeqRepeat[node] ?? 0;
-            if (idx >= candidates.length) {
-              idx = 0;
-              rep = 0;
-            }
-            chosen = [candidates[idx]];
-            rep++;
-            if (rep >= numLimit) {
-              idx = (idx + 1) % candidates.length;
-              rep = 0;
-            }
-            activeSeqIndex[node] = idx;
-            activeSeqRepeat[node] = rep;
-          default:
-            chosen = List<dynamic>.from(candidates);
-        }
-        if (shuffled) chosen.shuffle(random);
-        if (type == 'str') {
-          return chosen
-              .map((entry) =>
-                  addFrozenBrackets(expandRefs(entry as String), node, random))
-              .join(', ');
-        }
-        if (type == 'config') {
-          return chosen
-              .map((child) => joinFrozenPrompt(
-                    child as Map<String, dynamic>,
-                    savedTemplates,
-                    rng: random,
-                    customSeqIndex: activeSeqIndex,
-                    customSeqRepeat: activeSeqRepeat,
-                  ))
-              .where((text) => text.isNotEmpty)
-              .join(', ');
-        }
-        throw UnimplementedError('Unknown frozen prompt type: $type');
-      }
-
-      Map<String, dynamic> parseFrozenProfile(
-        Map<String, dynamic> src, {
-        required int fallbackCount,
-        required int fallbackInterval,
-        required bool fallbackLock,
-        required bool fallbackNegativeFromParam,
-        List<Map<String, dynamic>>? fallbackSaved,
-      }) {
-        final rawSaved = src['saved_config'] as List<dynamic>?;
-        final saved = rawSaved == null
-            ? (fallbackSaved ?? const <Map<String, dynamic>>[])
-            : rawSaved.whereType<Map<String, dynamic>>().toList();
-        final paramMap =
-            src['param_config'] as Map<String, dynamic>? ?? const {};
-        final negMap = src['negative_prompt_config'] as Map<String, dynamic>?;
-        final chars = (src['character_config'] as List<dynamic>? ?? const [])
-            .whereType<Map<String, dynamic>>()
-            .toList();
-        final effectiveNeg = negMap ??
-            <String, dynamic>{
-              'selectionMethod': 'all',
-              'shuffled': false,
-              'comment': '负面内容',
-              'strs': [
-                if (fallbackNegativeFromParam &&
-                    (paramMap['negative_prompt'] as String? ?? '')
-                        .trim()
-                        .isNotEmpty)
-                  paramMap['negative_prompt'] as String,
-              ],
-              'prompts': const <dynamic>[],
-            };
-        return {
-          'prompt': src['prompt_config'] as Map<String, dynamic>? ??
-              const <String, dynamic>{},
-          'negative': effectiveNeg,
-          'characters': chars,
-          'saved': saved,
-          'steps': (paramMap['steps'] as num?)?.toInt() ?? 28,
-          'count': src['generation_count'] as int? ?? fallbackCount,
-          'interval': src['generation_interval'] as int? ?? fallbackInterval,
-          'lock': src['lock_to_all_combinations'] as bool? ?? fallbackLock,
-        };
-      }
-
-      ({
-        PromptMode mode,
-        String activePrompt,
-        String activeNegative,
-        List<String> activeCharPrompts,
-        List<String> activeCharUcs,
-        int steps,
-        int count,
-        int interval,
-        int charCount,
-        String scheme0Random,
-        String scheme1Random,
-      }) parseV106(Map<String, dynamic> jsonData) {
-        validateV106(jsonData);
-        final settings =
-            jsonData['settings'] as Map<String, dynamic>? ?? const {};
-        final defaultCount = settings['generation_count'] as int? ?? 0;
-        final defaultInterval = settings['generation_interval'] as int? ?? 2;
-        final defaultLock =
-            settings['lock_to_all_combinations'] as bool? ?? false;
-        final topSaved =
-            (jsonData['saved_config'] as List<dynamic>? ?? const [])
-                .whereType<Map<String, dynamic>>()
-                .toList();
-
-        final entries = jsonData['prompt_schemes'] as List;
-        final curIdx = (jsonData['current_prompt_scheme'] as int? ?? 0)
-            .clamp(0, entries.length - 1);
-        final schemes = [
-          for (final (i, raw) in entries.indexed)
-            parseFrozenProfile(
-              i == curIdx ? jsonData : raw as Map<String, dynamic>,
-              fallbackCount: defaultCount,
-              fallbackInterval: defaultInterval,
-              fallbackLock: defaultLock,
-              fallbackNegativeFromParam: true,
-              fallbackSaved: topSaved,
-            ),
-        ];
-        final mode = jsonData['prompt_mode'] == 'fixed'
-            ? PromptMode.fixed
-            : (jsonData['prompt_mode'] == 'random'
-                ? PromptMode.random
-                : (jsonData['use_override_prompt'] == true
-                    ? PromptMode.fixed
-                    : PromptMode.random));
-        final fixedRaw = jsonData['fixed_profile'] as Map<String, dynamic>?;
-        final active = mode == PromptMode.fixed && fixedRaw != null
-            ? parseFrozenProfile(
-                fixedRaw,
-                fallbackCount: 0,
-                fallbackInterval: 2,
-                fallbackLock: false,
-                fallbackNegativeFromParam: false,
-              )
-            : schemes[curIdx];
-        final savedForExpand = active['saved'] as List<Map<String, dynamic>>;
-        final activeChars = (active['characters'] as List<Map<String, dynamic>>)
-            .where((c) => c['enabled'] != false)
-            .toList();
-        return (
-          mode: mode,
-          activePrompt: joinFrozenPrompt(
-              active['prompt'] as Map<String, dynamic>, savedForExpand),
-          activeNegative: joinFrozenPrompt(
-              active['negative'] as Map<String, dynamic>, savedForExpand),
-          activeCharPrompts: [
-            for (final c in activeChars)
-              joinFrozenPrompt(
-                c['positivePromptConfig'] as Map<String, dynamic>?,
-                savedForExpand,
-              ),
-          ],
-          activeCharUcs: [
-            for (final c in activeChars)
-              joinFrozenPrompt(
-                c['negativePromptConfig'] as Map<String, dynamic>?,
-                savedForExpand,
-              ),
-          ],
-          steps: active['steps'] as int,
-          count: active['count'] as int,
-          interval: active['interval'] as int,
-          charCount: (active['characters'] as List).length,
-          scheme0Random: joinFrozenPrompt(
-            schemes[0]['prompt'] as Map<String, dynamic>,
-            schemes[0]['saved'] as List<Map<String, dynamic>>,
-            customSeqIndex: Map<Object, int>.identity(),
-            customSeqRepeat: Map<Object, int>.identity(),
-          ),
-          scheme1Random: joinFrozenPrompt(
-            schemes[1]['prompt'] as Map<String, dynamic>,
-            schemes[1]['saved'] as List<Map<String, dynamic>>,
-            customSeqIndex: Map<Object, int>.identity(),
-            customSeqRepeat: Map<Object, int>.identity(),
-          ),
-        );
-      }
-
       // 1. Export while schemeRandom active (A_RANDOM)
       final c1 = _fiveTargetConfig();
       final d1 = jsonDecode(jsonEncode(c1.toJson())) as Map<String, dynamic>;
-      final v1 = parseV106(d1);
+      final doc1 = _FrozenV106Document.parse(d1);
+      final v1 = doc1.generate();
       expect(v1.mode, PromptMode.random);
       expect(v1.activePrompt, 'A_RANDOM');
       expect(v1.steps, 11);
       expect(v1.count, 3);
       expect(v1.interval, 1);
       expect(v1.charCount, 1);
-      expect(v1.scheme0Random, 'A_RANDOM');
-      expect(v1.scheme1Random, 'B_RANDOM');
+      expect(doc1.generateSchemeRandom(0), 'A_RANDOM');
+      expect(doc1.generateSchemeRandom(1), 'B_RANDOM');
 
       // 2. Export while schemeFixed active (B_FIXED) — v1.06 must see B_FIXED, not IMPORTED!
       final c2 = _fiveTargetConfig()..selectPromptScheme(1); // B_FIXED
       final d2 = jsonDecode(jsonEncode(c2.toJson())) as Map<String, dynamic>;
-      final v2 = parseV106(d2);
+      final doc2 = _FrozenV106Document.parse(d2);
+      final v2 = doc2.generate();
       expect(v2.mode, PromptMode.fixed);
       expect(v2.activePrompt, 'B_FIXED');
       expect(v2.activeNegative, 'B_FIXED_NEG');
@@ -1670,8 +1366,8 @@ void main() {
       expect(v2.count, 6);
       expect(v2.interval, 7);
       expect(v2.charCount, 2);
-      expect(v2.scheme0Random, 'A_RANDOM');
-      expect(v2.scheme1Random, 'B_RANDOM');
+      expect(doc2.generateSchemeRandom(0), 'A_RANDOM');
+      expect(doc2.generateSchemeRandom(1), 'B_RANDOM');
 
       // 3. Export while importedFixed active (IMPORTED) even when legacy saved_config contains `__tmpl__`.
       final legacyTmpl = _prompt('SHOULD_NOT_EXPAND', comment: 'tmpl');
@@ -1699,7 +1395,7 @@ void main() {
         (d3['imported_fixed_profile'] as Map<String, dynamic>)['saved_config'],
         hasLength(1),
       );
-      final v3 = parseV106(d3);
+      final v3 = _FrozenV106Document.parse(d3).generate();
       final vNextPayload = GeneratePayloadUseCase(payloadConfig: c3)().payload;
       expect(v3.mode, PromptMode.fixed);
       expect(v3.activePrompt, '__tmpl__');
@@ -1725,10 +1421,14 @@ void main() {
               as Map<String, dynamic>)['saved_config'] =
           (withLeakedSaved['imported_fixed_profile']
               as Map<String, dynamic>)['saved_config'];
-      expect(parseV106(withLeakedSaved).activePrompt, 'SHOULD_NOT_EXPAND');
+      expect(
+        _FrozenV106Document.parse(withLeakedSaved).generate().activePrompt,
+        'SHOULD_NOT_EXPAND',
+      );
 
-      // Frozen single_sequential advances across consecutive calls, and a
-      // fixed_profile missing negative_prompt_config defaults to empty '' like f299595.
+      // R3-m02: Parse the exported document ONCE into stateful _FrozenV106Profile /
+      // _FrozenV106PromptNode instances and call generate() repeatedly so
+      // per-instance single_sequential cursor state advances naturally.
       final seqExport =
           jsonDecode(jsonEncode(c1.toJson())) as Map<String, dynamic>;
       seqExport['prompt_config'] = PromptConfig(
@@ -1737,14 +1437,20 @@ void main() {
         strs: ['# comment ignored', 'SEQ1', 'SEQ2'],
         prompts: [],
       ).toJson();
-      expect(parseV106(seqExport).activePrompt, 'SEQ1');
-      expect(parseV106(seqExport).activePrompt, 'SEQ2');
+      final frozenSeq = _FrozenV106Document.parse(seqExport);
+      expect(frozenSeq.generate().activePrompt, 'SEQ1');
+      expect(frozenSeq.generate().activePrompt, 'SEQ2');
+      expect(frozenSeq.generate().activePrompt, 'SEQ1');
+
       final missingNegFixed =
           jsonDecode(jsonEncode(d2)) as Map<String, dynamic>;
       (missingNegFixed['fixed_profile'] as Map<String, dynamic>)
         ..remove('negative_prompt_config')
         ..['param_config']['negative_prompt'] = 'SHOULD_NOT_FALLBACK';
-      expect(parseV106(missingNegFixed).activeNegative, '');
+      expect(
+        _FrozenV106Document.parse(missingNegFixed).generate().activeNegative,
+        '',
+      );
 
       // 4. schemeFixed with legacy saved_config on scheme.fixedProfile also matches v1.06 fixed output.
       final c4 = _fiveTargetConfig()..setPromptSchemeMode(0, PromptMode.fixed);
@@ -1765,7 +1471,7 @@ void main() {
         (d4['fixed_profile'] as Map<String, dynamic>)['saved_config'],
         isNull,
       );
-      final v4 = parseV106(d4);
+      final v4 = _FrozenV106Document.parse(d4).generate();
       final v4NextPayload = GeneratePayloadUseCase(payloadConfig: c4)().payload;
       expect(v4.activePrompt, '__tmpl__');
       expect(v4.activeNegative, '__tmpl__');
@@ -2986,20 +2692,39 @@ void main() {
         navigation: nav,
       );
       addTearDown(dropVm.dispose);
-      final pngBytes = Uint8List.fromList(
-        img.encodePng(img.Image(width: 8, height: 8)),
+      final sourceImage = img.Image(width: 8, height: 8, numChannels: 4);
+      img.fill(sourceImage, color: img.ColorRgba8(40, 80, 120, 255));
+      sourceImage.addTextData({
+        'Software': 'NovelAI',
+        'Source': 'NovelAI Diffusion V4.5 4BDE2A90',
+        'Description': 'DIALOG_IMPORTED',
+        'Comment': jsonEncode({
+          'prompt': 'DIALOG_IMPORTED',
+          'steps': 36,
+          'uc': 'DIALOG_UC',
+          'sampler': 'k_euler_ancestral',
+          'width': 832,
+          'height': 1216,
+        }),
+      });
+      final pngBytes = Uint8List.fromList(img.encodePng(sourceImage));
+      final extracted = await tester.runAsync(
+        () => ImageImportCandidate.fromImageBytes(
+          bytes: pngBytes,
+          fileName: 'ui_import.png',
+          extractMetadata: ImageService().extractMetadataFromBytesInBackground,
+        ),
       );
+      expect(extracted, isNotNull);
+      expect(extracted!.prompt, 'DIALOG_IMPORTED');
+      expect(extracted.model, 'nai-diffusion-4-5-full');
+      expect(extracted.metadata?['steps'], 36);
+      expect(extracted.metadata?['uc'], 'DIALOG_UC');
       final hostContext = tester.element(find.byType(ConfigPageView));
       unawaited(
         showImageImportDialog(
           hostContext,
-          candidate: ImageImportCandidate(
-            bytes: pngBytes,
-            fileName: 'ui_import.png',
-            metadata: const {'steps': 36, 'uc': 'DIALOG_UC'},
-            prompt: 'DIALOG_IMPORTED',
-            model: 'nai-diffusion-4-5-full',
-          ),
+          candidate: extracted,
           viewmodel: dropVm,
         ),
       );
@@ -3748,5 +3473,371 @@ class _RecordingConfigService extends ConfigService {
   @override
   Future<void> saveConfig(Map<String, dynamic> jsonData) async {
     saveCount++;
+  }
+}
+
+/// Standalone stateful frozen v1.06 model copied from forge-main@f299595 without
+/// calling any current PayloadConfig/GenerationProfile/PromptConfig classes.
+class _FrozenV106PromptNode {
+  _FrozenV106PromptNode.fromJson(Map<String, dynamic>? json)
+      : enabled = json != null && json['enabled'] != false,
+        comment = json?['comment'] as String? ?? '',
+        type = json?['type'] as String? ?? 'str',
+        selectionMethod = json?['selectionMethod'] as String? ?? 'all',
+        shuffled = json?['shuffled'] == true,
+        numLimit = max(1, (json?['num'] as num?)?.toInt() ?? 1),
+        prob = (json?['prob'] as num?)?.toDouble() ?? 0.0,
+        randomBracketsUpper =
+            (json?['randomBracketsUpper'] as num?)?.toInt() ?? 0,
+        randomBracketsLower =
+            (json?['randomBracketsLower'] as num?)?.toInt() ?? 0,
+        strs = List<String>.from(
+          (json?['strs'] as List<dynamic>? ?? const []).whereType<String>(),
+        ),
+        prompts = [
+          for (final child in (json?['prompts'] as List<dynamic>? ?? const [])
+              .whereType<Map<String, dynamic>>())
+            _FrozenV106PromptNode.fromJson(child),
+        ];
+
+  static final RegExp _refPattern = RegExp(
+    r'__([\p{L}0-9_\-（）().\u4e00-\u9fff\uff00-\uffef]+?)__',
+    unicode: true,
+  );
+
+  final bool enabled;
+  final String comment;
+  final String type;
+  final String selectionMethod;
+  final bool shuffled;
+  final int numLimit;
+  final double prob;
+  final int randomBracketsUpper;
+  final int randomBracketsLower;
+  final List<String> strs;
+  final List<_FrozenV106PromptNode> prompts;
+  int _sequentialIndex = 0;
+  int _sequentialRepeat = 0;
+
+  static String? _entryText(String entry) {
+    final promptLines = entry
+        .split(RegExp(r'\r?\n'))
+        .where((line) => !line.trimLeft().startsWith('#'))
+        .toList(growable: false);
+    if (!promptLines.any((line) => line.trim().isNotEmpty)) return null;
+    return promptLines.join('\n');
+  }
+
+  String _addBrackets(String s, Random rng) {
+    var n = randomBracketsLower +
+        rng.nextInt(randomBracketsUpper - randomBracketsLower + 1);
+    final left = n < 0 ? '[' : '{';
+    final right = n < 0 ? ']' : '}';
+    n = n.abs();
+    return '${left * n}$s${right * n}';
+  }
+
+  String _expandRefs(
+    String text,
+    List<_FrozenV106PromptNode> savedTemplates,
+    Random rng,
+  ) {
+    return text.replaceAllMapped(_refPattern, (m) {
+      for (final template in savedTemplates) {
+        if (template.comment == m[1]) {
+          return template.generate(const [], rng: rng);
+        }
+      }
+      return m[0]!;
+    });
+  }
+
+  String generate(
+    List<_FrozenV106PromptNode> savedTemplates, {
+    Random? rng,
+  }) {
+    if (!enabled) return '';
+    final random = rng ?? Random(0);
+    final candidates = <dynamic>[
+      if (type == 'str')
+        for (final s in strs)
+          if (_entryText(s) case final String usable)
+            usable
+          else if (type == 'config')
+            for (final child in prompts)
+              if (child.enabled) child,
+    ];
+    List<dynamic> chosen;
+    switch (selectionMethod) {
+      case 'single':
+        chosen = candidates.isEmpty
+            ? const []
+            : [candidates[random.nextInt(candidates.length)]];
+      case 'all':
+        chosen = List<dynamic>.from(candidates);
+      case 'multiple_prob':
+        chosen = [
+          for (final item in candidates)
+            if (random.nextDouble() < prob) item,
+        ];
+      case 'multiple_num':
+        chosen = List<dynamic>.from(candidates)..shuffle(random);
+        chosen = chosen.take(numLimit).toList();
+      case 'single_sequential':
+        if (candidates.isEmpty) {
+          chosen = const [];
+          break;
+        }
+        if (_sequentialIndex >= candidates.length) {
+          _sequentialIndex = 0;
+          _sequentialRepeat = 0;
+        }
+        chosen = [candidates[_sequentialIndex]];
+        _sequentialRepeat++;
+        if (_sequentialRepeat >= numLimit) {
+          _sequentialIndex = (_sequentialIndex + 1) % candidates.length;
+          _sequentialRepeat = 0;
+        }
+      default:
+        chosen = List<dynamic>.from(candidates);
+    }
+    if (shuffled) chosen.shuffle(random);
+    if (type == 'str') {
+      return chosen
+          .map((entry) => _addBrackets(
+                _expandRefs(entry as String, savedTemplates, random),
+                random,
+              ))
+          .join(', ');
+    }
+    if (type == 'config') {
+      return chosen
+          .map((child) => (child as _FrozenV106PromptNode)
+              .generate(savedTemplates, rng: random))
+          .where((text) => text.isNotEmpty)
+          .join(', ');
+    }
+    throw UnimplementedError('Unknown frozen prompt type: $type');
+  }
+}
+
+class _FrozenV106Character {
+  _FrozenV106Character.fromJson(Map<String, dynamic> json)
+      : enabled = json['enabled'] != false,
+        positive = _FrozenV106PromptNode.fromJson(
+            json['positivePromptConfig'] as Map<String, dynamic>?),
+        negative = _FrozenV106PromptNode.fromJson(
+            json['negativePromptConfig'] as Map<String, dynamic>?);
+
+  final bool enabled;
+  final _FrozenV106PromptNode positive;
+  final _FrozenV106PromptNode negative;
+}
+
+class _FrozenV106Profile {
+  factory _FrozenV106Profile.fromJson(
+    Map<String, dynamic> src, {
+    required int fallbackCount,
+    required int fallbackInterval,
+    required bool fallbackLock,
+    required bool fallbackNegativeFromParam,
+    List<_FrozenV106PromptNode>? fallbackSaved,
+  }) {
+    final rawSaved = src['saved_config'] as List<dynamic>?;
+    final saved = rawSaved == null
+        ? (fallbackSaved ?? const <_FrozenV106PromptNode>[])
+        : [
+            for (final item in rawSaved.whereType<Map<String, dynamic>>())
+              _FrozenV106PromptNode.fromJson(item),
+          ];
+    final paramMap = src['param_config'] as Map<String, dynamic>? ?? const {};
+    final negMap = src['negative_prompt_config'] as Map<String, dynamic>?;
+    final effectiveNegMap = negMap ??
+        <String, dynamic>{
+          'selectionMethod': 'all',
+          'shuffled': false,
+          'comment': '负面内容',
+          'strs': [
+            if (fallbackNegativeFromParam &&
+                (paramMap['negative_prompt'] as String? ?? '')
+                    .trim()
+                    .isNotEmpty)
+              paramMap['negative_prompt'] as String,
+          ],
+          'prompts': const <dynamic>[],
+        };
+    return _FrozenV106Profile._(
+      prompt: _FrozenV106PromptNode.fromJson(
+          src['prompt_config'] as Map<String, dynamic>?),
+      negative: _FrozenV106PromptNode.fromJson(effectiveNegMap),
+      characters: [
+        for (final raw
+            in (src['character_config'] as List<dynamic>? ?? const [])
+                .whereType<Map<String, dynamic>>())
+          _FrozenV106Character.fromJson(raw),
+      ],
+      saved: saved,
+      steps: (paramMap['steps'] as num?)?.toInt() ?? 28,
+      count: src['generation_count'] as int? ?? fallbackCount,
+      interval: src['generation_interval'] as int? ?? fallbackInterval,
+      lock: src['lock_to_all_combinations'] as bool? ?? fallbackLock,
+    );
+  }
+
+  _FrozenV106Profile._({
+    required this.prompt,
+    required this.negative,
+    required this.characters,
+    required this.saved,
+    required this.steps,
+    required this.count,
+    required this.interval,
+    required this.lock,
+  });
+
+  final _FrozenV106PromptNode prompt;
+  final _FrozenV106PromptNode negative;
+  final List<_FrozenV106Character> characters;
+  final List<_FrozenV106PromptNode> saved;
+  final int steps;
+  final int count;
+  final int interval;
+  final bool lock;
+
+  ({
+    String promptText,
+    String negativeText,
+    List<String> charPrompts,
+    List<String> charUcs,
+  }) generate() {
+    final activeChars =
+        characters.where((c) => c.enabled).toList(growable: false);
+    return (
+      promptText: prompt.generate(saved),
+      negativeText: negative.generate(saved),
+      charPrompts: [
+        for (final c in activeChars) c.positive.generate(saved),
+      ],
+      charUcs: [
+        for (final c in activeChars) c.negative.generate(saved),
+      ],
+    );
+  }
+}
+
+class _FrozenV106Document {
+  _FrozenV106Document._({
+    required this.mode,
+    required this.active,
+    required this.schemes,
+  });
+
+  factory _FrozenV106Document.parse(Map<String, dynamic> jsonData) {
+    for (final key in [
+      'prompt_config',
+      'negative_prompt_config',
+      'param_config',
+      'settings',
+      'fixed_profile',
+      'i2i_request_size',
+    ]) {
+      final v = jsonData[key];
+      if (key == 'prompt_config' && v is! Map<String, dynamic>) {
+        throw const FormatException('prompt_config');
+      }
+      if (v != null && v is! Map<String, dynamic>) {
+        throw FormatException(key);
+      }
+    }
+    final rawSchemes = jsonData['prompt_schemes'];
+    if (rawSchemes is! List || rawSchemes.isEmpty) {
+      throw const FormatException('prompt_schemes');
+    }
+    final curIdx = jsonData['current_prompt_scheme'] ?? 0;
+    if (curIdx is! int || curIdx < 0 || curIdx >= rawSchemes.length) {
+      throw const FormatException('current_prompt_scheme');
+    }
+    for (final (i, s) in rawSchemes.indexed) {
+      if (s is! Map<String, dynamic>) throw const FormatException('scheme');
+      if (i != curIdx && s['prompt_config'] is! Map) {
+        throw const FormatException('non-current prompt_config');
+      }
+    }
+
+    final settings = jsonData['settings'] as Map<String, dynamic>? ?? const {};
+    final defaultCount = settings['generation_count'] as int? ?? 0;
+    final defaultInterval = settings['generation_interval'] as int? ?? 2;
+    final defaultLock = settings['lock_to_all_combinations'] as bool? ?? false;
+    final topSaved = [
+      for (final item
+          in (jsonData['saved_config'] as List<dynamic>? ?? const [])
+              .whereType<Map<String, dynamic>>())
+        _FrozenV106PromptNode.fromJson(item),
+    ];
+    final schemes = [
+      for (final (i, raw) in rawSchemes.indexed)
+        _FrozenV106Profile.fromJson(
+          i == curIdx ? jsonData : raw as Map<String, dynamic>,
+          fallbackCount: defaultCount,
+          fallbackInterval: defaultInterval,
+          fallbackLock: defaultLock,
+          fallbackNegativeFromParam: true,
+          fallbackSaved: topSaved,
+        ),
+    ];
+    final mode = jsonData['prompt_mode'] == 'fixed'
+        ? PromptMode.fixed
+        : (jsonData['prompt_mode'] == 'random'
+            ? PromptMode.random
+            : (jsonData['use_override_prompt'] == true
+                ? PromptMode.fixed
+                : PromptMode.random));
+    final fixedRaw = jsonData['fixed_profile'] as Map<String, dynamic>?;
+    final active = mode == PromptMode.fixed && fixedRaw != null
+        ? _FrozenV106Profile.fromJson(
+            fixedRaw,
+            fallbackCount: 0,
+            fallbackInterval: 2,
+            fallbackLock: false,
+            fallbackNegativeFromParam: false,
+          )
+        : schemes[curIdx];
+    return _FrozenV106Document._(
+      mode: mode,
+      active: active,
+      schemes: schemes,
+    );
+  }
+
+  final PromptMode mode;
+  final _FrozenV106Profile active;
+  final List<_FrozenV106Profile> schemes;
+
+  String generateSchemeRandom(int index) =>
+      schemes[index].generate().promptText;
+
+  ({
+    PromptMode mode,
+    String activePrompt,
+    String activeNegative,
+    List<String> activeCharPrompts,
+    List<String> activeCharUcs,
+    int steps,
+    int count,
+    int interval,
+    int charCount,
+  }) generate() {
+    final activeOut = active.generate();
+    return (
+      mode: mode,
+      activePrompt: activeOut.promptText,
+      activeNegative: activeOut.negativeText,
+      activeCharPrompts: activeOut.charPrompts,
+      activeCharUcs: activeOut.charUcs,
+      steps: active.steps,
+      count: active.count,
+      interval: active.interval,
+      charCount: active.characters.length,
+    );
   }
 }
