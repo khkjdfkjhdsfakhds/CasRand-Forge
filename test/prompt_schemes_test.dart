@@ -9,11 +9,15 @@ import 'package:nai_casrand/core/constants/parameters.dart';
 import 'package:nai_casrand/data/models/character_config.dart';
 import 'package:nai_casrand/data/models/command_status.dart';
 import 'package:nai_casrand/data/models/generation_profile.dart';
+import 'package:nai_casrand/data/models/metadata_import_options.dart';
 import 'package:nai_casrand/data/models/navigation_request.dart';
 import 'package:nai_casrand/data/models/param_config.dart';
 import 'package:nai_casrand/data/models/payload_config.dart';
 import 'package:nai_casrand/data/models/prompt_config.dart';
+import 'package:nai_casrand/data/models/prompt_token_snapshot.dart';
+import 'package:nai_casrand/data/models/settings.dart';
 import 'package:nai_casrand/data/services/config_service.dart';
+import 'package:nai_casrand/data/use_cases/generate_payload_use_case.dart';
 import 'package:nai_casrand/ui/config_page/view_models/config_page_viewmodel.dart';
 import 'package:nai_casrand/ui/config_page/widgets/config_page_view.dart';
 import 'package:nai_casrand/ui/core/widgets/medium_effort_notice.dart';
@@ -55,6 +59,142 @@ PayloadConfig _twoSchemes() {
 }
 
 String _text(PromptConfig config) => config.strs.single;
+
+PayloadConfig _fiveTargetConfig() {
+  final aRandom = GenerationProfile(
+    rootPromptConfig: _prompt('A_RANDOM'),
+    negativePromptConfig: _prompt('A_RANDOM_NEG'),
+    characterConfigList: [
+      CharacterConfig.fromEmpty()
+        ..positivePromptConfig = _prompt('A_RANDOM_CHAR'),
+    ],
+    savedPromptConfigList: [_prompt('tmpl_val', comment: 'tmpl')],
+    paramConfig: ParamConfig(
+      model: 'nai-diffusion-5-full',
+      steps: 11,
+      scale: 5.1,
+      randomSeed: false,
+      seed: 101,
+      negativePrompt: 'A_RANDOM_PARAM_NEG',
+    ),
+    generationCount: 3,
+    generationIntervalSec: 1,
+    lockToAllCombinations: true,
+  );
+  final aFixed = GenerationProfile(
+    rootPromptConfig: PayloadConfig.fixedPromptConfig('A_FIXED'),
+    negativePromptConfig:
+        PayloadConfig.fixedPromptConfig('A_FIXED_NEG', negative: true),
+    characterConfigList: [
+      CharacterConfig.fromEmpty()
+        ..positivePromptConfig =
+            PayloadConfig.fixedPromptConfig('A_FIXED_CHAR'),
+    ],
+    savedPromptConfigList: [],
+    paramConfig: ParamConfig(
+      model: 'nai-diffusion-4-5-full',
+      steps: 12,
+      scale: 5.2,
+      randomSeed: false,
+      seed: 102,
+      negativePrompt: 'A_FIXED_NEG',
+    ),
+    generationCount: 4,
+    generationIntervalSec: 2,
+    lockToAllCombinations: false,
+  );
+  final bRandom = GenerationProfile(
+    rootPromptConfig: _prompt('B_RANDOM'),
+    negativePromptConfig: _prompt('B_RANDOM_NEG'),
+    characterConfigList: [],
+    savedPromptConfigList: aRandom.savedPromptConfigList,
+    paramConfig: ParamConfig(
+      model: 'nai-diffusion-5-curated',
+      steps: 21,
+      scale: 6.1,
+      randomSeed: false,
+      seed: 201,
+      negativePrompt: 'B_RANDOM_PARAM_NEG',
+    ),
+    generationCount: 5,
+    generationIntervalSec: 4,
+    lockToAllCombinations: false,
+  );
+  final bFixed = GenerationProfile(
+    rootPromptConfig: PayloadConfig.fixedPromptConfig('B_FIXED'),
+    negativePromptConfig:
+        PayloadConfig.fixedPromptConfig('B_FIXED_NEG', negative: true),
+    characterConfigList: [
+      CharacterConfig.fromEmpty()
+        ..positivePromptConfig =
+            PayloadConfig.fixedPromptConfig('B_FIXED_CHAR1'),
+      CharacterConfig.fromEmpty()
+        ..positivePromptConfig =
+            PayloadConfig.fixedPromptConfig('B_FIXED_CHAR2'),
+    ],
+    savedPromptConfigList: [],
+    paramConfig: ParamConfig(
+      model: 'nai-diffusion-3',
+      steps: 22,
+      scale: 6.2,
+      randomSeed: false,
+      seed: 202,
+      negativePrompt: 'B_FIXED_NEG',
+    ),
+    generationCount: 6,
+    generationIntervalSec: 7,
+    lockToAllCombinations: false,
+  );
+  final imported = GenerationProfile(
+    rootPromptConfig: PayloadConfig.fixedPromptConfig('IMPORTED'),
+    negativePromptConfig:
+        PayloadConfig.fixedPromptConfig('IMPORTED_NEG', negative: true),
+    characterConfigList: [
+      CharacterConfig.fromEmpty()
+        ..positivePromptConfig =
+            PayloadConfig.fixedPromptConfig('IMPORTED_CHAR'),
+    ],
+    savedPromptConfigList: [],
+    paramConfig: ParamConfig(
+      model: 'nai-diffusion-4-full',
+      steps: 31,
+      scale: 7.3,
+      randomSeed: false,
+      seed: 301,
+      negativePrompt: 'IMPORTED_NEG',
+    ),
+    generationCount: 8,
+    generationIntervalSec: 9,
+    lockToAllCombinations: false,
+  );
+  return PayloadConfig(
+    rootPromptConfig: aRandom.rootPromptConfig,
+    negativePromptConfig: aRandom.negativePromptConfig,
+    characterConfigList: aRandom.characterConfigList,
+    savedPromptConfigList: aRandom.savedPromptConfigList,
+    paramConfig: aRandom.paramConfig,
+    settings: Settings.fromJson({}),
+    overridePrompt: '',
+    useOverridePrompt: false,
+    useCharacterPromptWithOverride: false,
+    promptSchemes: [
+      PromptScheme(
+        name: 'A',
+        mode: PromptMode.random,
+        profile: aRandom,
+        fixedProfile: aFixed,
+      ),
+      PromptScheme(
+        name: 'B',
+        mode: PromptMode.fixed,
+        profile: bRandom,
+        fixedProfile: bFixed,
+      ),
+    ],
+    currentPromptSchemeIndex: 0,
+    fixedProfile: imported,
+  );
+}
 
 class _TestAssetLoader extends AssetLoader {
   const _TestAssetLoader(this.translations);
@@ -176,20 +316,29 @@ void main() {
       expect(config.settings.lockToAllCombinations, isFalse);
     });
 
-    test('the fixed profile is not affected by scheme changes', () {
+    test('the imported fixed profile is not affected by scheme changes', () {
       final config = _twoSchemes();
-      config.switchPromptMode();
+      config.activateImportedFixedProfile();
       expect(config.promptMode, PromptMode.fixed);
-      final fixed = config.activeProfile;
+      expect(config.generationTarget, GenerationTarget.importedFixed);
+      final imported = config.activeProfile;
+      expect(identical(imported, config.fixedProfile), isTrue);
 
       config.selectPromptScheme(0);
-      expect(identical(config.activeProfile, fixed), isTrue);
-      expect(config.promptMode, PromptMode.fixed);
+      expect(config.generationTarget, GenerationTarget.schemeRandom);
+      expect(identical(config.fixedProfile, imported), isTrue);
+
+      config.switchPromptMode();
+      expect(config.generationTarget, GenerationTarget.schemeFixed);
+      expect(
+          identical(config.activeProfile, config.promptSchemes[0].fixedProfile),
+          isTrue);
+      expect(identical(config.fixedProfile, imported), isTrue);
 
       final fixedSaved = config.fixedProfile.savedPromptConfigList;
       config.switchPromptMode();
       expect(
-        identical(config.savedPromptConfigList, fixedSaved),
+        identical(config.sharedSavedPromptConfigList, fixedSaved),
         isFalse,
       );
     });
@@ -283,6 +432,538 @@ void main() {
         expect(next(scheme.profile), 'a');
       }
     });
+
+    test(
+        'PromptScheme owns independent fixedProfile initialized without rolling random negative trees',
+        () {
+      final source = GenerationProfile(
+        rootPromptConfig: _prompt('random root'),
+        negativePromptConfig: PromptConfig(
+          selectionMethod: 'single_sequential',
+          shuffled: false,
+          strs: ['neg-seq-1', 'neg-seq-2'],
+          prompts: [],
+        ),
+        characterConfigList: [CharacterConfig.fromEmpty()],
+        savedPromptConfigList: [_prompt('tmpl', comment: 'tmpl')],
+        paramConfig: ParamConfig(
+          model: 'nai-diffusion-4-5-full',
+          steps: 33,
+          negativePrompt: 'direct-param-neg',
+        ),
+        generationCount: 9,
+        generationIntervalSec: 5,
+        lockToAllCombinations: true,
+      );
+
+      final scheme = PromptScheme(name: 'A', profile: source);
+
+      expect(scheme.mode, PromptMode.random);
+      expect(scheme.activeProfile, same(source));
+      expect(scheme.fixedProfile.rootPromptConfig.strs, isEmpty);
+      expect(
+          scheme.fixedProfile.negativePromptConfig.strs, ['direct-param-neg']);
+      expect(scheme.fixedProfile.characterConfigList, isEmpty);
+      expect(scheme.fixedProfile.savedPromptConfigList, isEmpty);
+      expect(scheme.fixedProfile.paramConfig.steps, 33);
+      expect(scheme.fixedProfile.paramConfig.model, 'nai-diffusion-4-5-full');
+      expect(scheme.fixedProfile.generationCount, 1);
+      expect(scheme.fixedProfile.generationIntervalSec, 5);
+      expect(scheme.fixedProfile.lockToAllCombinations, isFalse);
+      // Random negative sequence must not be advanced or consumed.
+      expect(
+        source.negativePromptConfig
+            .getPrmpts(savedConfigs: const []).toPrompt(),
+        'neg-seq-1',
+      );
+
+      scheme.fixedProfile.paramConfig.steps = 12;
+      expect(source.paramConfig.steps, 33);
+
+      scheme.mode = PromptMode.fixed;
+      expect(scheme.activeProfile, same(scheme.fixedProfile));
+
+      final emptyNegSource = GenerationProfile.fromJson(source.toJson())
+        ..paramConfig.negativePrompt = '   ';
+      final emptyNegScheme = PromptScheme(name: 'B', profile: emptyNegSource);
+      expect(emptyNegScheme.fixedProfile.negativePromptConfig.strs, isEmpty);
+
+      final currentJson = scheme.toJson(current: true);
+      expect(currentJson['name'], 'A');
+      expect(currentJson['mode'], 'fixed');
+      expect(currentJson.containsKey('prompt_config'), isFalse);
+      expect(currentJson['fixed_profile'], isA<Map<String, dynamic>>());
+      expect(
+        (currentJson['fixed_profile'] as Map).containsKey('saved_config'),
+        isFalse,
+      );
+      expect(currentJson['fixed_profile']['param_config']['steps'], 12);
+
+      final nonCurrentJson = scheme.toJson(current: false);
+      expect(nonCurrentJson['name'], 'A');
+      expect(nonCurrentJson['mode'], 'fixed');
+      expect(nonCurrentJson['prompt_config']['strs'], ['random root']);
+      expect(nonCurrentJson.containsKey('saved_config'), isFalse);
+      expect(nonCurrentJson['fixed_profile']['param_config']['steps'], 12);
+    });
+
+    test(
+        'three generation targets transition cleanly across all mutators without corrupting inactive states',
+        () {
+      final config = _fiveTargetConfig();
+      var notified = 0;
+      config.addListener(() => notified++);
+
+      // Initial state: scheme A random (A_RANDOM).
+      expect(config.generationTarget, GenerationTarget.schemeRandom);
+      expect(config.promptMode, PromptMode.random);
+      expect(config.usingImportedFixedProfile, isFalse);
+      expect(_text(config.rootPromptConfig), 'A_RANDOM');
+      expect(config.settings.generationCount, 3);
+      expect(config.settings.generationIntervalSec, 1);
+      expect(config.settings.lockToAllCombinations, isTrue);
+
+      // Toggling inactive scheme B's mode does not switch target or alter settings.
+      config.setPromptSchemeMode(1, PromptMode.random);
+      expect(notified, 1);
+      expect(config.generationTarget, GenerationTarget.schemeRandom);
+      expect(config.currentPromptSchemeIndex, 0);
+      expect(config.promptSchemes[1].mode, PromptMode.random);
+      expect(config.settings.generationCount, 3);
+      expect(config.settings.lockToAllCombinations, isTrue);
+
+      // Restore B to fixed, then activate scheme A's fixed side (A_FIXED).
+      config.setPromptSchemeMode(1, PromptMode.fixed);
+      notified = 0;
+      config.setPromptSchemeMode(0, PromptMode.fixed);
+      expect(notified, 1);
+      expect(config.generationTarget, GenerationTarget.schemeFixed);
+      expect(config.promptMode, PromptMode.fixed);
+      expect(_text(config.rootPromptConfig), 'A_FIXED');
+      expect(config.paramConfig.steps, 12);
+      expect(config.settings.generationCount, 4);
+      expect(config.settings.generationIntervalSec, 2);
+      expect(config.settings.lockToAllCombinations, isFalse);
+
+      // Switching from scheme A (fixed) to scheme B (fixed) updates settings and notifies.
+      notified = 0;
+      config.selectPromptScheme(1);
+      expect(notified, 1);
+      expect(config.generationTarget, GenerationTarget.schemeFixed);
+      expect(config.promptMode, PromptMode.fixed);
+      expect(_text(config.rootPromptConfig), 'B_FIXED');
+      expect(config.paramConfig.steps, 22);
+      expect(config.settings.generationCount, 6);
+      expect(config.settings.generationIntervalSec, 7);
+
+      // Activate imported fixed area (IMPORTED) while remembering scheme B.
+      notified = 0;
+      config.activateImportedFixedProfile();
+      expect(notified, 1);
+      expect(config.generationTarget, GenerationTarget.importedFixed);
+      expect(config.usingImportedFixedProfile, isTrue);
+      expect(config.promptMode, PromptMode.fixed);
+      expect(config.currentPromptSchemeIndex, 1);
+      expect(_text(config.rootPromptConfig), 'IMPORTED');
+      expect(config.paramConfig.steps, 31);
+      expect(config.settings.generationCount, 8);
+      expect(config.settings.generationIntervalSec, 9);
+
+      // Calling activateImportedFixedProfile again is a strict no-op.
+      config.activateImportedFixedProfile();
+      expect(notified, 1);
+
+      // setPromptSchemeMode on importedFixed updates remembered scheme's mode only; stays importedFixed.
+      config.setPromptSchemeMode(1, PromptMode.random);
+      expect(notified, 2);
+      expect(config.generationTarget, GenerationTarget.importedFixed);
+      expect(config.promptSchemes[1].mode, PromptMode.random);
+      expect(config.settings.generationCount, 8);
+
+      // Restore B to fixed, then selectPromptScheme(1) (EVEN though index==1) leaves importedFixed -> B_FIXED!
+      config.setPromptSchemeMode(1, PromptMode.fixed);
+      notified = 0;
+      config.selectPromptScheme(1);
+      expect(notified, 1);
+      expect(config.generationTarget, GenerationTarget.schemeFixed);
+      expect(config.usingImportedFixedProfile, isFalse);
+      expect(_text(config.rootPromptConfig), 'B_FIXED');
+      expect(config.settings.generationCount, 6);
+
+      // switchPromptMode from schemeFixed -> schemeRandom on B; from schemeRandom -> schemeFixed on B.
+      config.switchPromptMode();
+      expect(config.generationTarget, GenerationTarget.schemeRandom);
+      expect(_text(config.rootPromptConfig), 'B_RANDOM');
+      expect(config.settings.generationCount, 5);
+      config.switchPromptMode();
+      expect(config.generationTarget, GenerationTarget.schemeFixed);
+      expect(_text(config.rootPromptConfig), 'B_FIXED');
+
+      // switchPromptMode from importedFixed returns to remembered scheme (B) in random mode without changing A's mode.
+      config.setPromptSchemeMode(0, PromptMode.fixed);
+      config.activateImportedFixedProfile();
+      config.switchPromptMode();
+      expect(config.generationTarget, GenerationTarget.schemeRandom);
+      expect(config.currentPromptSchemeIndex, 1);
+      expect(config.promptSchemes[1].mode, PromptMode.random);
+      expect(config.promptSchemes[0].mode, PromptMode.fixed);
+      expect(_text(config.rootPromptConfig), 'B_RANDOM');
+      expect(config.settings.generationCount, 5);
+    });
+
+    test(
+        'createPromptSchemeFromCurrent, saveImportedFixedAsScheme, deletePromptScheme, and resetSequentialState handle dual-mode profiles cleanly',
+        () {
+      final config = _fiveTargetConfig();
+      // Make scheme B (index 1, mode: fixed) current, then create from current while on importedFixed.
+      config.selectPromptScheme(1);
+      config.activateImportedFixedProfile();
+      config.createPromptSchemeFromCurrent('B_COPY', activate: false);
+
+      expect(config.generationTarget, GenerationTarget.importedFixed);
+      expect(config.promptSchemes.last.name, 'B_COPY');
+      expect(config.promptSchemes.last.mode, PromptMode.fixed);
+      expect(_text(config.promptSchemes.last.profile.rootPromptConfig),
+          'B_RANDOM');
+      expect(_text(config.promptSchemes.last.fixedProfile.rootPromptConfig),
+          'B_FIXED');
+      expect(config.promptSchemes.last.fixedProfile.paramConfig.steps, 22);
+      expect(
+        identical(
+          config.promptSchemes.last.profile.savedPromptConfigList,
+          config.sharedSavedPromptConfigList,
+        ),
+        isTrue,
+      );
+      expect(config.promptSchemes.last.fixedProfile.savedPromptConfigList,
+          isEmpty);
+
+      // Mutating copy does not mutate source scheme B.
+      config.promptSchemes.last.fixedProfile.rootPromptConfig =
+          PayloadConfig.fixedPromptConfig('MODIFIED');
+      expect(_text(config.promptSchemes[1].fixedProfile.rootPromptConfig),
+          'B_FIXED');
+
+      // saveImportedFixedAsScheme preserves imported fixed and creates clean random sharing templates.
+      config.saveImportedFixedAsScheme('FROM_IMPORTED');
+      expect(config.generationTarget, GenerationTarget.importedFixed);
+      final savedScheme = config.promptSchemes.last;
+      expect(savedScheme.name, 'FROM_IMPORTED');
+      expect(savedScheme.mode, PromptMode.fixed);
+      expect(_text(savedScheme.fixedProfile.rootPromptConfig), 'IMPORTED');
+      expect(
+          _text(savedScheme.fixedProfile.negativePromptConfig), 'IMPORTED_NEG');
+      expect(savedScheme.fixedProfile.characterConfigList, hasLength(1));
+      expect(savedScheme.fixedProfile.paramConfig.steps, 31);
+      expect(savedScheme.fixedProfile.generationCount, 8);
+      expect(savedScheme.fixedProfile.generationIntervalSec, 9);
+      expect(savedScheme.profile.rootPromptConfig.strs, isEmpty);
+      expect(savedScheme.profile.negativePromptConfig.strs, ['IMPORTED_NEG']);
+      expect(savedScheme.profile.characterConfigList, isEmpty);
+      expect(
+        identical(
+          savedScheme.profile.savedPromptConfigList,
+          config.sharedSavedPromptConfigList,
+        ),
+        isTrue,
+      );
+      expect(savedScheme.profile.paramConfig.steps, 31);
+      expect(savedScheme.profile.generationCount, 8);
+      expect(savedScheme.profile.generationIntervalSec, 9);
+      expect(savedScheme.profile.lockToAllCombinations, isFalse);
+
+      // Deleting non-active schemes while on importedFixed keeps importedFixed settings untouched.
+      config.deletePromptScheme(3);
+      config.deletePromptScheme(2);
+      config.deletePromptScheme(0);
+      expect(config.promptSchemes.map((s) => s.name), ['B']);
+      expect(config.currentPromptSchemeIndex, 0);
+      expect(config.generationTarget, GenerationTarget.importedFixed);
+      expect(config.settings.generationCount, 8);
+      expect(() => config.deletePromptScheme(0), throwsStateError);
+
+      // resetSequentialState resets random, per-scheme fixed, AND imported fixed.
+      final resetConfig = _fiveTargetConfig();
+      resetConfig.promptSchemes[0].profile.rootPromptConfig
+        ..selectionMethod = 'single_sequential'
+        ..strs = ['r1', 'r2'];
+      resetConfig.promptSchemes[0].fixedProfile.rootPromptConfig
+        ..selectionMethod = 'single_sequential'
+        ..strs = ['sf1', 'sf2'];
+      resetConfig.fixedProfile.rootPromptConfig
+        ..selectionMethod = 'single_sequential'
+        ..strs = ['if1', 'if2'];
+      expect(
+        resetConfig.promptSchemes[0].profile.rootPromptConfig
+            .getPrmpts(savedConfigs: const []).toPrompt(),
+        'r1',
+      );
+      expect(
+        resetConfig.promptSchemes[0].fixedProfile.rootPromptConfig
+            .getPrmpts(savedConfigs: const []).toPrompt(),
+        'sf1',
+      );
+      expect(
+        resetConfig.fixedProfile.rootPromptConfig
+            .getPrmpts(savedConfigs: const []).toPrompt(),
+        'if1',
+      );
+      resetConfig.resetSequentialState();
+      expect(
+        resetConfig.promptSchemes[0].profile.rootPromptConfig
+            .getPrmpts(savedConfigs: const []).toPrompt(),
+        'r1',
+      );
+      expect(
+        resetConfig.promptSchemes[0].fixedProfile.rootPromptConfig
+            .getPrmpts(savedConfigs: const []).toPrompt(),
+        'sf1',
+      );
+      expect(
+        resetConfig.fixedProfile.rootPromptConfig
+            .getPrmpts(savedConfigs: const []).toPrompt(),
+        'if1',
+      );
+    });
+
+    test(
+        'scheduling authority and fixed compat accessors follow activeProfile without leaking inactive edits',
+        () {
+      final config = _fiveTargetConfig();
+      // Active is schemeRandom (A_RANDOM): count 3, interval 1, lock true.
+      expect(config.lockToAllCombinations, isTrue);
+      expect(config.settings.lockToAllCombinations, isTrue);
+
+      // Shared templates remain accessible from all 3 targets.
+      expect(config.sharedSavedPromptConfigList.single.comment, 'tmpl');
+
+      // Mutating inactive scheme B (both random and fixed) or importedFixed never mutates settings.
+      config.promptSchemes[1].profile.generationCount = 99;
+      config.promptSchemes[1].fixedProfile.generationCount = 88;
+      config.fixedProfile.generationCount = 77;
+      expect(config.generationCount, 3);
+      expect(config.settings.generationCount, 3);
+
+      // Switch to schemeFixed (A_FIXED): lockToAllCombinations is always false in fixed mode,
+      // even if settings had stale true or activeProfile had true.
+      config.promptSchemes[0].fixedProfile.lockToAllCombinations = true;
+      config.setPromptSchemeMode(0, PromptMode.fixed);
+      expect(config.generationTarget, GenerationTarget.schemeFixed);
+      expect(config.lockToAllCombinations, isFalse);
+      expect(config.settings.lockToAllCombinations, isFalse);
+      config.lockToAllCombinations = true;
+      expect(config.lockToAllCombinations, isFalse);
+      expect(config.settings.lockToAllCombinations, isFalse);
+
+      // setNegativePromptFromString, overridePrompt, and useCharacterPromptWithOverride operate on active schemeFixed!
+      config.setNegativePromptFromString('A_FIXED_UPDATED_NEG');
+      expect(config.promptSchemes[0].fixedProfile.negativePromptConfig.strs,
+          ['A_FIXED_UPDATED_NEG']);
+      expect(config.promptSchemes[0].fixedProfile.paramConfig.negativePrompt,
+          'A_FIXED_UPDATED_NEG');
+      expect(config.fixedProfile.negativePromptConfig.strs, ['IMPORTED_NEG']);
+
+      config.overridePrompt = 'A_FIXED_OVERRIDE';
+      expect(config.overridePrompt, 'A_FIXED_OVERRIDE');
+      expect(config.promptSchemes[0].fixedProfile.rootPromptConfig.strs,
+          ['A_FIXED_OVERRIDE']);
+      expect(config.fixedProfile.rootPromptConfig.strs, ['IMPORTED']);
+
+      config.useCharacterPromptWithOverride = false;
+      expect(config.useCharacterPromptWithOverride, isFalse);
+      expect(
+          config
+              .promptSchemes[0].fixedProfile.characterConfigList.single.enabled,
+          isFalse);
+      expect(config.fixedProfile.characterConfigList.single.enabled, isTrue);
+
+      // Shared templates still resolve to randomProfile's list.
+      expect(config.sharedSavedPromptConfigList.single.comment, 'tmpl');
+
+      // Now activate importedFixed and verify compat accessors target importedFixed.
+      config.activateImportedFixedProfile();
+      expect(config.overridePrompt, 'IMPORTED');
+      config.setNegativePromptFromString('IMPORTED_UPDATED_NEG');
+      expect(config.fixedProfile.negativePromptConfig.strs,
+          ['IMPORTED_UPDATED_NEG']);
+      expect(config.promptSchemes[0].fixedProfile.negativePromptConfig.strs,
+          ['A_FIXED_UPDATED_NEG']);
+      expect(config.sharedSavedPromptConfigList.single.comment, 'tmpl');
+    });
+
+    test(
+        'fixed mode never expands __xxx__ templates across schemeFixed, importedFixed, characters, negative, or snapshots while keeping legacy saved lists',
+        () {
+      final config = _fiveTargetConfig();
+      final sharedTmpl = PromptConfig(
+        selectionMethod: 'single_sequential',
+        shuffled: false,
+        comment: 'tmpl',
+        strs: ['exp1', 'exp2', 'exp3'],
+        prompts: [],
+      );
+      config.sharedSavedPromptConfigList
+        ..clear()
+        ..add(sharedTmpl);
+      final legacyFixedTmpl = PromptConfig(
+        selectionMethod: 'single_sequential',
+        shuffled: false,
+        comment: 'legacy_tmpl',
+        strs: ['leg1', 'leg2', 'leg3', 'leg4'],
+        prompts: [],
+      );
+
+      // 1. schemeFixed (A_FIXED)
+      config.setPromptSchemeMode(0, PromptMode.fixed);
+      config.promptSchemes[0].fixedProfile
+        ..rootPromptConfig = PayloadConfig.fixedPromptConfig('__tmpl__')
+        ..negativePromptConfig =
+            PayloadConfig.fixedPromptConfig('__tmpl__', negative: true)
+        ..characterConfigList = [
+          CharacterConfig.fromEmpty()
+            ..enabled = true
+            ..positivePromptConfig = PayloadConfig.fixedPromptConfig('__tmpl__')
+            ..negativePromptConfig =
+                PayloadConfig.fixedPromptConfig('__tmpl__', negative: true),
+        ]
+        ..savedPromptConfigList = [sharedTmpl];
+
+      expect(config.totalCombinationCycle, BigInt.one);
+      final schemeSnapshot = PromptTokenSnapshot.fixed(config)!;
+      expect(schemeSnapshot.positive, ['__tmpl__', '__tmpl__']);
+      expect(schemeSnapshot.negative, ['__tmpl__', '__tmpl__']);
+
+      final schemePayload =
+          GeneratePayloadUseCase(payloadConfig: config)().payload;
+      expect(schemePayload['input'], '__tmpl__');
+      expect(schemePayload['parameters']['negative_prompt'], '__tmpl__');
+      expect(schemePayload['parameters']['characterPrompts'][0]['prompt'],
+          '__tmpl__');
+      expect(
+          schemePayload['parameters']['characterPrompts'][0]['uc'], '__tmpl__');
+
+      // 2. importedFixed with legacy savedPromptConfigList preserved untouched
+      config.activateImportedFixedProfile();
+      config.fixedProfile
+        ..rootPromptConfig =
+            PayloadConfig.fixedPromptConfig('__tmpl__ __legacy_tmpl__')
+        ..negativePromptConfig =
+            PayloadConfig.fixedPromptConfig('__legacy_tmpl__', negative: true)
+        ..characterConfigList = [
+          CharacterConfig.fromEmpty()
+            ..enabled = true
+            ..positivePromptConfig =
+                PayloadConfig.fixedPromptConfig('__legacy_tmpl__')
+            ..negativePromptConfig =
+                PayloadConfig.fixedPromptConfig('__tmpl__', negative: true),
+        ]
+        ..savedPromptConfigList = [legacyFixedTmpl];
+
+      expect(config.totalCombinationCycle, BigInt.one);
+      final importedSnapshot = PromptTokenSnapshot.fixed(config)!;
+      expect(importedSnapshot.positive,
+          ['__tmpl__ __legacy_tmpl__', '__legacy_tmpl__']);
+      expect(importedSnapshot.negative, ['__legacy_tmpl__', '__tmpl__']);
+
+      final importedPayload =
+          GeneratePayloadUseCase(payloadConfig: config)().payload;
+      expect(importedPayload['input'], '__tmpl__ __legacy_tmpl__');
+      expect(
+          importedPayload['parameters']['negative_prompt'], '__legacy_tmpl__');
+      expect(importedPayload['parameters']['characterPrompts'][0]['prompt'],
+          '__legacy_tmpl__');
+      expect(importedPayload['parameters']['characterPrompts'][0]['uc'],
+          '__tmpl__');
+      expect(
+          config.fixedProfile.savedPromptConfigList, [same(legacyFixedTmpl)]);
+
+      // 3. schemeRandom still expands shared templates normally.
+      config.selectPromptScheme(0);
+      config.setPromptSchemeMode(0, PromptMode.random);
+      config.rootPromptConfig = _prompt('__tmpl__');
+      expect(config.totalCombinationCycle, BigInt.from(3));
+      expect(GeneratePayloadUseCase(payloadConfig: config)().payload['input'],
+          'exp1');
+    });
+
+    test(
+        'importedFixedRevision bumps on successful imports and treats zero-loaded imports as strict no-ops',
+        () {
+      final config = _fiveTargetConfig();
+      expect(config.importedFixedRevision, 0);
+      expect(config.toJson().containsKey('imported_fixed_revision'), isFalse);
+
+      // Start from schemeFixed (A_FIXED).
+      config.setPromptSchemeMode(0, PromptMode.fixed);
+      expect(config.generationTarget, GenerationTarget.schemeFixed);
+
+      var notified = 0;
+      config.addListener(() => notified++);
+
+      // Zero-loaded calls must not mutate, switch target, bump revision, or notify.
+      expect(config.loadParamJson(const {'unknown_key': 123}), 0);
+      expect(
+        config.importMetadataSelectively(
+          const {'steps': 28},
+          options: const MetadataImportOptions(
+            prompt: false,
+            undesiredContent: false,
+            characters: false,
+            settings: false,
+            seed: false,
+          ),
+        ),
+        0,
+      );
+      expect(config.importMetadataToFixedProfile(const {}), 0);
+      expect(config.importedFixedRevision, 0);
+      expect(config.generationTarget, GenerationTarget.schemeFixed);
+      expect(notified, 0);
+      expect(_text(config.fixedProfile.rootPromptConfig), 'IMPORTED');
+
+      // loadParamJson with valid field switches to importedFixed and bumps revision.
+      expect(config.loadParamJson(const {'steps': 19}), 1);
+      expect(config.importedFixedRevision, 1);
+      expect(config.generationTarget, GenerationTarget.importedFixed);
+      expect(config.fixedProfile.paramConfig.steps, 19);
+      expect(_text(config.promptSchemes[0].fixedProfile.rootPromptConfig),
+          'A_FIXED');
+      expect(notified, 1);
+
+      // importMetadataSelectively switches back from schemeRandom and bumps revision.
+      config.setPromptSchemeMode(0, PromptMode.random);
+      config.selectPromptScheme(0);
+      expect(config.generationTarget, GenerationTarget.schemeRandom);
+      expect(
+        config.importMetadataSelectively(
+          const {'uc': 'SEL_NEG'},
+          prompt: 'SEL_PROMPT',
+          options: const MetadataImportOptions(
+            prompt: true,
+            undesiredContent: true,
+            characters: false,
+            settings: false,
+            seed: false,
+          ),
+        ),
+        2,
+      );
+      expect(config.importedFixedRevision, 2);
+      expect(config.generationTarget, GenerationTarget.importedFixed);
+      expect(_text(config.fixedProfile.rootPromptConfig), 'SEL_PROMPT');
+
+      // importMetadataToFixedProfile bumps revision again.
+      expect(
+        config.importMetadataToFixedProfile(
+          const {'steps': 25},
+          prompt: 'FULL_PROMPT',
+        ),
+        greaterThan(0),
+      );
+      expect(config.importedFixedRevision, 3);
+      expect(config.generationTarget, GenerationTarget.importedFixed);
+      expect(_text(config.fixedProfile.rootPromptConfig), 'FULL_PROMPT');
+    });
   });
 
   group('persistence', () {
@@ -296,12 +977,23 @@ void main() {
       expect(json['prompt_config']['strs'], ['test positive']);
       expect(json['generation_count'], 2);
       final entries = json['prompt_schemes'] as List;
-      expect(entries[1], {'name': '测试用'});
+      expect(entries[1]['name'], '测试用');
+      expect(entries[1]['mode'], 'random');
+      expect((entries[1] as Map).containsKey('prompt_config'), isFalse);
+      expect(entries[1]['fixed_profile'], isA<Map<String, dynamic>>());
+      expect(
+        (entries[1]['fixed_profile'] as Map).containsKey('saved_config'),
+        isFalse,
+      );
       expect(entries[0]['name'], '方案 1');
+      expect(entries[0]['mode'], 'random');
       expect(entries[0]['prompt_config']['strs'], ['legacy positive']);
       expect(entries[0]['param_config']['steps'], 17);
       expect((entries[0] as Map).containsKey('saved_config'), isFalse);
+      expect(entries[0]['fixed_profile'], isA<Map<String, dynamic>>());
       expect(json['saved_config'], hasLength(1));
+      expect(json['use_imported_fixed'], isFalse);
+      expect(json['imported_fixed_profile'], isA<Map<String, dynamic>>());
     });
 
     void expectBothSchemes(PayloadConfig config) {
@@ -379,6 +1071,535 @@ void main() {
           reason: label,
         );
       }
+    });
+
+    void expectAllFiveProfiles(PayloadConfig config) {
+      expect(config.promptSchemes.map((s) => s.name), ['A', 'B']);
+      expect(
+          _text(config.promptSchemes[0].profile.rootPromptConfig), 'A_RANDOM');
+      expect(config.promptSchemes[0].profile.paramConfig.steps, 11);
+      expect(config.promptSchemes[0].profile.generationCount, 3);
+      expect(config.promptSchemes[0].profile.lockToAllCombinations, isTrue);
+      expect(_text(config.promptSchemes[0].fixedProfile.rootPromptConfig),
+          'A_FIXED');
+      expect(_text(config.promptSchemes[0].fixedProfile.negativePromptConfig),
+          'A_FIXED_NEG');
+      expect(config.promptSchemes[0].fixedProfile.paramConfig.steps, 12);
+      expect(config.promptSchemes[0].fixedProfile.generationCount, 4);
+      expect(config.promptSchemes[0].fixedProfile.generationIntervalSec, 2);
+
+      expect(
+          _text(config.promptSchemes[1].profile.rootPromptConfig), 'B_RANDOM');
+      expect(config.promptSchemes[1].profile.paramConfig.steps, 21);
+      expect(config.promptSchemes[1].profile.generationCount, 5);
+      expect(_text(config.promptSchemes[1].fixedProfile.rootPromptConfig),
+          'B_FIXED');
+      expect(config.promptSchemes[1].fixedProfile.characterConfigList,
+          hasLength(2));
+      expect(config.promptSchemes[1].fixedProfile.paramConfig.steps, 22);
+      expect(config.promptSchemes[1].fixedProfile.generationCount, 6);
+      expect(config.promptSchemes[1].fixedProfile.generationIntervalSec, 7);
+
+      expect(_text(config.fixedProfile.rootPromptConfig), 'IMPORTED');
+      expect(_text(config.fixedProfile.negativePromptConfig), 'IMPORTED_NEG');
+      expect(config.fixedProfile.paramConfig.steps, 31);
+      expect(config.fixedProfile.generationCount, 8);
+      expect(config.fixedProfile.generationIntervalSec, 9);
+    }
+
+    test(
+        'all 5 profiles and all 3 active targets round-trip across fromJson, loadJson, and loadShareableJson',
+        () {
+      for (final target in GenerationTarget.values) {
+        final source = _fiveTargetConfig();
+        switch (target) {
+          case GenerationTarget.schemeRandom:
+            break; // Scheme A random (index 0)
+          case GenerationTarget.schemeFixed:
+            source.setPromptSchemeMode(0, PromptMode.fixed); // A_FIXED
+            break;
+          case GenerationTarget.importedFixed:
+            source
+                .activateImportedFixedProfile(); // IMPORTED while A is random, B is fixed
+            break;
+        }
+        final raw =
+            jsonDecode(jsonEncode(source.toJson())) as Map<String, dynamic>;
+
+        final fromJsonConfig = PayloadConfig.fromJson(raw);
+        expectAllFiveProfiles(fromJsonConfig);
+        expect(fromJsonConfig.generationTarget, target);
+        expect(fromJsonConfig.currentPromptSchemeIndex, 0);
+        expect(fromJsonConfig.promptSchemes[1].mode, PromptMode.fixed);
+
+        final loadJsonConfig = PayloadConfig.fromJson(_legacyJson());
+        final revBefore = loadJsonConfig.importedFixedRevision;
+        loadJsonConfig.loadJson(raw);
+        expectAllFiveProfiles(loadJsonConfig);
+        expect(loadJsonConfig.generationTarget, target);
+        expect(loadJsonConfig.importedFixedRevision, revBefore + 1);
+
+        final shareableRaw = jsonDecode(jsonEncode(source.toShareableJson()))
+            as Map<String, dynamic>;
+        final shareTarget = PayloadConfig.fromJson(_legacyJson())
+          ..settings.updatePrimaryApiKey('pst-keep-me')
+          ..settings.proxy = '127.0.0.1:7897'
+          ..settings.parallelApiEnabled = true;
+        shareTarget.loadShareableJson(shareableRaw);
+        expectAllFiveProfiles(shareTarget);
+        expect(shareTarget.generationTarget, target);
+        expect(shareTarget.settings.apiKey, 'pst-keep-me');
+        expect(shareTarget.settings.proxy, '127.0.0.1:7897');
+        expect(shareTarget.settings.parallelApiEnabled, isTrue);
+      }
+    });
+
+    test(
+        'fromJson and loadJson unify fixed-profile missing defaults and preserve explicit zero',
+        () {
+      Map<String, dynamic> docWithFixed({int? count, int? interval}) {
+        final fixedMap = <String, dynamic>{
+          'prompt_config': PayloadConfig.fixedPromptConfig('IMP').toJson(),
+          'negative_prompt_config':
+              PayloadConfig.fixedPromptConfig('NEG', negative: true).toJson(),
+          'character_config': <dynamic>[],
+          'param_config': ParamConfig().toJson(),
+          if (count != null) 'generation_count': count,
+          if (interval != null) 'generation_interval': interval,
+        };
+        final schemeFixedMap = <String, dynamic>{
+          'prompt_config': PayloadConfig.fixedPromptConfig('SCH_F').toJson(),
+          'negative_prompt_config':
+              PayloadConfig.fixedPromptConfig('SCH_NEG', negative: true)
+                  .toJson(),
+          'character_config': <dynamic>[],
+          'param_config': ParamConfig().toJson(),
+          if (count != null) 'generation_count': count,
+          if (interval != null) 'generation_interval': interval,
+        };
+        return {
+          'prompt_config': _prompt('RAND').toJson(),
+          'negative_prompt_config': _prompt('RAND_NEG').toJson(),
+          'character_config': <dynamic>[],
+          'saved_config': <dynamic>[],
+          'param_config': ParamConfig().toJson(),
+          'settings': {'generation_interval': 6},
+          'use_imported_fixed': false,
+          'current_prompt_scheme': 0,
+          'prompt_schemes': [
+            {
+              'name': '方案 1',
+              'mode': 'random',
+              'fixed_profile': schemeFixedMap,
+            },
+          ],
+          'imported_fixed_profile': fixedMap,
+        };
+      }
+
+      // Missing fields -> count defaults to 1, interval defaults to settings.generationIntervalSec (6).
+      final missingJson = docWithFixed();
+      final missingFromJson = PayloadConfig.fromJson(missingJson);
+      final missingLoadJson = PayloadConfig.fromJson(_legacyJson())
+        ..loadJson(missingJson);
+      for (final c in [missingFromJson, missingLoadJson]) {
+        expect(c.fixedProfile.generationCount, 1);
+        expect(c.fixedProfile.generationIntervalSec, 6);
+        expect(c.fixedProfile.lockToAllCombinations, isFalse);
+        expect(c.promptSchemes[0].fixedProfile.generationCount, 1);
+        expect(c.promptSchemes[0].fixedProfile.generationIntervalSec, 6);
+        expect(c.promptSchemes[0].fixedProfile.lockToAllCombinations, isFalse);
+      }
+
+      // Explicit 0 -> preserved identically in both fromJson and loadJson!
+      final zeroJson = docWithFixed(count: 0, interval: 0);
+      final zeroFromJson = PayloadConfig.fromJson(zeroJson);
+      final zeroLoadJson = PayloadConfig.fromJson(_legacyJson())
+        ..loadJson(zeroJson);
+      for (final c in [zeroFromJson, zeroLoadJson]) {
+        expect(c.fixedProfile.generationCount, 0);
+        expect(c.fixedProfile.generationIntervalSec, 0);
+        expect(c.promptSchemes[0].fixedProfile.generationCount, 0);
+        expect(c.promptSchemes[0].fixedProfile.generationIntervalSec, 0);
+      }
+    });
+
+    test(
+        'vNext deserialization honors use_imported_fixed and scheme mode while v1.06 migrates cleanly',
+        () {
+      // Conflicting legacy prompt_mode must not override authoritative vNext flags.
+      final vNextDoc = jsonDecode(jsonEncode(_fiveTargetConfig().toJson()))
+          as Map<String, dynamic>;
+      vNextDoc['use_imported_fixed'] = false;
+      (vNextDoc['prompt_schemes'] as List)[0]['mode'] = 'random';
+      vNextDoc['prompt_mode'] = 'fixed';
+      final loadedVNext = PayloadConfig.fromJson(vNextDoc);
+      expect(loadedVNext.generationTarget, GenerationTarget.schemeRandom);
+
+      // v1.06 document without imported_fixed_profile / use_imported_fixed migrates top-level fixed_profile.
+      final v106Doc = {
+        'prompt_config': _prompt('V106_R1').toJson(),
+        'negative_prompt_config': _prompt('V106_R1_NEG').toJson(),
+        'character_config': <dynamic>[],
+        'saved_config': <dynamic>[],
+        'param_config': ParamConfig(steps: 19).toJson(),
+        'settings': {'generation_interval': 4},
+        'prompt_mode': 'fixed',
+        'use_override_prompt': true,
+        'current_prompt_scheme': 0,
+        'prompt_schemes': [
+          {'name': '出图用'},
+          {
+            'name': '测试用',
+            'prompt_config': _prompt('V106_R2').toJson(),
+            'negative_prompt_config': _prompt('V106_R2_NEG').toJson(),
+            'character_config': <dynamic>[],
+            'param_config': ParamConfig(steps: 23).toJson(),
+            'generation_count': 2,
+            'generation_interval': 5,
+            'lock_to_all_combinations': false,
+          },
+        ],
+        'fixed_profile': {
+          'prompt_config':
+              PayloadConfig.fixedPromptConfig('V106_FIXED').toJson(),
+          'negative_prompt_config':
+              PayloadConfig.fixedPromptConfig('V106_FNEG', negative: true)
+                  .toJson(),
+          'character_config': <dynamic>[],
+          'saved_config': <dynamic>[],
+          'param_config': ParamConfig(steps: 44).toJson(),
+          'generation_count': 3,
+          'generation_interval': 8,
+          'lock_to_all_combinations': false,
+        },
+      };
+      final migrated = PayloadConfig.fromJson(v106Doc);
+      expect(migrated.generationTarget, GenerationTarget.importedFixed);
+      expect(_text(migrated.fixedProfile.rootPromptConfig), 'V106_FIXED');
+      expect(migrated.fixedProfile.paramConfig.steps, 44);
+      expect(migrated.promptSchemes.map((s) => s.name), ['出图用', '测试用']);
+      expect(migrated.promptSchemes.every((s) => s.mode == PromptMode.random),
+          isTrue);
+      expect(
+          _text(migrated.promptSchemes[1].profile.rootPromptConfig), 'V106_R2');
+    });
+
+    test(
+        'frozen v1.06 compatibility parser reads accurate active prompt across all 3 exported states',
+        () {
+      // Exact frozen v1.06 validation + parsing semantics from forge-main@f299595.
+      void validateV106(Map<String, dynamic> jsonData) {
+        for (final key in [
+          'prompt_config',
+          'negative_prompt_config',
+          'param_config',
+          'settings',
+          'fixed_profile',
+          'i2i_request_size',
+        ]) {
+          final v = jsonData[key];
+          if (key == 'prompt_config' && v is! Map<String, dynamic>) {
+            throw const FormatException('prompt_config');
+          }
+          if (v != null && v is! Map<String, dynamic>) {
+            throw FormatException(key);
+          }
+        }
+        final schemes = jsonData['prompt_schemes'];
+        if (schemes is! List || schemes.isEmpty) {
+          throw const FormatException('prompt_schemes');
+        }
+        final cur = jsonData['current_prompt_scheme'] ?? 0;
+        if (cur is! int || cur < 0 || cur >= schemes.length) {
+          throw const FormatException('current_prompt_scheme');
+        }
+        for (final (i, s) in schemes.indexed) {
+          if (s is! Map<String, dynamic>) throw const FormatException('scheme');
+          if (i != cur && s['prompt_config'] is! Map) {
+            throw const FormatException('non-current prompt_config');
+          }
+        }
+      }
+
+      ({
+        PromptMode mode,
+        String activePrompt,
+        String activeNegative,
+        int steps,
+        int count,
+        int interval,
+        int charCount,
+        String scheme0Random,
+        String scheme1Random,
+      }) parseV106(Map<String, dynamic> jsonData) {
+        validateV106(jsonData);
+        final settings = Settings.fromJson(
+          jsonData['settings'] as Map<String, dynamic>? ?? const {},
+        );
+        final saved = (jsonData['saved_config'] as List<dynamic>? ?? const [])
+            .map((e) => PromptConfig.fromJson(e))
+            .toList();
+        GenerationProfile parseRandom(Map<String, dynamic> src) {
+          final chars = src['character_config'] as List<dynamic>? ?? const [];
+          final pc = ParamConfig.fromJson(src['param_config'] ?? {});
+          return GenerationProfile(
+            rootPromptConfig: PromptConfig.fromJson(src['prompt_config']),
+            negativePromptConfig:
+                PromptConfig.fromJson(src['negative_prompt_config']),
+            characterConfigList:
+                chars.map((c) => CharacterConfig.fromJson(c)).toList(),
+            savedPromptConfigList: saved,
+            paramConfig: pc,
+            generationCount:
+                src['generation_count'] as int? ?? settings.generationCount,
+            generationIntervalSec: src['generation_interval'] as int? ??
+                settings.generationIntervalSec,
+            lockToAllCombinations: src['lock_to_all_combinations'] as bool? ??
+                settings.lockToAllCombinations,
+          );
+        }
+
+        final entries = jsonData['prompt_schemes'] as List;
+        final curIdx = (jsonData['current_prompt_scheme'] as int? ?? 0)
+            .clamp(0, entries.length - 1);
+        final schemes = [
+          for (final (i, raw) in entries.indexed)
+            parseRandom(i == curIdx ? jsonData : raw as Map<String, dynamic>),
+        ];
+        final mode = jsonData['prompt_mode'] == 'fixed'
+            ? PromptMode.fixed
+            : (jsonData['prompt_mode'] == 'random'
+                ? PromptMode.random
+                : (jsonData['use_override_prompt'] == true
+                    ? PromptMode.fixed
+                    : PromptMode.random));
+        final fixed = GenerationProfile.fromJson(
+          jsonData['fixed_profile'] as Map<String, dynamic>,
+        );
+        final active = mode == PromptMode.fixed ? fixed : schemes[curIdx];
+        return (
+          mode: mode,
+          activePrompt: active.rootPromptConfig.strs.single,
+          activeNegative: active.negativePromptConfig.strs.single,
+          steps: active.paramConfig.steps,
+          count: active.generationCount,
+          interval: active.generationIntervalSec,
+          charCount: active.characterConfigList.length,
+          scheme0Random: schemes[0].rootPromptConfig.strs.single,
+          scheme1Random: schemes[1].rootPromptConfig.strs.single,
+        );
+      }
+
+      // 1. Export while schemeRandom active (A_RANDOM)
+      final c1 = _fiveTargetConfig();
+      final d1 = jsonDecode(jsonEncode(c1.toJson())) as Map<String, dynamic>;
+      final v1 = parseV106(d1);
+      expect(v1.mode, PromptMode.random);
+      expect(v1.activePrompt, 'A_RANDOM');
+      expect(v1.steps, 11);
+      expect(v1.count, 3);
+      expect(v1.interval, 1);
+      expect(v1.charCount, 1);
+      expect(v1.scheme0Random, 'A_RANDOM');
+      expect(v1.scheme1Random, 'B_RANDOM');
+
+      // 2. Export while schemeFixed active (B_FIXED) — v1.06 must see B_FIXED, not IMPORTED!
+      final c2 = _fiveTargetConfig()..selectPromptScheme(1); // B_FIXED
+      final d2 = jsonDecode(jsonEncode(c2.toJson())) as Map<String, dynamic>;
+      final v2 = parseV106(d2);
+      expect(v2.mode, PromptMode.fixed);
+      expect(v2.activePrompt, 'B_FIXED');
+      expect(v2.activeNegative, 'B_FIXED_NEG');
+      expect(v2.steps, 22);
+      expect(v2.count, 6);
+      expect(v2.interval, 7);
+      expect(v2.charCount, 2);
+      expect(v2.scheme0Random, 'A_RANDOM');
+      expect(v2.scheme1Random, 'B_RANDOM');
+
+      // 3. Export while importedFixed active (IMPORTED)
+      final c3 = _fiveTargetConfig()..activateImportedFixedProfile();
+      final d3 = jsonDecode(jsonEncode(c3.toJson())) as Map<String, dynamic>;
+      final v3 = parseV106(d3);
+      expect(v3.mode, PromptMode.fixed);
+      expect(v3.activePrompt, 'IMPORTED');
+      expect(v3.activeNegative, 'IMPORTED_NEG');
+      expect(v3.steps, 31);
+      expect(v3.count, 8);
+      expect(v3.interval, 9);
+      expect(v3.charCount, 1);
+    });
+
+    test(
+        'loadJson and loadShareableJson roll back transactionally with zero partial mutation on failure',
+        () {
+      final config = _fiveTargetConfig();
+      config.settings
+        ..updatePrimaryApiKey('pst-local-key')
+        ..proxy = '127.0.0.1:7897'
+        ..parallelApiEnabled = true;
+      var navNotifications = 0;
+      config.settings.navigation.addListener(() => navNotifications++);
+      final snapshotBefore = jsonEncode(config.toJson());
+      final revBefore = config.importedFixedRevision;
+
+      final broken = jsonDecode(jsonEncode(_twoSchemes().toJson()))
+          as Map<String, dynamic>;
+      // Mutate settings.navigation earlier in parse order, then break i2i_request_size at the end.
+      (broken['settings'] as Map<String, dynamic>)['navigation_destinations'] =
+          [
+        'generation_config',
+        'image_generation',
+        'image_to_image',
+      ];
+      broken['i2i_request_size'] = {'width': 'bad', 'height': 1024};
+
+      expect(() => config.loadJson(broken), throwsA(anything));
+      expect(jsonEncode(config.toJson()), snapshotBefore);
+      expect(config.importedFixedRevision, revBefore);
+      expect(navNotifications, 0);
+      expect(config.settings.apiKey, 'pst-local-key');
+      expect(config.settings.proxy, '127.0.0.1:7897');
+      expect(config.settings.parallelApiEnabled, isTrue);
+
+      expect(() => config.loadShareableJson(broken), throwsA(anything));
+      expect(jsonEncode(config.toJson()), snapshotBefore);
+      expect(config.importedFixedRevision, revBefore);
+      expect(navNotifications, 0);
+      expect(config.settings.apiKey, 'pst-local-key');
+      expect(config.settings.proxy, '127.0.0.1:7897');
+      expect(config.settings.parallelApiEnabled, isTrue);
+    });
+
+    test(
+        'strict ConfigService.validateConfigJson rejects malformed vNext fields while tolerant fromJson recovers local data',
+        () async {
+      final service = ConfigService();
+      Map<String, dynamic> valid() =>
+          jsonDecode(jsonEncode(_fiveTargetConfig().toJson()))
+              as Map<String, dynamic>;
+
+      service.validateConfigJson(valid());
+      service.validateConfigJson(
+        jsonDecode(await rootBundle.loadString('assets/json/example.json'))
+            as Map<String, dynamic>,
+      );
+
+      for (final (label, mutate)
+          in <(String, void Function(Map<String, dynamic>))>[
+        ('use_imported_fixed string', (j) => j['use_imported_fixed'] = 'true'),
+        ('use_imported_fixed null', (j) => j['use_imported_fixed'] = null),
+        (
+          'imported_fixed_profile list',
+          (j) => j['imported_fixed_profile'] = []
+        ),
+        (
+          'imported_fixed_profile null',
+          (j) => j['imported_fixed_profile'] = null
+        ),
+        ('fixed_profile null', (j) => j['fixed_profile'] = null),
+        ('prompt_mode invalid', (j) => j['prompt_mode'] = 'hybrid'),
+        (
+          'scheme mode invalid',
+          (j) => (j['prompt_schemes'] as List)[0]['mode'] = 'hybrid',
+        ),
+        (
+          'scheme mode null',
+          (j) => (j['prompt_schemes'] as List)[0]['mode'] = null,
+        ),
+        (
+          'scheme fixed_profile non-map',
+          (j) => (j['prompt_schemes'] as List)[0]['fixed_profile'] = [],
+        ),
+        (
+          'scheme fixed_profile null',
+          (j) => (j['prompt_schemes'] as List)[0]['fixed_profile'] = null,
+        ),
+        (
+          'current scheme conflicting prompt_config',
+          (j) => (j['prompt_schemes'] as List)[0]['prompt_config'] =
+              _prompt('conflict').toJson(),
+        ),
+        (
+          'current scheme conflicting param_config',
+          (j) => (j['prompt_schemes'] as List)[0]['param_config'] =
+              ParamConfig().toJson(),
+        ),
+        (
+          'empty trimmed scheme name',
+          (j) => (j['prompt_schemes'] as List)[1]['name'] = '   ',
+        ),
+        (
+          'duplicate trimmed scheme name',
+          (j) => (j['prompt_schemes'] as List)[1]['name'] = ' A ',
+        ),
+        (
+          'invalid element in top-level character_config',
+          (j) => j['character_config'] = [42],
+        ),
+        (
+          'invalid element in top-level saved_config',
+          (j) => j['saved_config'] = ['bad'],
+        ),
+        (
+          'invalid element in imported_fixed_profile character_config',
+          (j) => j['imported_fixed_profile']['character_config'] = [42],
+        ),
+        (
+          'invalid element in imported_fixed_profile saved_config',
+          (j) => j['imported_fixed_profile']['saved_config'] = ['bad'],
+        ),
+        (
+          'invalid element in scheme fixed_profile character_config',
+          (j) => (j['prompt_schemes'] as List)[0]['fixed_profile']
+              ['character_config'] = [42],
+        ),
+        (
+          'negative top-level generation_count',
+          (j) => j['generation_count'] = -1,
+        ),
+        (
+          'non-int top-level generation_interval',
+          (j) => j['generation_interval'] = 1.5,
+        ),
+        (
+          'negative settings generation_count',
+          (j) => j['settings']['generation_count'] = -2,
+        ),
+        (
+          'non-int imported_fixed_profile generation_count',
+          (j) => j['imported_fixed_profile']['generation_count'] = '3',
+        ),
+        (
+          'negative scheme fixed_profile generation_interval',
+          (j) => (j['prompt_schemes'] as List)[0]['fixed_profile']
+              ['generation_interval'] = -1,
+        ),
+        (
+          'non-bool lock_to_all_combinations',
+          (j) =>
+              (j['prompt_schemes'] as List)[1]['lock_to_all_combinations'] = 1,
+        ),
+      ]) {
+        final json = valid();
+        mutate(json);
+        expect(
+          () => service.validateConfigJson(json),
+          throwsA(isA<ConfigValidationException>()),
+          reason: label,
+        );
+      }
+
+      // Tolerant local PayloadConfig.fromJson recovery still works for damaged Hive data.
+      final damaged = valid();
+      damaged['current_prompt_scheme'] = 99;
+      (damaged['prompt_schemes'] as List)[0]['name'] = '  ';
+      damaged['imported_fixed_profile']['character_config'] = [42];
+      final recovered = PayloadConfig.fromJson(damaged);
+      expect(recovered.currentPromptSchemeIndex, 1);
+      expect(recovered.promptSchemes[0].name, '方案 1');
+      expect(recovered.fixedProfile.characterConfigList, isEmpty);
     });
   });
 

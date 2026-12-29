@@ -126,10 +126,13 @@ class GeneratePayloadUseCase {
     final usesV5 = model.contains('diffusion-5');
     final mediumEffort = isMediumEffortModel(model);
     // Get prompt
-    final filterEntryComments = payloadConfig.promptMode != PromptMode.fixed;
+    final isFixed = payloadConfig.promptMode == PromptMode.fixed;
+    final filterEntryComments = !isFixed;
+    final effectiveSavedConfigs =
+        isFixed ? const <PromptConfig>[] : savedConfigList;
     final basePromptResult = rootPromptConfig.getPrmpts(
         filterEntryComments: filterEntryComments,
-        savedConfigs: savedConfigList);
+        savedConfigs: effectiveSavedConfigs);
     final basePair = PromptCommentPair(
       prompt: basePromptResult.toPrompt(),
       // The Base Prompt section stands for the root, so its title line
@@ -167,7 +170,7 @@ class GeneratePayloadUseCase {
     final List<CharacterPromptResult> characterPromptResultList = [];
     for (final config in payloadConfig.activeCharacterConfigs) {
       characterPromptResultList
-          .add(config.getPrompt(savedConfigs: savedConfigList));
+          .add(config.getPrompt(savedConfigs: effectiveSavedConfigs));
     }
 
     // Character prompts
@@ -221,7 +224,7 @@ class GeneratePayloadUseCase {
     }
     final negativePromptResult = negativePromptConfig.getPrmpts(
         filterEntryComments: filterEntryComments,
-        savedConfigs: savedConfigList);
+        savedConfigs: effectiveSavedConfigs);
     final mediumNegativePrompt =
         mediumEffort ? mediumEffortNegativePrompt(effectiveBasePrompt) : null;
     final negativePair = mediumNegativePrompt != null

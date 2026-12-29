@@ -2,6 +2,8 @@ import 'package:nai_casrand/data/models/character_config.dart';
 import 'package:nai_casrand/data/models/param_config.dart';
 import 'package:nai_casrand/data/models/prompt_config.dart';
 
+enum PromptMode { random, fixed }
+
 /// One complete, independently persisted set of generation inputs.
 ///
 /// Random and fixed modes deliberately own separate instances of every field
@@ -96,20 +98,61 @@ class GenerationProfile {
   }
 }
 
-/// A named random-prompt profile. A configuration owns one or more schemes and
-/// generates from exactly one of them at a time.
+/// A named dual-mode prompt scheme owning both an independent random profile
+/// and an independent per-scheme fixed profile, along with its remembered mode.
 class PromptScheme {
   String name;
+  PromptMode mode;
   GenerationProfile profile;
+  GenerationProfile fixedProfile;
 
-  PromptScheme({required this.name, required this.profile});
+  PromptScheme({
+    required this.name,
+    this.mode = PromptMode.random,
+    required this.profile,
+    GenerationProfile? fixedProfile,
+  }) : fixedProfile = fixedProfile ?? defaultFixedProfileFrom(profile);
 
-  /// The current scheme is stored at the top level of the configuration
-  /// document, so its entry only carries the name. That keeps one authoritative
-  /// copy of it and lets older versions read the current scheme unchanged.
+  GenerationProfile get activeProfile =>
+      mode == PromptMode.fixed ? fixedProfile : profile;
+
+  /// Creates an independent fixed profile initialized from [source]'s direct
+  /// parameters and `paramConfig.negativePrompt` without rolling random
+  /// negative prompt trees or advancing sequential state.
+  static GenerationProfile defaultFixedProfileFrom(GenerationProfile source) {
+    final directNegative = source.paramConfig.negativePrompt;
+    return GenerationProfile(
+      rootPromptConfig: PromptConfig(
+        selectionMethod: 'all',
+        shuffled: false,
+        comment: '提示词',
+        strs: [],
+        prompts: [],
+      ),
+      negativePromptConfig: PromptConfig(
+        selectionMethod: 'all',
+        shuffled: false,
+        comment: '负面内容',
+        strs: directNegative.trim().isEmpty ? [] : [directNegative],
+        prompts: [],
+      ),
+      characterConfigList: [],
+      savedPromptConfigList: [],
+      paramConfig: ParamConfig.fromJson(source.paramConfig.toJson()),
+      generationCount: 1,
+      generationIntervalSec: source.generationIntervalSec,
+      lockToAllCombinations: false,
+    );
+  }
+
+  /// The current scheme's random profile is stored at the top level of the
+  /// configuration document, so its entry carries name, mode, and its
+  /// per-scheme fixed profile without duplicating the random fields.
   Map<String, dynamic> toJson({required bool current}) => {
         'name': name,
+        'mode': mode.name,
         if (!current) ...profile.toJson(includeSaved: false),
+        'fixed_profile': fixedProfile.toJson(includeSaved: false),
       };
 }
 

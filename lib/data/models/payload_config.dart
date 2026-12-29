@@ -25,6 +25,9 @@ import 'package:nai_casrand/data/use_cases/autocrop_planner.dart'
 import 'package:nai_casrand/data/use_cases/i2i_request_size.dart';
 import 'package:nai_casrand/data/use_cases/novelai_text_rendering.dart';
 
+export 'package:nai_casrand/data/models/generation_profile.dart'
+    show PromptMode;
+
 class PayloadResult {
   final String comment;
   final Map<String, dynamic> payload;
@@ -39,7 +42,32 @@ I2iSizeMode _i2iSizeModeFromJson(dynamic value) {
   );
 }
 
-enum PromptMode { random, fixed }
+/// The three mutually-exclusive generation targets a configuration can run.
+enum GenerationTarget { schemeRandom, schemeFixed, importedFixed }
+
+class _ParsedPayloadDocument {
+  final Settings settings;
+  final List<PromptScheme> promptSchemes;
+  final int currentSchemeIndex;
+  final GenerationProfile fixedProfile;
+  final bool usingImportedFixed;
+  final GenerationSize i2iRequestSize;
+  final I2iSizeMode i2iSizeMode;
+  final int i2iContextPx;
+  final bool i2iUseRandomSeed;
+
+  const _ParsedPayloadDocument({
+    required this.settings,
+    required this.promptSchemes,
+    required this.currentSchemeIndex,
+    required this.fixedProfile,
+    required this.usingImportedFixed,
+    required this.i2iRequestSize,
+    required this.i2iSizeMode,
+    required this.i2iContextPx,
+    required this.i2iUseRandomSeed,
+  });
+}
 
 const Map<int, String> xMapping = {
   0: 'X',
@@ -111,21 +139,97 @@ class PayloadConfig extends ChangeNotifier {
 
   void selectPromptScheme(int index) {
     RangeError.checkValidIndex(index, _promptSchemes);
-    if (index == _currentPromptSchemeIndex) return;
+    if (!_usingImportedFixedProfile && index == _currentPromptSchemeIndex) {
+      return;
+    }
+    _usingImportedFixedProfile = false;
     _currentPromptSchemeIndex = index;
     _syncSettingsWithActiveProfile();
     notifyListeners();
   }
 
-  /// Appends a copy of the current scheme. [activate] makes the copy current.
+  void setPromptSchemeMode(int index, PromptMode mode) {
+    RangeError.checkValidIndex(index, _promptSchemes);
+    if (_promptSchemes[index].mode == mode) return;
+    _promptSchemes[index].mode = mode;
+    if (!_usingImportedFixedProfile && index == _currentPromptSchemeIndex) {
+      _syncSettingsWithActiveProfile();
+    }
+    notifyListeners();
+  }
+
+  void activateImportedFixedProfile() {
+    if (_usingImportedFixedProfile) return;
+    _usingImportedFixedProfile = true;
+    _syncSettingsWithActiveProfile();
+    notifyListeners();
+  }
+
+  /// Appends a copy of the current scheme (both random and fixed sides, and
+  /// its mode). [activate] makes the copy current.
   void createPromptSchemeFromCurrent(String name, {bool activate = true}) {
     _requireValidPromptSchemeName(name);
-    final savedConfigs = randomProfile.savedPromptConfigList;
-    final copy = GenerationProfile.fromJson(
-      randomProfile.toJson(includeSaved: false),
+    final source = currentPromptScheme;
+    final savedConfigs = sharedSavedPromptConfigList;
+    final randomCopy = GenerationProfile.fromJson(
+      source.profile.toJson(includeSaved: false),
     )..savedPromptConfigList = savedConfigs;
-    _promptSchemes.add(PromptScheme(name: name.trim(), profile: copy));
+    final fixedCopy = GenerationProfile.fromJson(
+      source.fixedProfile.toJson(includeSaved: false),
+    )..savedPromptConfigList = [];
+    _appendScheme(
+      PromptScheme(
+        name: name.trim(),
+        mode: source.mode,
+        profile: randomCopy,
+        fixedProfile: fixedCopy,
+      ),
+      activate: activate,
+    );
+  }
+
+  /// Creates a fixed-mode user scheme from the independent imported fixed
+  /// area plus a clean default random profile sharing templates.
+  void saveImportedFixedAsScheme(String name, {bool activate = false}) {
+    _requireValidPromptSchemeName(name);
+    final fixedCopy = GenerationProfile.fromJson(
+      fixedProfile.toJson(includeSaved: false),
+    )..savedPromptConfigList = [];
+    final directNegative = fixedProfile.paramConfig.negativePrompt;
+    final randomCopy = GenerationProfile(
+      rootPromptConfig: PromptConfig(
+        selectionMethod: 'all',
+        shuffled: false,
+        comment: '提示词',
+        strs: [],
+        prompts: [],
+      ),
+      negativePromptConfig: fixedPromptConfig(
+        directNegative.trim().isEmpty ? '' : directNegative,
+        negative: true,
+      ),
+      characterConfigList: [],
+      savedPromptConfigList: sharedSavedPromptConfigList,
+      paramConfig: ParamConfig.fromJson(fixedProfile.paramConfig.toJson()),
+      generationCount: settings.generationCount,
+      generationIntervalSec: fixedProfile.generationIntervalSec,
+      lockToAllCombinations: false,
+    );
+    _appendScheme(
+      PromptScheme(
+        name: name.trim(),
+        mode: PromptMode.fixed,
+        profile: randomCopy,
+        fixedProfile: fixedCopy,
+      ),
+      activate: activate,
+    );
+  }
+
+  void _appendScheme(PromptScheme scheme, {required bool activate}) {
+    _promptSchemes.add(scheme);
     if (activate) {
+      _usingImportedFixedProfile = false;
       _currentPromptSchemeIndex = _promptSchemes.length - 1;
       _syncSettingsWithActiveProfile();
     }
@@ -162,7 +266,9 @@ class PayloadConfig extends ChangeNotifier {
         _currentPromptSchemeIndex == _promptSchemes.length) {
       _currentPromptSchemeIndex--;
     }
-    _syncSettingsWithActiveProfile();
+    if (!_usingImportedFixedProfile) {
+      _syncSettingsWithActiveProfile();
+    }
     notifyListeners();
   }
 
@@ -173,24 +279,59 @@ class PayloadConfig extends ChangeNotifier {
     }
   }
 
-  PromptMode _promptMode = PromptMode.random;
+  bool _usingImportedFixedProfile;
+  int _importedFixedRevision = 0;
 
-  PromptMode get promptMode => _promptMode;
+  bool get usingImportedFixedProfile => _usingImportedFixedProfile;
+  int get importedFixedRevision => _importedFixedRevision;
+
+  GenerationTarget get generationTarget {
+    if (_usingImportedFixedProfile) return GenerationTarget.importedFixed;
+    return currentPromptScheme.mode == PromptMode.fixed
+        ? GenerationTarget.schemeFixed
+        : GenerationTarget.schemeRandom;
+  }
+
+  PromptMode get promptMode =>
+      _usingImportedFixedProfile || currentPromptScheme.mode == PromptMode.fixed
+          ? PromptMode.fixed
+          : PromptMode.random;
+
+  @Deprecated(
+    'Use selectPromptScheme, setPromptSchemeMode, or activateImportedFixedProfile instead.',
+  )
   set promptMode(PromptMode value) {
-    if (_promptMode == value) return;
-    _promptMode = value;
+    if (value == PromptMode.fixed) {
+      activateImportedFixedProfile();
+    } else {
+      if (generationTarget == GenerationTarget.schemeRandom) return;
+      _applyLegacyPromptMode(PromptMode.random);
+      notifyListeners();
+    }
+  }
+
+  void _applyLegacyPromptMode(PromptMode value) {
+    if (value == PromptMode.fixed) {
+      _usingImportedFixedProfile = true;
+    } else {
+      _usingImportedFixedProfile = false;
+      currentPromptScheme.mode = PromptMode.random;
+    }
     _syncSettingsWithActiveProfile();
-    notifyListeners();
   }
 
   void _syncSettingsWithActiveProfile() {
     settings.generationCount = activeProfile.generationCount;
     settings.generationIntervalSec = activeProfile.generationIntervalSec;
-    settings.lockToAllCombinations = activeProfile.lockToAllCombinations;
+    settings.lockToAllCombinations = promptMode == PromptMode.fixed
+        ? false
+        : activeProfile.lockToAllCombinations;
   }
 
-  GenerationProfile get activeProfile =>
-      promptMode == PromptMode.fixed ? fixedProfile : randomProfile;
+  GenerationProfile get activeProfile {
+    if (_usingImportedFixedProfile) return fixedProfile;
+    return currentPromptScheme.activeProfile;
+  }
 
   PromptConfig get rootPromptConfig => activeProfile.rootPromptConfig;
   set rootPromptConfig(PromptConfig value) =>
@@ -202,11 +343,13 @@ class PayloadConfig extends ChangeNotifier {
       activeProfile.characterConfigList;
   set characterConfigList(List<CharacterConfig> value) =>
       activeProfile.characterConfigList = value;
+  List<PromptConfig> get sharedSavedPromptConfigList =>
+      randomProfile.savedPromptConfigList;
   List<PromptConfig> get savedPromptConfigList =>
       activeProfile.savedPromptConfigList;
   set savedPromptConfigList(List<PromptConfig> value) {
     if (promptMode == PromptMode.fixed) {
-      fixedProfile.savedPromptConfigList = value;
+      activeProfile.savedPromptConfigList = value;
     } else {
       _shareSavedConfigsAcrossSchemes(value);
     }
@@ -227,11 +370,13 @@ class PayloadConfig extends ChangeNotifier {
     settings.generationIntervalSec = value;
   }
 
-  bool get lockToAllCombinations =>
-      activeProfile.lockToAllCombinations || settings.lockToAllCombinations;
+  bool get lockToAllCombinations => promptMode == PromptMode.fixed
+      ? false
+      : activeProfile.lockToAllCombinations;
   set lockToAllCombinations(bool value) {
-    activeProfile.lockToAllCombinations = value;
-    settings.lockToAllCombinations = value;
+    final effective = promptMode == PromptMode.fixed ? false : value;
+    activeProfile.lockToAllCombinations = effective;
+    settings.lockToAllCombinations = effective;
   }
 
   Settings settings;
@@ -314,16 +459,17 @@ class PayloadConfig extends ChangeNotifier {
     }
     batchToolKind = tool.kind;
     i2iEnabled = false;
-    promptMode = PromptMode.fixed;
+    _usingImportedFixedProfile = true;
+    _syncSettingsWithActiveProfile();
     notifyListeners();
   }
 
   void deactivateBatchTool({PromptMode? fallbackMode}) {
     batchToolKind = null;
     if (fallbackMode != null) {
-      promptMode = fallbackMode;
+      _applyLegacyPromptMode(fallbackMode);
     } else if (_modeBeforeBatchTool != null) {
-      promptMode = _modeBeforeBatchTool!;
+      _applyLegacyPromptMode(_modeBeforeBatchTool!);
     }
     _modeBeforeBatchTool = null;
     if (_i2iBeforeBatchTool != null) {
@@ -404,11 +550,14 @@ class PayloadConfig extends ChangeNotifier {
           : const <CharacterConfig>[];
 
   BigInt get totalCombinationCycle {
-    final filterEntryComments = promptMode != PromptMode.fixed;
+    final isFixed = promptMode == PromptMode.fixed;
+    final filterEntryComments = !isFixed;
+    final savedConfigs =
+        isFixed ? const <PromptConfig>[] : savedPromptConfigList;
     BigInt cycle(PromptConfig config, {bool filter = true}) =>
         config.calculateCombinationCycle(
           filterEntryComments: filter,
-          savedConfigs: savedPromptConfigList,
+          savedConfigs: savedConfigs,
         );
     return PromptConfig.combineCycles([
       cycle(rootPromptConfig, filter: filterEntryComments),
@@ -495,17 +644,28 @@ class PayloadConfig extends ChangeNotifier {
     _preciseReferenceManuallyDisabled = false;
   }
 
+  GenerationProfile get _compatFixedProfile =>
+      promptMode == PromptMode.fixed ? activeProfile : fixedProfile;
+
   /// Compatibility accessors for pre-profile code and old saved files.
-  String get overridePrompt => _plainPrompt(fixedProfile.rootPromptConfig);
+  String get overridePrompt =>
+      _plainPrompt(_compatFixedProfile.rootPromptConfig);
   set overridePrompt(String value) =>
-      fixedProfile.rootPromptConfig = fixedPromptConfig(value);
+      _compatFixedProfile.rootPromptConfig = fixedPromptConfig(value);
   bool get useOverridePrompt => promptMode == PromptMode.fixed;
-  set useOverridePrompt(bool value) =>
-      promptMode = value ? PromptMode.fixed : PromptMode.random;
+  set useOverridePrompt(bool value) {
+    final target = value ? PromptMode.fixed : PromptMode.random;
+    if (value && _usingImportedFixedProfile) return;
+    if (!value && generationTarget == GenerationTarget.schemeRandom) return;
+    _applyLegacyPromptMode(target);
+    notifyListeners();
+  }
+
   bool get useCharacterPromptWithOverride =>
-      fixedProfile.characterConfigList.any((character) => character.enabled);
+      _compatFixedProfile.characterConfigList
+          .any((character) => character.enabled);
   set useCharacterPromptWithOverride(bool value) {
-    for (final character in fixedProfile.characterConfigList) {
+    for (final character in _compatFixedProfile.characterConfigList) {
       character.enabled = value;
     }
   }
@@ -525,6 +685,7 @@ class PayloadConfig extends ChangeNotifier {
     int currentPromptSchemeIndex = 0,
     GenerationProfile? fixedProfile,
     PromptMode? promptMode,
+    bool? usingImportedFixedProfile,
     GenerationSize? i2iRequestSize,
     I2iSizeMode i2iSizeMode = I2iSizeMode.automatic,
     int i2iContextPx = defaultContextPx,
@@ -548,27 +709,16 @@ class PayloadConfig extends ChangeNotifier {
             ],
         _currentPromptSchemeIndex = currentPromptSchemeIndex,
         fixedProfile = fixedProfile ??
-            GenerationProfile(
-              rootPromptConfig: fixedPromptConfig(overridePrompt),
-              negativePromptConfig: fixedPromptConfig(
-                paramConfig.negativePrompt,
-                negative: true,
-              ),
-              characterConfigList: useCharacterPromptWithOverride
-                  ? characterConfigList
-                      .map(
-                        (config) => CharacterConfig.fromJson(config.toJson()),
-                      )
-                      .toList()
-                  : [],
-              savedPromptConfigList: [],
-              paramConfig: ParamConfig.fromJson(paramConfig.toJson()),
-              generationCount: 1,
+            _legacyFixedProfile(
+              overridePrompt: overridePrompt,
+              randomParamConfig: paramConfig,
+              characterList: characterConfigList,
+              useCharacterPromptWithOverride: useCharacterPromptWithOverride,
               generationIntervalSec: settings.generationIntervalSec,
-              lockToAllCombinations: false,
             ),
-        _promptMode = promptMode ??
-            (useOverridePrompt ? PromptMode.fixed : PromptMode.random) {
+        _usingImportedFixedProfile = usingImportedFixedProfile ??
+            (promptMode == PromptMode.fixed ||
+                (promptMode == null && useOverridePrompt)) {
     _shareSavedConfigsAcrossSchemes(this.randomProfile.savedPromptConfigList);
     _syncSettingsWithActiveProfile();
     i2iConfig = I2IConfig(
@@ -598,7 +748,10 @@ class PayloadConfig extends ChangeNotifier {
 
   void resetSequentialState() {
     for (final profile in [
-      for (final scheme in _promptSchemes) scheme.profile,
+      for (final scheme in _promptSchemes) ...[
+        scheme.profile,
+        scheme.fixedProfile,
+      ],
       fixedProfile,
     ]) {
       profile.rootPromptConfig.resetSequentialState();
@@ -637,6 +790,9 @@ class PayloadConfig extends ChangeNotifier {
   }
 
   Map<String, dynamic> toJson() {
+    final compatFixedProfile = generationTarget == GenerationTarget.schemeFixed
+        ? currentPromptScheme.fixedProfile
+        : fixedProfile;
     return {
       "prompt_config": randomProfile.rootPromptConfig.toJson(),
       "negative_prompt_config": randomProfile.negativePromptConfig.toJson(),
@@ -652,12 +808,14 @@ class PayloadConfig extends ChangeNotifier {
       'use_override_prompt': useOverridePrompt,
       'use_character_prompt_with_override': useCharacterPromptWithOverride,
       'prompt_mode': promptMode.name,
+      'use_imported_fixed': _usingImportedFixedProfile,
       'prompt_schemes': [
         for (final (index, scheme) in _promptSchemes.indexed)
           scheme.toJson(current: index == _currentPromptSchemeIndex),
       ],
       'current_prompt_scheme': _currentPromptSchemeIndex,
-      'fixed_profile': fixedProfile.toJson(),
+      'imported_fixed_profile': fixedProfile.toJson(),
+      'fixed_profile': compatFixedProfile.toJson(),
       'generation_count': randomProfile.generationCount,
       'generation_interval': randomProfile.generationIntervalSec,
       'lock_to_all_combinations': randomProfile.lockToAllCombinations,
@@ -692,13 +850,14 @@ class PayloadConfig extends ChangeNotifier {
         .toList(growable: false);
     final parallel = settings.parallelApiEnabled;
     final proxy = settings.proxy;
-    loadJson(jsonData);
-    settings.proxy = proxy;
-    settings.updatePrimaryApiKey(primary);
-    settings.apiTokens
+    final parsed = _parsePayloadDocument(jsonData);
+    parsed.settings.proxy = proxy;
+    parsed.settings.updatePrimaryApiKey(primary);
+    parsed.settings.apiTokens
       ..clear()
       ..addAll(tokens);
-    settings.parallelApiEnabled = parallel;
+    parsed.settings.parallelApiEnabled = parallel;
+    _commitParsedDocument(parsed);
   }
 
   /// One random profile from the top level of a configuration or from a
@@ -764,46 +923,117 @@ class PayloadConfig extends ChangeNotifier {
       final name = storedName is String && storedName.trim().isNotEmpty
           ? storedName.trim()
           : defaultPromptSchemeName(index + 1);
+      final profile = index == currentIndex
+          ? current
+          : profileFrom(entry['prompt_config'] is Map ? entry : json);
+      final mode = entry['mode'] == PromptMode.fixed.name
+          ? PromptMode.fixed
+          : PromptMode.random;
+      final rawFixed = entry['fixed_profile'];
+      final schemeFixedProfile = rawFixed is Map<String, dynamic>
+          ? _parseFixedProfile(
+              rawFixed,
+              defaultIntervalSec: settings.generationIntervalSec,
+            )
+          : PromptScheme.defaultFixedProfileFrom(profile);
       schemes.add(PromptScheme(
         name: name,
-        profile: index == currentIndex
-            ? current
-            : profileFrom(entry['prompt_config'] is Map ? entry : json),
+        mode: mode,
+        profile: profile,
+        fixedProfile: schemeFixedProfile,
       ));
     }
     return (schemes, currentIndex);
   }
 
-  factory PayloadConfig.fromJson(Map<String, dynamic> jsonData) {
-    final loadedSettings = Settings.fromJson(jsonData['settings'] ?? {});
+  static GenerationProfile _parseFixedProfile(
+    Map<String, dynamic> json, {
+    required int defaultIntervalSec,
+  }) =>
+      GenerationProfile.fromJson(
+        json,
+        defaultGenerationCount: 1,
+        defaultGenerationIntervalSec: defaultIntervalSec,
+        defaultLockToAllCombinations: false,
+      );
+
+  static GenerationProfile _legacyFixedProfile({
+    required String overridePrompt,
+    required ParamConfig randomParamConfig,
+    required List<CharacterConfig> characterList,
+    required bool useCharacterPromptWithOverride,
+    required int generationIntervalSec,
+  }) =>
+      GenerationProfile(
+        rootPromptConfig: fixedPromptConfig(overridePrompt),
+        negativePromptConfig: fixedPromptConfig(
+          randomParamConfig.negativePrompt,
+          negative: true,
+        ),
+        characterConfigList: useCharacterPromptWithOverride
+            ? characterList
+                .map((config) => CharacterConfig.fromJson(config.toJson()))
+                .toList()
+            : [],
+        savedPromptConfigList: [],
+        paramConfig: ParamConfig.fromJson(randomParamConfig.toJson()),
+        generationCount: 1,
+        generationIntervalSec: generationIntervalSec,
+        lockToAllCombinations: false,
+      );
+
+  static _ParsedPayloadDocument _parsePayloadDocument(
+    Map<String, dynamic> jsonData,
+  ) {
+    final rawSettings = jsonData['settings'];
+    final loadedSettings = Settings.fromJson(
+      rawSettings is Map<String, dynamic>
+          ? rawSettings
+          : const <String, dynamic>{},
+    );
     final (promptSchemes, currentSchemeIndex) =
         _promptSchemesFromJson(jsonData, settings: loadedSettings);
     final randomProfile = promptSchemes[currentSchemeIndex].profile;
-    final paramConfig = randomProfile.paramConfig;
+    final randomParamConfig = randomProfile.paramConfig;
     final characterList = randomProfile.characterConfigList;
-    final savedList = randomProfile.savedPromptConfigList;
-    final fixedJson = jsonData['fixed_profile'];
+    final importedFixedRaw = jsonData['imported_fixed_profile'];
+    final compatFixedRaw = jsonData['fixed_profile'];
+    final fixedJson = importedFixedRaw is Map<String, dynamic>
+        ? importedFixedRaw
+        : (compatFixedRaw is Map<String, dynamic> ? compatFixedRaw : null);
+    final fixedProfile = fixedJson != null
+        ? _parseFixedProfile(
+            fixedJson,
+            defaultIntervalSec: loadedSettings.generationIntervalSec,
+          )
+        : _legacyFixedProfile(
+            overridePrompt: jsonData['override_prompt'] is String
+                ? jsonData['override_prompt'] as String
+                : '',
+            randomParamConfig: randomParamConfig,
+            characterList: characterList,
+            useCharacterPromptWithOverride:
+                jsonData['use_character_prompt_with_override'] == true,
+            generationIntervalSec: loadedSettings.generationIntervalSec,
+          );
+    final hasVNextTargetFlags = jsonData.containsKey('use_imported_fixed') ||
+        jsonData.containsKey('imported_fixed_profile');
+    final usingImportedFixed = hasVNextTargetFlags
+        ? jsonData['use_imported_fixed'] == true
+        : _promptModeFromJson(jsonData) == PromptMode.fixed;
     final i2iSizeJson = jsonData['i2i_request_size'];
-    return PayloadConfig(
-      rootPromptConfig: randomProfile.rootPromptConfig,
-      negativePromptConfig: randomProfile.negativePromptConfig,
-      characterConfigList: characterList,
-      savedPromptConfigList: savedList,
-      paramConfig: paramConfig,
+    final i2iRequestSize = i2iSizeJson is Map<String, dynamic>
+        ? GenerationSize.fromJson(i2iSizeJson)
+        : (randomParamConfig.sizes.isNotEmpty
+            ? randomParamConfig.sizes.first
+            : const GenerationSize(width: 832, height: 1216));
+    return _ParsedPayloadDocument(
       settings: loadedSettings,
-      overridePrompt: jsonData['override_prompt'] ?? '',
-      useOverridePrompt: jsonData['use_override_prompt'] ?? false,
-      useCharacterPromptWithOverride:
-          jsonData['use_character_prompt_with_override'] ?? false,
       promptSchemes: promptSchemes,
-      currentPromptSchemeIndex: currentSchemeIndex,
-      fixedProfile: fixedJson is Map<String, dynamic>
-          ? GenerationProfile.fromJson(fixedJson)
-          : null,
-      promptMode: _promptModeFromJson(jsonData),
-      i2iRequestSize: i2iSizeJson is Map<String, dynamic>
-          ? GenerationSize.fromJson(i2iSizeJson)
-          : (paramConfig.sizes.isNotEmpty ? paramConfig.sizes.first : null),
+      currentSchemeIndex: currentSchemeIndex,
+      fixedProfile: fixedProfile,
+      usingImportedFixed: usingImportedFixed,
+      i2iRequestSize: i2iRequestSize,
       i2iSizeMode: _i2iSizeModeFromJson(jsonData['i2i_size_mode']),
       i2iContextPx: jsonData['i2i_context_px'] is num
           ? (jsonData['i2i_context_px'] as num).round()
@@ -812,69 +1042,62 @@ class PayloadConfig extends ChangeNotifier {
     );
   }
 
+  factory PayloadConfig.fromJson(Map<String, dynamic> jsonData) {
+    final parsed = _parsePayloadDocument(jsonData);
+    final randomProfile =
+        parsed.promptSchemes[parsed.currentSchemeIndex].profile;
+    return PayloadConfig(
+      rootPromptConfig: randomProfile.rootPromptConfig,
+      negativePromptConfig: randomProfile.negativePromptConfig,
+      characterConfigList: randomProfile.characterConfigList,
+      savedPromptConfigList: randomProfile.savedPromptConfigList,
+      paramConfig: randomProfile.paramConfig,
+      settings: parsed.settings,
+      overridePrompt: jsonData['override_prompt'] is String
+          ? jsonData['override_prompt'] as String
+          : '',
+      useOverridePrompt: jsonData['use_override_prompt'] == true,
+      useCharacterPromptWithOverride:
+          jsonData['use_character_prompt_with_override'] == true,
+      promptSchemes: parsed.promptSchemes,
+      currentPromptSchemeIndex: parsed.currentSchemeIndex,
+      fixedProfile: parsed.fixedProfile,
+      usingImportedFixedProfile: parsed.usingImportedFixed,
+      i2iRequestSize: parsed.i2iRequestSize,
+      i2iSizeMode: parsed.i2iSizeMode,
+      i2iContextPx: parsed.i2iContextPx,
+      i2iUseRandomSeed: parsed.i2iUseRandomSeed,
+    );
+  }
+
   void loadJson(Map<String, dynamic> jsonData) {
+    _commitParsedDocument(_parsePayloadDocument(jsonData));
+  }
+
+  void _commitParsedDocument(_ParsedPayloadDocument parsed) {
     enhanceBatchTool = null;
     directorBatchTool = null;
     batchToolKind = null;
-    final loadedSettings = Settings.fromJson(jsonData['settings'] ?? {});
+    _modeBeforeBatchTool = null;
+    _i2iBeforeBatchTool = null;
     final liveNavigation = settings.navigation;
-    final loadedNavigation = loadedSettings.navigation;
-    loadedSettings.navigation = liveNavigation;
-    settings = loadedSettings;
-    liveNavigation.replaceWith(loadedNavigation);
-    final (promptSchemes, currentSchemeIndex) =
-        _promptSchemesFromJson(jsonData, settings: loadedSettings);
-    _promptSchemes = promptSchemes;
-    _currentPromptSchemeIndex = currentSchemeIndex;
-    final randomParamConfig = randomProfile.paramConfig;
-    final characterList = randomProfile.characterConfigList;
-    final fixedJson = jsonData['fixed_profile'];
-    fixedProfile = fixedJson is Map<String, dynamic>
-        ? GenerationProfile.fromJson(
-            fixedJson,
-            defaultGenerationCount: 1,
-            defaultGenerationIntervalSec: loadedSettings.generationIntervalSec,
-            defaultLockToAllCombinations: false,
-          )
-        : GenerationProfile(
-            rootPromptConfig: fixedPromptConfig(
-              jsonData['override_prompt'] ?? '',
-            ),
-            negativePromptConfig: fixedPromptConfig(
-              randomParamConfig.negativePrompt,
-              negative: true,
-            ),
-            characterConfigList:
-                jsonData['use_character_prompt_with_override'] == true
-                    ? characterList
-                        .map(
-                          (config) => CharacterConfig.fromJson(config.toJson()),
-                        )
-                        .toList()
-                    : [],
-            savedPromptConfigList: [],
-            paramConfig: ParamConfig.fromJson(randomParamConfig.toJson()),
-            generationCount: 1,
-            generationIntervalSec: loadedSettings.generationIntervalSec,
-            lockToAllCombinations: false,
-          );
-    _promptMode = _promptModeFromJson(jsonData);
+    final loadedNavigation = parsed.settings.navigation;
+    parsed.settings.navigation = liveNavigation;
+    settings = parsed.settings;
+    _promptSchemes = parsed.promptSchemes;
+    _currentPromptSchemeIndex = parsed.currentSchemeIndex;
+    fixedProfile = parsed.fixedProfile;
+    _usingImportedFixedProfile = parsed.usingImportedFixed;
+    _importedFixedRevision++;
     _syncSettingsWithActiveProfile();
-    final i2iSizeJson = jsonData['i2i_request_size'];
+    liveNavigation.replaceWith(loadedNavigation);
     i2iConfig.setRequestSize(
-      i2iSizeJson is Map<String, dynamic>
-          ? GenerationSize.fromJson(i2iSizeJson)
-          : (randomParamConfig.sizes.isNotEmpty
-              ? randomParamConfig.sizes.first
-              : const GenerationSize(width: 832, height: 1216)),
-      mode: _i2iSizeModeFromJson(jsonData['i2i_size_mode']),
+      parsed.i2iRequestSize,
+      mode: parsed.i2iSizeMode,
     );
-    i2iConfig.setContextPx(
-      jsonData['i2i_context_px'] is num
-          ? (jsonData['i2i_context_px'] as num).round()
-          : defaultContextPx,
-    );
-    i2iConfig.setUseRandomSeed(jsonData['i2i_use_random_seed'] == true);
+    i2iConfig.setContextPx(parsed.i2iContextPx);
+    i2iConfig.setUseRandomSeed(parsed.i2iUseRandomSeed);
+    notifyListeners();
   }
 
   /// Refreshes every listening view after an external controller (Agent
@@ -891,27 +1114,33 @@ class PayloadConfig extends ChangeNotifier {
         v4Prompt['use_coords'] is bool) {
       paramJson['use_coords'] = v4Prompt['use_coords'];
     }
-    final loadedCount = fixedProfile.paramConfig.loadJson(paramJson);
+    final workingParam =
+        ParamConfig.fromJson(fixedProfile.paramConfig.toJson());
+    final loadedCount = workingParam.loadJson(paramJson);
     final negative = _metadataNegativePrompt(json);
+    if (loadedCount == 0 && negative == null) return 0;
     if (negative != null) {
       fixedProfile.negativePromptConfig = fixedPromptConfig(
         negative,
         negative: true,
       );
-      fixedProfile.paramConfig.negativePrompt = negative;
+      workingParam.negativePrompt = negative;
     }
-    promptMode = PromptMode.fixed;
+    fixedProfile.paramConfig = workingParam;
+    _usingImportedFixedProfile = true;
+    _importedFixedRevision++;
+    _syncSettingsWithActiveProfile();
     notifyListeners();
-    return loadedCount;
+    return loadedCount > 0 ? loadedCount : 1;
   }
 
   void setNegativePromptFromString(String value) {
     if (promptMode == PromptMode.fixed) {
-      fixedProfile.negativePromptConfig = fixedPromptConfig(
+      activeProfile.negativePromptConfig = fixedPromptConfig(
         value,
         negative: true,
       );
-      fixedProfile.paramConfig.negativePrompt = value;
+      activeProfile.paramConfig.negativePrompt = value;
       return;
     }
     final migrated = _negativePromptConfigFromLegacy(value);
@@ -937,50 +1166,60 @@ class PayloadConfig extends ChangeNotifier {
     String? prompt,
     String? model,
   }) {
+    if (metadata.isEmpty &&
+        prompt == null &&
+        (model == null || model.isEmpty)) {
+      return 0;
+    }
+    final working = fixedProfile.copy();
     final importedModel =
-        model?.isNotEmpty == true ? model! : fixedProfile.paramConfig.model;
-    fixedProfile.paramConfig = _metadataDefaultsForModel(importedModel);
-    var loadedCount = fixedProfile.paramConfig.loadJson(
+        model?.isNotEmpty == true ? model! : working.paramConfig.model;
+    working.paramConfig = _metadataDefaultsForModel(importedModel);
+    var loadedCount = working.paramConfig.loadJson(
       _metadataSettingsJson(metadata, model: model),
     );
     final seedJson = _metadataSeedJson(metadata);
-    loadedCount += fixedProfile.paramConfig.loadJson(seedJson);
-    _keepHighEffortDefaults(fixedProfile.paramConfig);
+    loadedCount += working.paramConfig.loadJson(seedJson);
+    _keepHighEffortDefaults(working.paramConfig);
     final negative = _metadataNegativePrompt(metadata);
     if (negative != null) {
-      fixedProfile.negativePromptConfig = fixedPromptConfig(
+      working.negativePromptConfig = fixedPromptConfig(
         negative,
         negative: true,
       );
-      fixedProfile.paramConfig.negativePrompt = negative;
+      working.paramConfig.negativePrompt = negative;
       loadedCount++;
     } else {
-      fixedProfile.negativePromptConfig = fixedPromptConfig(
-        fixedProfile.paramConfig.negativePrompt,
+      working.negativePromptConfig = fixedPromptConfig(
+        working.paramConfig.negativePrompt,
         negative: true,
       );
     }
     final positive = prompt ?? _metadataBasePrompt(metadata);
     if (positive != null) {
-      fixedProfile.rootPromptConfig = fixedPromptConfig(
+      working.rootPromptConfig = fixedPromptConfig(
         _normalizeImportedTextPrompt(
           positive,
           metadata,
-          targetModel: fixedProfile.paramConfig.model,
+          targetModel: working.paramConfig.model,
         ),
       );
       loadedCount++;
     } else {
-      fixedProfile.rootPromptConfig = fixedPromptConfig('');
+      working.rootPromptConfig = fixedPromptConfig('');
     }
     final characters = _metadataCharacters(metadata, model: model);
     if (characters != null) {
-      fixedProfile.characterConfigList = characters;
+      working.characterConfigList = characters;
       loadedCount += max(1, characters.length);
     } else {
-      fixedProfile.characterConfigList = [];
+      working.characterConfigList = [];
     }
-    promptMode = PromptMode.fixed;
+    if (loadedCount == 0) return 0;
+    fixedProfile = working;
+    _usingImportedFixedProfile = true;
+    _importedFixedRevision++;
+    _syncSettingsWithActiveProfile();
     notifyListeners();
     return loadedCount;
   }
@@ -1133,7 +1372,9 @@ class PayloadConfig extends ChangeNotifier {
     if (loadedCount == 0) return 0;
     fixedProfile = working;
     if (options.settings) _disableTransientGenerationInputs();
-    promptMode = PromptMode.fixed;
+    _usingImportedFixedProfile = true;
+    _importedFixedRevision++;
+    _syncSettingsWithActiveProfile();
     notifyListeners();
     return loadedCount;
   }
@@ -1188,8 +1429,16 @@ class PayloadConfig extends ChangeNotifier {
   }
 
   void switchPromptMode() {
-    promptMode =
-        promptMode == PromptMode.random ? PromptMode.fixed : PromptMode.random;
+    if (_usingImportedFixedProfile) {
+      _usingImportedFixedProfile = false;
+      currentPromptScheme.mode = PromptMode.random;
+    } else {
+      currentPromptScheme.mode = currentPromptScheme.mode == PromptMode.random
+          ? PromptMode.fixed
+          : PromptMode.random;
+    }
+    _syncSettingsWithActiveProfile();
+    notifyListeners();
   }
 
   static PromptMode _promptModeFromJson(Map<String, dynamic> json) {
