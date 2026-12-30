@@ -6858,6 +6858,186 @@ void main() {
     expect(vm3.lastAnlasBalances['pst-m2'], isNull);
     await tester.pump(const Duration(seconds: 5));
   });
+
+  testWidgets(
+      'MEDIUM-02: V5 mixed-endpoint batch isolates mid-batch and final Opus usage settlement per request endpoint',
+      (tester) async {
+    final config = GetIt.I<PayloadConfig>();
+    config.paramConfig
+      ..model = 'nai-diffusion-5-full'
+      ..sizes = const [GenerationSize(width: 832, height: 1216)]
+      ..steps = 28
+      ..nSamples = 1;
+    config
+      ..generationCount = 7
+      ..generationIntervalSec = 0;
+    config.settings
+      ..debugApiEnabled = false
+      ..parallelApiEnabled = true
+      ..apiKey = 'pst-v5'
+      ..apiTokens = [
+        ApiTokenConfig(
+          label: 'V5Mixed',
+          token: 'pst-v5',
+          isPrimary: true,
+          allowFree: true,
+          allowPoints: true,
+          apiBaseUrl: 'https://v5-a.example.com',
+        ),
+      ];
+
+    final imgBytes = Uint8List.fromList(
+      img.encodePng(img.Image(width: 8, height: 8, numChannels: 3)),
+    );
+    final respZip = directorResponseZip([imgBytes]);
+    final observedAt = DateTime.now();
+    var v5Started = false;
+    var v5RequestsSent = 0;
+    var midBatchRefreshed = false;
+    final v5Endpoints = <String>[];
+    final v5AccountUrls = <String>[];
+    final v5Finalized = Completer<void>();
+
+    final vm = GenerationPageViewmodel(
+      apiService: _ScriptedSplitApiService((request) async {
+        v5RequestsSent++;
+        v5Endpoints.add(request.endpoint);
+        if (v5RequestsSent == 3) {
+          config.settings.apiTokens.first.apiBaseUrl =
+              'https://v5-b.example.com';
+        } else if (v5RequestsSent == 5) {
+          config.settings.apiTokens.first.apiBaseUrl =
+              'https://v5-a.example.com';
+        } else if (v5RequestsSent == 6) {
+          config.settings.apiTokens.first.apiBaseUrl =
+              'https://v5-b.example.com';
+        }
+        return ApiResponse(status: '200', data: respZip);
+      }),
+      accountService: _ScriptedAccountService(
+        (_) async => null,
+        onFetchWithBase: (token, apiBaseUrl) async {
+          if (token != 'pst-v5') return null;
+          if (!v5Started) {
+            return SubscriptionInfo(
+              anlas: 100,
+              tier: 3,
+              active: true,
+              usage: OpusUsage(
+                percent: 90.0,
+                isNegative: false,
+                secondsPerPercent: 6048,
+                observedAt: observedAt,
+              ),
+            );
+          }
+          v5AccountUrls.add(apiBaseUrl);
+          if (v5RequestsSent < 5) {
+            return SubscriptionInfo(
+              anlas: 100,
+              tier: 3,
+              active: true,
+              usage: OpusUsage(
+                percent: 90.0,
+                isNegative: false,
+                secondsPerPercent: 6048,
+                observedAt: observedAt,
+              ),
+            );
+          }
+          if (!midBatchRefreshed) {
+            midBatchRefreshed = true;
+            return SubscriptionInfo(
+              anlas: 90,
+              tier: 3,
+              active: true,
+              usage: OpusUsage(
+                percent: 75.0,
+                isNegative: false,
+                secondsPerPercent: 6048,
+                observedAt: observedAt,
+              ),
+            );
+          }
+          if (!v5Finalized.isCompleted) v5Finalized.complete();
+          return SubscriptionInfo(
+            anlas: 85,
+            tier: 3,
+            active: true,
+            usage: OpusUsage(
+              percent: 60.0,
+              isNegative: false,
+              secondsPerPercent: 6048,
+              observedAt: observedAt,
+            ),
+          );
+        },
+      ),
+      fileService: _RecordingFileService(),
+      preparationFeedbackBarrier: _skipPreparationFeedbackBarrier,
+    );
+    addTearDown(vm.dispose);
+
+    await vm.refreshSubscriptionSnapshot();
+    v5Started = true;
+    vm.startGeneration();
+    for (var i = 0; i < 150 && !v5Finalized.isCompleted; i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 5)),
+      );
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    await tester.pump(const Duration(milliseconds: 50));
+
+    expect(v5Finalized.isCompleted, isTrue);
+    expect(midBatchRefreshed, isTrue);
+    expect(v5Endpoints, [
+      startsWith('https://v5-a.example.com'),
+      startsWith('https://v5-a.example.com'),
+      startsWith('https://v5-a.example.com'),
+      startsWith('https://v5-b.example.com'),
+      startsWith('https://v5-b.example.com'),
+      startsWith('https://v5-a.example.com'),
+      startsWith('https://v5-b.example.com'),
+    ]);
+    expect(
+      v5AccountUrls.where((u) => u == 'https://v5-b.example.com'),
+      isEmpty,
+    );
+    expect(v5AccountUrls, everyElement('https://v5-a.example.com'));
+    expect(vm.commandList, hasLength(7));
+
+    // Cards 0, 1, 2 (v5-a): settled at 5-result mid-batch refresh (75.0%).
+    for (final idx in [0, 1, 2]) {
+      final card = vm.commandList[idx].value;
+      expect(card.opusUsage?.percent, closeTo(75.0, 0.01));
+      expect(card.opusUsageIsEstimated, isFalse);
+      expect(card.opusUsageSettling, isFalse);
+    }
+    // Cards 3, 4 (v5-b): must NOT receive v5-a's mid-batch Opus usage or preview.
+    for (final idx in [3, 4]) {
+      final card = vm.commandList[idx].value;
+      expect(card.opusUsage, isNull);
+      expect(card.opusUsageIsEstimated, isTrue);
+      expect(card.opusUsageSettling, isFalse);
+    }
+    // Card 5 (v5-a): settled at finalization (60.0%) despite fetchData flipping to v5-b.
+    final card5 = vm.commandList[5].value;
+    expect(card5.opusUsage?.percent, closeTo(60.0, 0.01));
+    expect(card5.opusUsageIsEstimated, isFalse);
+    expect(card5.opusUsageSettling, isFalse);
+    // Card 6 (v5-b): must NOT receive v5-a's final Opus usage, batch cost, or remaining Anlas.
+    final card6 = vm.commandList[6].value;
+    expect(card6.opusUsage, isNull);
+    expect(card6.opusUsageIsEstimated, isTrue);
+    expect(card6.opusUsageSettling, isFalse);
+    expect(card6.batchAnlasCost, isNull);
+    expect(card6.anlasCostIsEstimated, isTrue);
+    expect(card6.anlasRemaining, isNull);
+    expect(vm.lastAnlasBalances['pst-v5'], isNull);
+
+    await tester.pump(const Duration(seconds: 5));
+  });
 }
 
 class _ScriptedAccountService extends AccountService {

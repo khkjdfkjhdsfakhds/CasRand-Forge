@@ -263,6 +263,16 @@ class _SettlementEndpointSnapshot {
   });
 }
 
+class _PendingOpusUsageCommand {
+  final Command<void, InfoCardContent> command;
+  final String? endpointIdentity;
+
+  const _PendingOpusUsageCommand({
+    required this.command,
+    required this.endpointIdentity,
+  });
+}
+
 class _BatchAccounting {
   _BatchAccounting(this.tokens, {required this.reconcileBalances});
 
@@ -278,8 +288,8 @@ class _BatchAccounting {
   final Map<String, Command<void, InfoCardContent>> lastCommands = {};
   final Map<String, int> lastSuccessfulTaskNumbers = {};
   final Map<String, Future<void>> baselineFutures = {};
-  final Map<String, List<Command<void, InfoCardContent>>>
-      pendingOpusUsageCommands = {};
+  final Map<String, List<_PendingOpusUsageCommand>> pendingOpusUsageCommands =
+      {};
   final Map<String, Future<void>> opusUsageRefreshes = {};
   final Map<String, int> resultsSinceOpusUsageRefresh = {};
   int activeRequests = 0;
@@ -793,9 +803,12 @@ class GenerationPageViewmodel extends ChangeNotifier {
   }
 
   ({int tier, bool active, bool opusAvailable}) _subscriptionPricingForToken(
-    String? token,
-  ) {
-    final snapshot = token == null ? null : _freshSubscriptionSnapshot(token);
+    String? token, {
+    String? identity,
+  }) {
+    final snapshot = token == null
+        ? null
+        : _freshSubscriptionSnapshot(token, identity: identity);
     if (snapshot != null) {
       return (
         tier: snapshot.tier,
@@ -806,13 +819,20 @@ class GenerationPageViewmodel extends ChangeNotifier {
     final settings = payloadConfig.settings;
     final owner = _settingsSubscriptionOwnerIdentity;
     final displayToken = settings.effectiveApiTokens.firstOrNull?.token;
-    final settingsMatchesToken = token == null
-        ? (owner == null ||
-            (displayToken != null &&
-                owner == _subscriptionRefreshIdentity(settings, displayToken)))
-        : (_isDisplaySubscriptionToken(token) &&
-            (owner == null ||
-                owner == _subscriptionRefreshIdentity(settings, token)));
+    final settingsMatchesToken = identity != null
+        ? (owner != null
+            ? owner == identity
+            : (token != null &&
+                _isDisplaySubscriptionToken(token) &&
+                _subscriptionRefreshIdentity(settings, token) == identity))
+        : token == null
+            ? (owner == null ||
+                (displayToken != null &&
+                    owner ==
+                        _subscriptionRefreshIdentity(settings, displayToken)))
+            : (_isDisplaySubscriptionToken(token) &&
+                (owner == null ||
+                    owner == _subscriptionRefreshIdentity(settings, token)));
     if (settingsMatchesToken) {
       return (
         tier: settings.subscriptionTier,
@@ -2317,6 +2337,7 @@ class GenerationPageViewmodel extends ChangeNotifier {
           payloadResult: payloadResult,
           batch: i2iBatch,
           vibeExtractionAnlas: 0,
+          subscriptionIdentity: requestIdentity,
         );
         final totalEstimatedCost =
             estimatedGenerationCost + vibeExtractionAnlas;
@@ -2511,15 +2532,22 @@ class GenerationPageViewmodel extends ChangeNotifier {
           payloadResult: payloadResult,
           batch: i2iBatch,
           vibeExtractionAnlas: vibeExtractionAnlas,
+          subscriptionIdentity: requestIdentity,
         );
         final model = payloadResult.payload['model']?.toString() ?? '';
-        final opusPreview =
-            directorBatch ? null : _opusPreviewFor(token: token, model: model);
+        final opusPreview = directorBatch
+            ? null
+            : _opusPreviewFor(
+                token: token,
+                model: model,
+                subscriptionIdentity: requestIdentity,
+              );
         final settleOpusUsage = !directorBatch &&
             _shouldSettleOpusUsage(
               token: token,
               model: model,
               debugApiEnabled: settings.debugApiEnabled,
+              subscriptionIdentity: requestIdentity,
             );
         final submissions = <GeneratedImageStorageSubmission>[];
         final contents = <InfoCardContent>[];
@@ -2942,6 +2970,7 @@ class GenerationPageViewmodel extends ChangeNotifier {
     required PayloadGenerationResult payloadResult,
     required I2iRequestBatch? batch,
     required int vibeExtractionAnlas,
+    String? subscriptionIdentity,
   }) {
     try {
       if (payloadResult.payload['req_type'] != null) {
@@ -2967,7 +2996,8 @@ class GenerationPageViewmodel extends ChangeNotifier {
           (parameters['director_reference_images'] as List?)?.length ?? 0;
       final vibeCount =
           (parameters['reference_image_multiple'] as List?)?.length ?? 0;
-      final pricing = _subscriptionPricingForToken(token);
+      final pricing =
+          _subscriptionPricingForToken(token, identity: subscriptionIdentity);
       final tier = pricing.tier;
       final subscriptionActive = pricing.active;
       final opusUsageAvailable = pricing.opusAvailable;
@@ -3148,8 +3178,12 @@ class GenerationPageViewmodel extends ChangeNotifier {
     }
   }
 
-  SubscriptionInfo? _freshSubscriptionSnapshot(String token) {
-    final key = _subscriptionRefreshIdentity(payloadConfig.settings, token);
+  SubscriptionInfo? _freshSubscriptionSnapshot(
+    String token, {
+    String? identity,
+  }) {
+    final key =
+        identity ?? _subscriptionRefreshIdentity(payloadConfig.settings, token);
     final fetchedAt = _subscriptionSnapshotTimes[key];
     if (fetchedAt == null ||
         DateTime.now().difference(fetchedAt) >= const Duration(minutes: 2)) {
@@ -3161,9 +3195,11 @@ class GenerationPageViewmodel extends ChangeNotifier {
   OpusUsage? _opusPreviewFor({
     required String token,
     required String model,
+    String? subscriptionIdentity,
   }) {
     if (!model.contains('diffusion-5')) return null;
-    final snapshot = _freshSubscriptionSnapshot(token);
+    final snapshot =
+        _freshSubscriptionSnapshot(token, identity: subscriptionIdentity);
     if (snapshot == null || !snapshot.active || snapshot.tier < opusTier) {
       return null;
     }
@@ -3174,9 +3210,11 @@ class GenerationPageViewmodel extends ChangeNotifier {
     required String token,
     required String model,
     required bool debugApiEnabled,
+    String? subscriptionIdentity,
   }) {
     if (debugApiEnabled || !model.contains('diffusion-5')) return false;
-    final snapshot = _freshSubscriptionSnapshot(token);
+    final snapshot =
+        _freshSubscriptionSnapshot(token, identity: subscriptionIdentity);
     return snapshot == null || (snapshot.active && snapshot.tier >= opusTier);
   }
 
@@ -3206,6 +3244,7 @@ class GenerationPageViewmodel extends ChangeNotifier {
           batch: batch,
           command: command,
           token: token,
+          endpointIdentity: settlementEndpoint?.identity,
         );
       }
     } else if (content.imageBytes != null &&
@@ -3255,9 +3294,14 @@ class GenerationPageViewmodel extends ChangeNotifier {
       return;
     }
     _recordSubscriptionInfo(token, info, identity: resolvedEndpoint.identity);
+    final canApplySettlement = settlementEndpoint != null;
     final remaining = info.anlas;
     if (remaining == null) {
-      _applyUsageSettlement(command, info.usage);
+      if (canApplySettlement) {
+        _applyUsageSettlement(command, info.usage);
+      } else {
+        _finishUsageSettlementWithoutSnapshot(command);
+      }
       return;
     }
     final baselineIsFresh = effectiveStartingBalanceTime != null &&
@@ -3269,15 +3313,26 @@ class GenerationPageViewmodel extends ChangeNotifier {
             effectiveStartingBalance >= remaining
         ? effectiveStartingBalance - remaining
         : null;
+    final effectiveRemaining =
+        canApplySettlement ? remaining : command.value.anlasRemaining;
+    final effectiveUsage =
+        canApplySettlement ? info.usage : command.value.opusUsage;
+    final effectiveUsageIsEstimated = canApplySettlement
+        ? info.usage == null
+        : command.value.opusUsageIsEstimated;
     command.value = command.value.copyWith(
       anlasCost: exactCost ?? command.value.anlasCost,
       anlasCostIsEstimated: exactCost == null,
-      anlasRemaining: remaining,
-      opusUsage: info.usage,
-      opusUsageIsEstimated: info.usage == null,
+      anlasRemaining: effectiveRemaining,
+      opusUsage: effectiveUsage,
+      opusUsageIsEstimated: effectiveUsageIsEstimated,
       opusUsageSettling: false,
     );
-    _applyUsageSettlement(command, info.usage);
+    if (canApplySettlement) {
+      _applyUsageSettlement(command, info.usage);
+    } else {
+      _finishUsageSettlementWithoutSnapshot(command);
+    }
     notifyListeners();
   }
 
@@ -3285,8 +3340,14 @@ class GenerationPageViewmodel extends ChangeNotifier {
     required _BatchAccounting batch,
     required Command<void, InfoCardContent> command,
     required String token,
+    String? endpointIdentity,
   }) {
-    batch.pendingOpusUsageCommands.putIfAbsent(token, () => []).add(command);
+    batch.pendingOpusUsageCommands.putIfAbsent(token, () => []).add(
+          _PendingOpusUsageCommand(
+            command: command,
+            endpointIdentity: endpointIdentity,
+          ),
+        );
     final resultCount = (batch.resultsSinceOpusUsageRefresh[token] ?? 0) + 1;
     batch.resultsSinceOpusUsageRefresh[token] = resultCount;
     if (resultCount >= _opusUsageRefreshResultThreshold) {
@@ -3301,7 +3362,7 @@ class GenerationPageViewmodel extends ChangeNotifier {
     if (batch.opusUsageRefreshes.containsKey(token)) return;
     final pending = batch.pendingOpusUsageCommands[token];
     if (pending == null || pending.isEmpty) return;
-    final commands = List<Command<void, InfoCardContent>>.of(pending);
+    final entries = List<_PendingOpusUsageCommand>.of(pending);
     pending.clear();
     batch.resultsSinceOpusUsageRefresh[token] = 0;
 
@@ -3309,7 +3370,7 @@ class GenerationPageViewmodel extends ChangeNotifier {
     refresh = _refreshBatchOpusUsage(
       batch: batch,
       token: token,
-      commands: commands,
+      entries: entries,
     ).whenComplete(() {
       if (identical(batch.opusUsageRefreshes[token], refresh)) {
         batch.opusUsageRefreshes.remove(token);
@@ -3327,7 +3388,7 @@ class GenerationPageViewmodel extends ChangeNotifier {
   Future<void> _refreshBatchOpusUsage({
     required _BatchAccounting batch,
     required String token,
-    required List<Command<void, InfoCardContent>> commands,
+    required List<_PendingOpusUsageCommand> entries,
   }) async {
     final endpoint = batch.endpoints[token] ??
         _captureSettlementEndpoint(payloadConfig.settings, token);
@@ -3345,32 +3406,43 @@ class GenerationPageViewmodel extends ChangeNotifier {
     if (info == null) {
       batch.pendingOpusUsageCommands
           .putIfAbsent(token, () => [])
-          .insertAll(0, commands);
+          .insertAll(0, entries);
       return;
     }
     _recordSubscriptionInfo(token, info, identity: endpoint.identity);
-    for (final command in commands) {
-      _applyUsageSettlement(command, info.usage);
+    for (final entry in entries) {
+      if (entry.endpointIdentity != null &&
+          entry.endpointIdentity == endpoint.identity) {
+        _applyUsageSettlement(entry.command, info.usage);
+      } else {
+        _finishUsageSettlementWithoutSnapshot(entry.command);
+      }
     }
     notifyListeners();
   }
 
-  List<Command<void, InfoCardContent>> _takePendingOpusUsageCommands(
+  List<_PendingOpusUsageCommand> _takePendingOpusUsageCommands(
     _BatchAccounting batch,
     String token,
   ) {
     final commands = batch.pendingOpusUsageCommands.remove(token);
     batch.resultsSinceOpusUsageRefresh.remove(token);
-    return commands ?? const <Command<void, InfoCardContent>>[];
+    return commands ?? const <_PendingOpusUsageCommand>[];
   }
 
   void _settlePendingBatchOpusUsage(
     _BatchAccounting batch,
     String token,
-    OpusUsage? usage,
-  ) {
-    for (final command in _takePendingOpusUsageCommands(batch, token)) {
-      _applyUsageSettlement(command, usage);
+    OpusUsage? usage, {
+    required String endpointIdentity,
+  }) {
+    for (final entry in _takePendingOpusUsageCommands(batch, token)) {
+      if (entry.endpointIdentity != null &&
+          entry.endpointIdentity == endpointIdentity) {
+        _applyUsageSettlement(entry.command, usage);
+      } else {
+        _finishUsageSettlementWithoutSnapshot(entry.command);
+      }
     }
   }
 
@@ -3378,8 +3450,8 @@ class GenerationPageViewmodel extends ChangeNotifier {
     _BatchAccounting batch,
     String token,
   ) {
-    for (final command in _takePendingOpusUsageCommands(batch, token)) {
-      _finishUsageSettlementWithoutSnapshot(command);
+    for (final entry in _takePendingOpusUsageCommands(batch, token)) {
+      _finishUsageSettlementWithoutSnapshot(entry.command);
     }
   }
 
@@ -3538,7 +3610,12 @@ class GenerationPageViewmodel extends ChangeNotifier {
       return;
     }
     _recordSubscriptionInfo(token, info, identity: resolvedEndpoint.identity);
-    _settlePendingBatchOpusUsage(batch, token, info.usage);
+    _settlePendingBatchOpusUsage(
+      batch,
+      token,
+      info.usage,
+      endpointIdentity: resolvedEndpoint.identity,
+    );
     final remaining = info.anlas;
     if (remaining == null) {
       notifyListeners();
