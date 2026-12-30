@@ -9,7 +9,7 @@ permissions:
 jobs:
   test-supported-desktop:
     # Desktop filesystem/dialog tests require a supported desktop host.
-    runs-on: macos-15
+    runs-on: windows-latest
     steps:
       - name: Check out source
         uses: actions/checkout@v5
