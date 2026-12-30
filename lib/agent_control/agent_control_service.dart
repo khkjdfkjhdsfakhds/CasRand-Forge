@@ -1161,6 +1161,25 @@ class AgentControlService {
     return all.where((view) => !run.baseline.contains(view.identity)).toList();
   }
 
+  _AgentRunState _recordRunTransition(
+    _AgentRunState run, {
+    required bool isSettling,
+  }) {
+    if (!isSettling) {
+      _detachPortListener();
+      if (_activeRun?.runId == run.runId) {
+        _activeRun = null;
+      }
+    } else if (_activeRun?.runId == run.runId) {
+      _activeRun = run;
+    }
+    if (_lastCompletedRun?.runId == run.runId ||
+        _activeRun?.runId == run.runId) {
+      _lastCompletedRun = run;
+    }
+    return run;
+  }
+
   _AgentRunState? _syncRunState([_AgentRunState? targetRun]) {
     var run = targetRun ?? _activeRun;
     if (run == null) return null;
@@ -1185,19 +1204,7 @@ class AgentControlService {
           settling: isSettling,
           memoryCapacityReached: _port.memoryCapacityReached,
         );
-        if (!isSettling) {
-          _detachPortListener();
-          if (_activeRun?.runId == run.runId) {
-            _activeRun = null;
-          }
-        } else if (_activeRun?.runId == run.runId) {
-          _activeRun = run;
-        }
-        if (_lastCompletedRun?.runId == run.runId ||
-            _activeRun?.runId == run.runId) {
-          _lastCompletedRun = run;
-        }
-        return run;
+        return _recordRunTransition(run, isSettling: isSettling);
       }
       if (_activeRun?.runId == run.runId) {
         _activeRun = run;
@@ -1212,19 +1219,10 @@ class AgentControlService {
     final isSettling = results.any(
       (view) => owned.contains(view.identity) && _isResultSettling(view),
     );
-    run = run.withSettling(isSettling);
-    if (!isSettling) {
-      _detachPortListener();
-      if (_activeRun?.runId == run.runId) {
-        _activeRun = null;
-      }
-    } else if (_activeRun?.runId == run.runId) {
-      _activeRun = run;
-    }
-    if (_lastCompletedRun?.runId == run.runId) {
-      _lastCompletedRun = run;
-    }
-    return run;
+    return _recordRunTransition(
+      run.withSettling(isSettling),
+      isSettling: isSettling,
+    );
   }
 
   AgentResultView _findResult(Map<String, dynamic> args) {

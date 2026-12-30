@@ -5074,7 +5074,7 @@ void main() {
     expect(saveCalls, hasLength(1));
     expect((saveCalls.single['param_config'] as Map)['n_samples'], 3);
 
-    // Save error callback fires
+    // Save error callback fires and restores original persisted nSamples
     store.failNextSave = true;
     var saveErrors = 0;
     expect(
@@ -5082,16 +5082,34 @@ void main() {
       isFalse,
     );
     expect(saveErrors, 1);
+    expect(vm.nSamples, 3);
 
-    // Stale UUID switch mid-save aborts cleanly
+    // Drag without save followed by failed save rolls back to pre-drag origin (3)
+    expect(await vm.setNSamples(7, save: false), isTrue);
+    expect(vm.nSamples, 7);
+    store.failNextSave = true;
+    expect(
+      await vm.setNSamples(6, save: true, onSaveError: () => saveErrors++),
+      isFalse,
+    );
+    expect(saveErrors, 2);
+    expect(vm.nSamples, 3);
+
+    // Stale UUID switch mid-save blocks duplicate saves while in flight and rolls back
+    final startParam = config.paramConfig;
     final saveGate = Completer<void>();
     store.saveGate = saveGate;
     final pendingSave = vm.setNSamples(5, save: true);
     await tester.pump();
+    expect(vm.isSavingNSamples, isTrue);
+    expect(vm.canEditNSamples, isFalse);
+    expect(await vm.setNSamples(6), isFalse);
     store.currentUuid = 'uuid-b';
     saveGate.complete();
     await tester.pump();
     expect(await pendingSave, isFalse);
+    expect(vm.isSavingNSamples, isFalse);
+    expect(startParam.nSamples, 3);
   });
 }
 

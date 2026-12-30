@@ -46,7 +46,7 @@ class _StubAccountService extends AccountService {
     required String proxy,
     bool forceRefresh = false,
   }) async =>
-      SubscriptionInfo(anlas: 500, tier: 3, active: true);
+      const SubscriptionInfo(anlas: 500, tier: 3, active: true);
 }
 
 class _CapturingApiService extends ApiService {

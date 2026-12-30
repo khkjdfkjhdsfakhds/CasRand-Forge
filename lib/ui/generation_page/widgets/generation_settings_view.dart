@@ -1,77 +1,17 @@
+import 'dart:async';
+
 import 'package:easy_localization/easy_localization.dart';
 import 'package:flutter/material.dart';
-import 'package:get_it/get_it.dart';
 import 'package:nai_casrand/core/constants/defaults.dart';
 import 'package:nai_casrand/data/models/batch_tool_snapshot.dart';
-import 'package:nai_casrand/data/models/generation_profile.dart';
 import 'package:nai_casrand/data/models/param_config.dart';
 import 'package:nai_casrand/data/models/payload_config.dart';
 import 'package:nai_casrand/data/models/user_input_validation.dart';
-import 'package:nai_casrand/data/services/config_service.dart';
 import 'package:nai_casrand/ui/core/utils/flushbar.dart';
 import 'package:nai_casrand/ui/core/utils/generation_lock.dart';
 import 'package:nai_casrand/ui/core/widgets/editable_list_tile.dart';
 import 'package:nai_casrand/ui/core/widgets/slider_list_tile.dart';
 import 'package:nai_casrand/ui/generation_page/view_models/generation_page_viewmodel.dart';
-
-/// Captures the exact active configuration & profile identity so external
-/// switches never receive stale dialog commits or leak UI reminder state.
-class _NSamplesTargetIdentity {
-  final PayloadConfig payloadConfig;
-  final String? configUuid;
-  final GenerationTarget target;
-  final PromptScheme scheme;
-  final GenerationProfile activeProfile;
-  final ParamConfig paramConfig;
-
-  const _NSamplesTargetIdentity({
-    required this.payloadConfig,
-    required this.configUuid,
-    required this.target,
-    required this.scheme,
-    required this.activeProfile,
-    required this.paramConfig,
-  });
-
-  factory _NSamplesTargetIdentity.capture(PayloadConfig config) {
-    String? uuid;
-    if (GetIt.I.isRegistered<ConfigService>()) {
-      try {
-        uuid = GetIt.I<ConfigService>().currentUuid;
-      } catch (_) {
-        uuid = null;
-      }
-    }
-    return _NSamplesTargetIdentity(
-      payloadConfig: config,
-      configUuid: uuid,
-      target: config.generationTarget,
-      scheme: config.currentPromptScheme,
-      activeProfile: config.activeProfile,
-      paramConfig: config.paramConfig,
-    );
-  }
-
-  @override
-  bool operator ==(Object other) =>
-      other is _NSamplesTargetIdentity &&
-      identical(payloadConfig, other.payloadConfig) &&
-      configUuid == other.configUuid &&
-      target == other.target &&
-      identical(scheme, other.scheme) &&
-      identical(activeProfile, other.activeProfile) &&
-      identical(paramConfig, other.paramConfig);
-
-  @override
-  int get hashCode => Object.hash(
-        identityHashCode(payloadConfig),
-        configUuid,
-        target,
-        identityHashCode(scheme),
-        identityHashCode(activeProfile),
-        identityHashCode(paramConfig),
-      );
-}
 
 class GenerationSettingsView extends StatefulWidget {
   final GenerationPageViewmodel viewmodel;
@@ -85,18 +25,18 @@ class GenerationSettingsView extends StatefulWidget {
 class _GenerationSettingsViewState extends State<GenerationSettingsView> {
   final GlobalKey _noticeScrollKey = GlobalKey();
   late Listenable _mergedListenable;
-  late _NSamplesTargetIdentity _lastTarget;
+  late Object _lastTarget;
   late int _lastObservedNSamples;
   bool _restoredSingleBanner = false;
   bool _applyingLocalEdit = false;
-  _NSamplesTargetIdentity? _dialogTargetIdentity;
+  Object? _dialogTargetIdentity;
 
   GenerationPageViewmodel get viewmodel => widget.viewmodel;
 
   @override
   void initState() {
     super.initState();
-    _lastTarget = _NSamplesTargetIdentity.capture(viewmodel.payloadConfig);
+    _lastTarget = viewmodel.captureNSamplesTarget();
     _lastObservedNSamples = viewmodel.payloadConfig.paramConfig.nSamples;
     _mergedListenable = _buildListenable();
     _mergedListenable.addListener(_handleEnvironmentChanged);
@@ -107,7 +47,7 @@ class _GenerationSettingsViewState extends State<GenerationSettingsView> {
     super.didUpdateWidget(oldWidget);
     if (!identical(oldWidget.viewmodel, widget.viewmodel)) {
       _mergedListenable.removeListener(_handleEnvironmentChanged);
-      _lastTarget = _NSamplesTargetIdentity.capture(viewmodel.payloadConfig);
+      _lastTarget = viewmodel.captureNSamplesTarget();
       _lastObservedNSamples = viewmodel.payloadConfig.paramConfig.nSamples;
       _restoredSingleBanner = false;
       _dialogTargetIdentity = null;
@@ -130,7 +70,7 @@ class _GenerationSettingsViewState extends State<GenerationSettingsView> {
 
   void _handleEnvironmentChanged() {
     final config = viewmodel.payloadConfig;
-    final currentTarget = _NSamplesTargetIdentity.capture(config);
+    final currentTarget = viewmodel.captureNSamplesTarget();
     final currentN = config.paramConfig.nSamples;
     final toolActive = viewmodel.activeBatchTool != null;
 
@@ -161,8 +101,7 @@ class _GenerationSettingsViewState extends State<GenerationSettingsView> {
   }
 
   void _captureDialogGuard() {
-    _dialogTargetIdentity =
-        _NSamplesTargetIdentity.capture(viewmodel.payloadConfig);
+    _dialogTargetIdentity = viewmodel.captureNSamplesTarget();
   }
 
   bool _canCommitDialogInput() {
@@ -171,13 +110,14 @@ class _GenerationSettingsViewState extends State<GenerationSettingsView> {
           commandStatus: viewmodel.commandStatus,
           generation: viewmodel,
         ) ||
-        viewmodel.activeBatchTool != null) {
+        viewmodel.activeBatchTool != null ||
+        viewmodel.isSavingNSamples) {
       if (ScaffoldMessenger.maybeOf(context) != null) {
         showWarningBar(context, context.tr('n_samples_locked_generating'));
       }
       return false;
     }
-    final current = _NSamplesTargetIdentity.capture(viewmodel.payloadConfig);
+    final current = viewmodel.captureNSamplesTarget();
     if (_dialogTargetIdentity == null || current != _dialogTargetIdentity) {
       if (ScaffoldMessenger.maybeOf(context) != null) {
         showWarningBar(context, context.tr('n_samples_target_changed'));
@@ -204,11 +144,11 @@ class _GenerationSettingsViewState extends State<GenerationSettingsView> {
     _applyingLocalEdit = true;
     try {
       setState(() {});
-      viewmodel.setNSamples(
+      unawaited(viewmodel.setNSamples(
         clamped,
         save: save,
         onSaveError: save ? _showSaveError : null,
-      );
+      ));
       _lastObservedNSamples = viewmodel.payloadConfig.paramConfig.nSamples;
     } finally {
       _applyingLocalEdit = false;
@@ -407,7 +347,8 @@ class _GenerationSettingsViewState extends State<GenerationSettingsView> {
           commandStatus: viewmodel.commandStatus,
           generation: viewmodel,
         );
-        final canEditNSamples = !busy && tool == null;
+        final savingNSamples = viewmodel.isSavingNSamples;
+        final canEditNSamples = !busy && tool == null && !savingNSamples;
         final displayedNSamples = tool != null ? 1 : paramConfig.nSamples;
         final noticeCard = _buildNSamplesNoticeCard(
           context,
@@ -463,6 +404,13 @@ class _GenerationSettingsViewState extends State<GenerationSettingsView> {
                 key: const Key('generation-settings-n-samples'),
                 inputKey: const Key('n-samples-input'),
                 leading: const Icon(Icons.collections_outlined),
+                trailing: savingNSamples
+                    ? const SizedBox(
+                        width: 20,
+                        height: 20,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : null,
                 title:
                     '${context.tr('n_samples')}${context.tr('colon')}$displayedNSamples',
                 subtitle: _buildNSamplesSubtitle(

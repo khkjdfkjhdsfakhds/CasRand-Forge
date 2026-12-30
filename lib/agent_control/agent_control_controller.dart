@@ -154,6 +154,12 @@ class AgentControlController extends ChangeNotifier {
     }
     final generation = ++_saveOutputRevision;
     _desiredSaveOutputToLocal = value;
+    _saveOutputToLocal = value;
+    if (identical(lastError, _saveOutputError)) {
+      lastError = null;
+    }
+    _saveOutputError = null;
+    notifyListeners();
     final previousWrite = _saveOutputWrite;
     final completer = Completer<void>();
     _saveOutputWrite = completer.future;
@@ -161,14 +167,11 @@ class AgentControlController extends ChangeNotifier {
       if (previousWrite != null) {
         await previousWrite;
       }
-      if (identical(lastError, _saveOutputError)) {
-        lastError = null;
-      }
-      _saveOutputError = null;
       await _writeSaveOutputPreference(value);
       _persistedSaveOutputToLocal = value;
-      _saveOutputToLocal = value;
-      notifyListeners();
+      if (generation == _saveOutputRevision) {
+        _saveOutputToLocal = value;
+      }
     } catch (error) {
       try {
         if (_preferences.saveOutputToLocal != _persistedSaveOutputToLocal) {

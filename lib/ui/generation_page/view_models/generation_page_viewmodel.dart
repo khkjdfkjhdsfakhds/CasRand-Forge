@@ -52,6 +52,44 @@ const _balanceSettlementRetryDelays = [
   Duration(seconds: 2),
 ];
 
+class _NSamplesTargetSnapshot {
+  final PayloadConfig payloadConfig;
+  final String? configUuid;
+  final GenerationTarget target;
+  final PromptScheme scheme;
+  final GenerationProfile activeProfile;
+  final ParamConfig paramConfig;
+
+  const _NSamplesTargetSnapshot({
+    required this.payloadConfig,
+    required this.configUuid,
+    required this.target,
+    required this.scheme,
+    required this.activeProfile,
+    required this.paramConfig,
+  });
+
+  @override
+  bool operator ==(Object other) =>
+      other is _NSamplesTargetSnapshot &&
+      identical(payloadConfig, other.payloadConfig) &&
+      configUuid == other.configUuid &&
+      target == other.target &&
+      identical(scheme, other.scheme) &&
+      identical(activeProfile, other.activeProfile) &&
+      identical(paramConfig, other.paramConfig);
+
+  @override
+  int get hashCode => Object.hash(
+        identityHashCode(payloadConfig),
+        configUuid,
+        target,
+        identityHashCode(scheme),
+        identityHashCode(activeProfile),
+        identityHashCode(paramConfig),
+      );
+}
+
 typedef PreparationFeedbackBarrier = Future<void> Function();
 typedef I2iBatchPreparer = Future<I2iRequestBatch?> Function({
   required I2IConfig config,
@@ -645,6 +683,12 @@ class GenerationPageViewmodel extends ChangeNotifier {
   int _memoryRunExtraCards = 0;
   int _currentRunProducedCardCount = 0;
   bool _currentRunMemoryCapacityReached = false;
+  final Expando<int> _uncommittedNSamplesOrigin = Expando<int>();
+  final Expando<int> _nSamplesRevisionByConfig = Expando<int>();
+  Future<void> _nSamplesSaveTail = Future<void>.value();
+  int _savingNSamplesCount = 0;
+
+  bool get isSavingNSamples => _savingNSamplesCount > 0;
 
   bool get lastRunMemoryCapacityReached => _currentRunMemoryCapacityReached;
   int get lastRunProducedCardCount => _currentRunProducedCardCount;
@@ -1101,7 +1145,8 @@ class GenerationPageViewmodel extends ChangeNotifier {
 
   bool get canEditNSamples =>
       !isGenerationBusy(commandStatus: commandStatus, generation: this) &&
-      activeBatchTool == null;
+      activeBatchTool == null &&
+      !isSavingNSamples;
 
   int get nSamples => payloadConfig.paramConfig.nSamples;
 
@@ -1113,54 +1158,143 @@ class GenerationPageViewmodel extends ChangeNotifier {
     }
   }
 
+  /// Captures the active config/scheme/profile identity so async saves and
+  /// open UI dialogs never commit across an external target change.
+  Object captureNSamplesTarget() {
+    final config = payloadConfig;
+    final uuid = GetIt.I.isRegistered<ConfigService>()
+        ? _readConfigUuid(GetIt.I<ConfigService>())
+        : null;
+    return _NSamplesTargetSnapshot(
+      payloadConfig: config,
+      configUuid: uuid,
+      target: config.generationTarget,
+      scheme: config.currentPromptScheme,
+      activeProfile: config.activeProfile,
+      paramConfig: config.paramConfig,
+    );
+  }
+
   Future<bool> setNSamples(
     int value, {
     bool save = true,
     VoidCallback? onSaveError,
   }) async {
     if (!canEditNSamples) return false;
+    final startConfig = payloadConfig;
+    final startParamConfig = startConfig.paramConfig;
+    final previousValue = startParamConfig.nSamples;
     final clamped =
         value.clamp(ParamConfig.minNSamples, ParamConfig.maxNSamples);
-    payloadConfig.paramConfig.nSamples = clamped;
+    final rollbackValue =
+        _uncommittedNSamplesOrigin[startParamConfig] ?? previousValue;
+    if (!save) {
+      _uncommittedNSamplesOrigin[startParamConfig] ??= previousValue;
+    }
+    final editRevision = (_nSamplesRevisionByConfig[startParamConfig] ?? 0) + 1;
+    _nSamplesRevisionByConfig[startParamConfig] = editRevision;
+    startParamConfig.nSamples = clamped;
     _costEstimateKey = null;
     refreshCostEstimate();
-    payloadConfig.notifyExternalChange();
+    startConfig.notifyExternalChange();
     notifyListeners();
     if (!save) return true;
-    return persistNSamples(onSaveError: onSaveError);
+    return _persistNSamplesSnapshot(
+      startTarget: captureNSamplesTarget(),
+      startConfig: startConfig,
+      startParamConfig: startParamConfig,
+      rollbackValue: rollbackValue,
+      editRevision: editRevision,
+      onSaveError: onSaveError,
+    );
   }
 
-  Future<bool> persistNSamples({VoidCallback? onSaveError}) async {
-    if (!GetIt.I.isRegistered<ConfigService>()) return true;
-    final store = GetIt.I<ConfigService>();
+  Future<bool> persistNSamples({VoidCallback? onSaveError}) {
     final startConfig = payloadConfig;
-    final startUuid = _readConfigUuid(store);
-    final startTarget = startConfig.generationTarget;
-    final startScheme = startConfig.currentPromptScheme;
-    final startProfile = startConfig.activeProfile;
     final startParamConfig = startConfig.paramConfig;
-    final snapshot = startConfig.toJson();
-    bool isFresh() {
-      if (_disposed || !GetIt.I.isRegistered<PayloadConfig>()) return false;
-      final live = payloadConfig;
-      return identical(live, startConfig) &&
-          _readConfigUuid(store) == startUuid &&
-          live.generationTarget == startTarget &&
-          identical(live.currentPromptScheme, startScheme) &&
-          identical(live.activeProfile, startProfile) &&
-          identical(live.paramConfig, startParamConfig);
+    final rollbackValue = _uncommittedNSamplesOrigin[startParamConfig] ??
+        startParamConfig.nSamples;
+    final editRevision = _nSamplesRevisionByConfig[startParamConfig] ?? 0;
+    return _persistNSamplesSnapshot(
+      startTarget: captureNSamplesTarget(),
+      startConfig: startConfig,
+      startParamConfig: startParamConfig,
+      rollbackValue: rollbackValue,
+      editRevision: editRevision,
+      onSaveError: onSaveError,
+    );
+  }
+
+  Future<bool> _persistNSamplesSnapshot({
+    required Object startTarget,
+    required PayloadConfig startConfig,
+    required ParamConfig startParamConfig,
+    required int rollbackValue,
+    required int editRevision,
+    VoidCallback? onSaveError,
+  }) async {
+    if (!GetIt.I.isRegistered<ConfigService>()) {
+      if ((_nSamplesRevisionByConfig[startParamConfig] ?? 0) == editRevision) {
+        _uncommittedNSamplesOrigin[startParamConfig] = null;
+      }
+      return true;
+    }
+    final store = GetIt.I<ConfigService>();
+    bool isFresh() =>
+        !_disposed &&
+        GetIt.I.isRegistered<PayloadConfig>() &&
+        captureNSamplesTarget() == startTarget;
+
+    void rollbackIfCurrentEdit() {
+      if ((_nSamplesRevisionByConfig[startParamConfig] ?? 0) != editRevision) {
+        return;
+      }
+      startParamConfig.nSamples = rollbackValue;
+      _uncommittedNSamplesOrigin[startParamConfig] = null;
+      if (!_disposed &&
+          GetIt.I.isRegistered<PayloadConfig>() &&
+          identical(payloadConfig, startConfig) &&
+          identical(payloadConfig.paramConfig, startParamConfig)) {
+        _costEstimateKey = null;
+        refreshCostEstimate();
+        startConfig.notifyExternalChange();
+        notifyListeners();
+      }
     }
 
+    final previousSave = _nSamplesSaveTail;
+    final gate = Completer<void>();
+    _nSamplesSaveTail = gate.future;
+    _savingNSamplesCount++;
+    notifyListeners();
     try {
-      await store.saveConfigIfFresh(snapshot, isFresh: isFresh);
+      await previousSave;
       if (!isFresh()) {
+        rollbackIfCurrentEdit();
         onSaveError?.call();
         return false;
       }
+      final snapshot = startConfig.toJson();
+      await store.saveConfigIfFresh(snapshot, isFresh: isFresh);
+      if (!isFresh()) {
+        rollbackIfCurrentEdit();
+        onSaveError?.call();
+        return false;
+      }
+      if ((_nSamplesRevisionByConfig[startParamConfig] ?? 0) == editRevision) {
+        _uncommittedNSamplesOrigin[startParamConfig] = null;
+      }
       return true;
     } catch (_) {
+      rollbackIfCurrentEdit();
       onSaveError?.call();
       return false;
+    } finally {
+      _savingNSamplesCount--;
+      if (!_disposed) {
+        notifyListeners();
+      }
+      gate.complete();
     }
   }
 
@@ -2046,23 +2180,19 @@ class GenerationPageViewmodel extends ChangeNotifier {
         var failureCount = 0;
         if (unknown) {
           markOutcomeUnknown(e);
-          if (scheduledLease != null &&
-              !_currentRunSaveToLocalOutput &&
-              identical(schedulerContext, _scheduler) &&
-              _memoryRunTaskCardBudget.containsKey(scheduledLease.taskNumber)) {
-            _memoryRunTaskCardBudget[scheduledLease.taskNumber] =
-                logicalTask?.cardCommand == null ? 0 : 1;
-          }
+          _trimMemoryRunBudgetOnAbort(
+            lease: scheduledLease,
+            schedulerContext: schedulerContext,
+            logicalTask: logicalTask,
+          );
         } else if (cancelled) {
           if (scheduledLease != null) {
             schedulerContext?.cancel(scheduledLease);
-            if (!_currentRunSaveToLocalOutput &&
-                identical(schedulerContext, _scheduler) &&
-                _memoryRunTaskCardBudget
-                    .containsKey(scheduledLease.taskNumber)) {
-              _memoryRunTaskCardBudget[scheduledLease.taskNumber] =
-                  logicalTask?.cardCommand == null ? 0 : 1;
-            }
+            _trimMemoryRunBudgetOnAbort(
+              lease: scheduledLease,
+              schedulerContext: schedulerContext,
+              logicalTask: logicalTask,
+            );
           }
         } else {
           final scheduledFailure = scheduledLease == null
@@ -3192,6 +3322,21 @@ class GenerationPageViewmodel extends ChangeNotifier {
         _nextCommandForExtraWorker(entry.key);
       }
     }
+  }
+
+  void _trimMemoryRunBudgetOnAbort({
+    required GenerationLease? lease,
+    required GenerationScheduler? schedulerContext,
+    required _LogicalGenerationTask? logicalTask,
+  }) {
+    if (lease == null ||
+        _currentRunSaveToLocalOutput ||
+        !identical(schedulerContext, _scheduler) ||
+        !_memoryRunTaskCardBudget.containsKey(lease.taskNumber)) {
+      return;
+    }
+    _memoryRunTaskCardBudget[lease.taskNumber] =
+        logicalTask?.cardCommand == null ? 0 : 1;
   }
 
   GenerationLease? _claimNextLease(int workerIndex) {

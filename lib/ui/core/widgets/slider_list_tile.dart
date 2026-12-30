@@ -135,22 +135,26 @@ class _SliderValueInputDialogState extends State<_SliderValueInputDialog> {
     super.dispose();
   }
 
+  void _showValidationError() {
+    setState(
+      () => errorText = widget.invalidValueText ?? tr('slider_invalid_value'),
+    );
+  }
+
   void submit() {
     final raw = controller.text.trim();
     final unbounded = widget.unboundedHelperText != null;
     double? parsed;
     if (widget.strictIntegerInput) {
       if (!RegExp(r'^[+-]?\d+$').hasMatch(raw)) {
-        setState(() =>
-            errorText = widget.invalidValueText ?? tr('slider_invalid_value'));
+        _showValidationError();
         return;
       }
       final intValue = int.tryParse(raw);
       final minInt = widget.min.round();
       final maxInt = widget.max.round();
       if (intValue == null || intValue < minInt || intValue > maxInt) {
-        setState(() =>
-            errorText = widget.invalidValueText ?? tr('slider_invalid_value'));
+        _showValidationError();
         return;
       }
       parsed = intValue.toDouble();
@@ -159,8 +163,7 @@ class _SliderValueInputDialogState extends State<_SliderValueInputDialog> {
       if (parsed == null ||
           !parsed.isFinite ||
           (!unbounded && (parsed < widget.min || parsed > widget.max))) {
-        setState(() =>
-            errorText = widget.invalidValueText ?? tr('slider_invalid_value'));
+        _showValidationError();
         return;
       }
     }

@@ -1,7 +1,6 @@
 import 'package:nai_casrand/data/models/batch_tool_snapshot.dart';
 import 'package:nai_casrand/data/services/config_service.dart';
 import 'package:nai_casrand/data/use_cases/prepare_i2i_request_use_case.dart';
-import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 
@@ -2143,7 +2142,7 @@ void main() {
         'Estimated cost: ${genVm.nextCostEstimate.value!.anlas} Anlas',
       );
 
-      // Save error surfaces snackbar feedback
+      // Save error surfaces snackbar feedback and restores previous persisted nSamples
       store.failNext = true;
       await openInputDialog(tester);
       await tester.enterText(find.byKey(const Key('n-samples-input')), '2');
@@ -2151,6 +2150,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.textContaining('Could not save images per request'),
           findsOneWidget);
+      expect(genVm.nSamples, persistedNSamples);
     });
 
     testWidgets(

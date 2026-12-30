@@ -3649,14 +3649,15 @@ void main() {
       controller
           .addListener(() => seenStates.add(controller.saveOutputToLocal));
 
-      // Async put failure (mutates in-memory box before failing or rejects)
+      // Async put failure: updates immediately then rolls back on persistence error
       box.failAsync = true;
-      await controller.setSaveOutputToLocal(true);
+      final pendingAsyncFail = controller.setSaveOutputToLocal(true);
+      expect(controller.saveOutputToLocal, isTrue);
+      await pendingAsyncFail;
       expect(controller.saveOutputToLocal, isFalse);
       expect(box.get('agentControlSaveOutputToLocal') == true, isFalse);
       expect(controller.lastError, isNotNull);
-      expect(seenStates, isNotEmpty);
-      expect(seenStates.last, isFalse);
+      expect(seenStates, [true, false]);
 
       // Sync put failure
       seenStates.clear();
@@ -3665,7 +3666,7 @@ void main() {
       await controller.setSaveOutputToLocal(true);
       expect(controller.saveOutputToLocal, isFalse);
       expect(controller.lastError, isNotNull);
-      expect(seenStates.last, isFalse);
+      expect(seenStates, [true, false]);
 
       // Subsequent successful toggles clear the save error and serialize properly
       box.failSync = false;
