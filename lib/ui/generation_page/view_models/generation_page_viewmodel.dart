@@ -918,12 +918,42 @@ class GenerationPageViewmodel extends ChangeNotifier {
     }
   }
 
-  /// Last known Anlas balance per token (updated after each generation).
+  /// Last known Anlas balance per endpoint/token/proxy identity (updated after each generation).
   final Map<String, int> _lastAnlasBalances = {};
   final Map<String, DateTime> _lastAnlasBalanceTimes = {};
   final Map<String, SubscriptionInfo> _subscriptionSnapshots = {};
   final Map<String, DateTime> _subscriptionSnapshotTimes = {};
-  Map<String, int> get lastAnlasBalances => Map.of(_lastAnlasBalances);
+
+  int? _lastAnlasBalanceFor(String token) =>
+      _lastAnlasBalances[_subscriptionRefreshIdentity(
+        payloadConfig.settings,
+        token,
+      )];
+
+  DateTime? _lastAnlasBalanceTimeFor(String token) =>
+      _lastAnlasBalanceTimes[_subscriptionRefreshIdentity(
+        payloadConfig.settings,
+        token,
+      )];
+
+  Map<String, int> get lastAnlasBalances {
+    final settings = payloadConfig.settings;
+    final result = <String, int>{};
+    for (final entry in settings.effectiveApiTokens) {
+      final value = _lastAnlasBalanceFor(entry.token);
+      if (value != null) {
+        result[entry.token] = value;
+      }
+    }
+    final primaryKey = settings.apiKey;
+    if (primaryKey.isNotEmpty && !result.containsKey(primaryKey)) {
+      final value = _lastAnlasBalanceFor(primaryKey);
+      if (value != null) {
+        result[primaryKey] = value;
+      }
+    }
+    return result;
+  }
 
   /// Estimated Anlas for the next generation, shown on the start buttons
   /// before anything is sent. Null while unknown or still computing.
@@ -1278,9 +1308,9 @@ class GenerationPageViewmodel extends ChangeNotifier {
           info.usage == null ? null : !info.usage!.isNegative;
       _settingsSubscriptionOwnerIdentity = currentIdentity;
     }
-    if (info.anlas != null && effectiveIdentity == currentIdentity) {
-      _lastAnlasBalances[token] = info.anlas!;
-      _lastAnlasBalanceTimes[token] = now;
+    if (info.anlas != null) {
+      _lastAnlasBalances[effectiveIdentity] = info.anlas!;
+      _lastAnlasBalanceTimes[effectiveIdentity] = now;
     }
   }
 
@@ -1811,8 +1841,8 @@ class GenerationPageViewmodel extends ChangeNotifier {
       if (!isTokenEligibleForCurrentGeneration(entry.token)) return false;
       final cost = estimateCurrentGenerationCostForToken(entry.token);
       if (cost > 0) {
-        return _lastAnlasBalances[entry.token] == null ||
-            _lastAnlasBalances[entry.token]! > 0;
+        final balance = _lastAnlasBalanceFor(entry.token);
+        return balance == null || balance > 0;
       }
       return true;
     }).firstOrNull;
@@ -1991,8 +2021,8 @@ class GenerationPageViewmodel extends ChangeNotifier {
           : settings.debugApiEnabled
               ? settings.debugApiPath
               : settings.apiEndpointForToken(token, '/ai/generate-image');
-      startingBalance = _lastAnlasBalances[token];
-      startingBalanceTime = _lastAnlasBalanceTimes[token];
+      startingBalance = _lastAnlasBalanceFor(token);
+      startingBalanceTime = _lastAnlasBalanceTimeFor(token);
       batchAccounting?.activeRequests++;
 
       PayloadGenerationResult? payloadResult;
@@ -3154,11 +3184,15 @@ class GenerationPageViewmodel extends ChangeNotifier {
     required int? startingBalance,
     required DateTime? startingBalanceTime,
   }) async {
-    final requestIdentity =
-        _subscriptionRefreshIdentity(payloadConfig.settings, token);
+    final settings = payloadConfig.settings;
+    final proxy = settings.proxy;
+    final apiBaseUrl = settings.apiBaseUrlForToken(token);
+    final requestIdentity = _subscriptionRefreshIdentity(settings, token);
     final estimatedCost = command.value.anlasCost ?? 0;
     final info = await _fetchSettledSubscription(
       token: token,
+      proxy: proxy,
+      apiBaseUrl: apiBaseUrl,
       startingBalance: startingBalance,
       estimatedCost: estimatedCost,
       startingUsage: command.value.opusUsage,
@@ -3374,6 +3408,8 @@ class GenerationPageViewmodel extends ChangeNotifier {
 
   Future<SubscriptionInfo?> _fetchSettledSubscription({
     required String token,
+    required String proxy,
+    required String apiBaseUrl,
     required int? startingBalance,
     required int estimatedCost,
     OpusUsage? startingUsage,
@@ -3385,11 +3421,14 @@ class GenerationPageViewmodel extends ChangeNotifier {
     final retryDelays =
         !shouldRetry ? const <Duration>[] : _balanceSettlementRetryDelays;
     for (var attempt = 0; attempt <= retryDelays.length; attempt++) {
-      if (attempt > 0) await Future<void>.delayed(retryDelays[attempt - 1]);
+      if (attempt > 0) {
+        await Future<void>.delayed(retryDelays[attempt - 1]);
+        if (_disposed) return lastUsableInfo;
+      }
       final info = await _accountService.fetchSubscriptionForBase(
         token: token,
-        proxy: payloadConfig.settings.proxy,
-        apiBaseUrl: payloadConfig.settings.apiBaseUrlForToken(token),
+        proxy: proxy,
+        apiBaseUrl: apiBaseUrl,
         forceRefresh: true,
       );
       if (info == null) continue;
@@ -3424,11 +3463,15 @@ class GenerationPageViewmodel extends ChangeNotifier {
     await _awaitBatchOpusUsageRefresh(batch, token);
     final command = batch.lastCommands[token];
     if (command == null) return;
-    final requestIdentity =
-        _subscriptionRefreshIdentity(payloadConfig.settings, token);
+    final settings = payloadConfig.settings;
+    final proxy = settings.proxy;
+    final apiBaseUrl = settings.apiBaseUrlForToken(token);
+    final requestIdentity = _subscriptionRefreshIdentity(settings, token);
     final starting = batch.startingBalances[token];
     final info = await _fetchSettledSubscription(
       token: token,
+      proxy: proxy,
+      apiBaseUrl: apiBaseUrl,
       startingBalance: starting,
       estimatedCost: batch.estimatedTotals[token] ?? 0,
     );
@@ -4071,8 +4114,8 @@ class GenerationPageViewmodel extends ChangeNotifier {
     DateTime? startingBalanceTime;
     late final Command<void, InfoCardContent> command;
     commandFunc() async {
-      startingBalance = _lastAnlasBalances[token];
-      startingBalanceTime = _lastAnlasBalanceTimes[token];
+      startingBalance = _lastAnlasBalanceFor(token);
+      startingBalanceTime = _lastAnlasBalanceTimeFor(token);
       try {
         if (!shouldSend()) throw const RequestNotSentException();
         final estimatedCost = estimateDirectorToolAnlas(
@@ -4807,7 +4850,7 @@ class GenerationPageViewmodel extends ChangeNotifier {
       reconcileBalances: !payloadConfig.settings.debugApiEnabled,
     );
     for (final token in batch.tokens) {
-      final knownBalance = _lastAnlasBalances[token];
+      final knownBalance = _lastAnlasBalanceFor(token);
       if (knownBalance != null) batch.startingBalances[token] = knownBalance;
     }
     _activeBatch = batch;

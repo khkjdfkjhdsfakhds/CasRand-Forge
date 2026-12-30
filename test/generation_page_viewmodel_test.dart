@@ -6465,6 +6465,159 @@ void main() {
         vm.estimateCurrentGenerationCostForToken('pst-same'), greaterThan(0));
     expect(vm.isTokenEligibleForCurrentGeneration('pst-same'), isFalse);
   });
+
+  testWidgets(
+      'MEDIUM-02: same token switching apiBaseUrl isolates historical balances and pins settlement retries to original endpoint',
+      (tester) async {
+    final config = GetIt.I<PayloadConfig>();
+    config.paramConfig
+      ..model = 'nai-diffusion-4-5-curated'
+      ..sizes = const [GenerationSize(width: 832, height: 1216)]
+      ..steps = 28
+      ..nSamples = 2;
+    config.settings
+      ..debugApiEnabled = false
+      ..apiKey = ''
+      ..apiTokens = [];
+
+    final imgBytes = Uint8List.fromList(
+      img.encodePng(img.Image(width: 8, height: 8, numChannels: 3)),
+    );
+    final respZip = directorResponseZip([imgBytes, imgBytes]);
+    final capturedRequests = <ApiRequest>[];
+    final settlementUrls = <String>[];
+    var oldSettlePolls = 0;
+    final poll2Completed = Completer<void>();
+
+    final vm = GenerationPageViewmodel(
+      apiService: _CapturingFakeApiService(
+        ApiResponse(status: '200', data: respZip),
+        capturedRequests,
+      ),
+      accountService: _ScriptedAccountService(
+        (_) async => null,
+        onFetchWithBase: (token, apiBaseUrl) async {
+          if (token == 'pst-same' &&
+              apiBaseUrl == AccountService.officialApiBaseUrl) {
+            return const SubscriptionInfo(anlas: 0, tier: 0, active: false);
+          }
+          if (token == 'pst-backup') {
+            return const SubscriptionInfo(anlas: 200, tier: 0, active: false);
+          }
+          if (token == 'pst-same' &&
+              apiBaseUrl == 'https://old-settle.example.com') {
+            if (capturedRequests.isEmpty) {
+              return const SubscriptionInfo(anlas: 100, tier: 0, active: false);
+            }
+            settlementUrls.add(apiBaseUrl);
+            oldSettlePolls++;
+            if (oldSettlePolls == 1) {
+              // Mid-retry switch to new endpoint BEFORE poll #2!
+              config.settings.apiTokens.first.apiBaseUrl =
+                  'https://new-settle.example.com';
+              return const SubscriptionInfo(anlas: 100, tier: 0, active: false);
+            }
+            if (!poll2Completed.isCompleted) poll2Completed.complete();
+            return const SubscriptionInfo(anlas: 70, tier: 0, active: false);
+          }
+          if (token == 'pst-same' &&
+              apiBaseUrl == 'https://new-settle.example.com') {
+            settlementUrls.add(apiBaseUrl);
+            return const SubscriptionInfo(anlas: 999, tier: 3, active: true);
+          }
+          return null;
+        },
+      ),
+      fileService: _RecordingFileService(),
+      preparationFeedbackBarrier: _skipPreparationFeedbackBarrier,
+    );
+    addTearDown(vm.dispose);
+
+    // 1. Endpoint A caches balance == 0 for 'pst-same' and balance == 200 for 'pst-backup'.
+    config.settings
+      ..parallelApiEnabled = true
+      ..apiKey = 'pst-same'
+      ..apiTokens = [
+        ApiTokenConfig(
+          label: 'SamePrimary',
+          token: 'pst-same',
+          isPrimary: true,
+          allowFree: false,
+          allowPoints: true,
+          apiBaseUrl: AccountService.officialApiBaseUrl,
+        ),
+        ApiTokenConfig(
+          label: 'BackupPaid',
+          token: 'pst-backup',
+          allowFree: false,
+          allowPoints: true,
+          apiBaseUrl: AccountService.officialApiBaseUrl,
+        ),
+      ];
+    await vm.refreshSubscriptionSnapshot();
+    expect(vm.lastAnlasBalances['pst-same'], 0);
+
+    // 2. Switch 'pst-same' to relay endpoint: old 0 balance MUST NOT leak or cause 'pst-backup' to win!
+    config.settings.apiTokens.first.apiBaseUrl = 'https://relay.example.com';
+    config.settings.apiTokens.last.apiBaseUrl = 'https://relay.example.com';
+    vm.seedSubscriptionSnapshotForTesting(
+      'pst-backup',
+      const SubscriptionInfo(anlas: 200, tier: 0, active: false),
+    );
+    expect(vm.lastAnlasBalances['pst-same'], isNull);
+
+    vm.runSingleGeneration();
+    for (var i = 0;
+        i < 100 && (vm.currentCommand?.isExecuting.value ?? false);
+        i++) {
+      await tester.pump(const Duration(milliseconds: 20));
+    }
+    expect(capturedRequests, hasLength(1));
+    expect(
+      capturedRequests.single.headers['authorization'],
+      'Bearer pst-same',
+    );
+    await tester.pump(const Duration(seconds: 15));
+
+    // 3. Pin settled subscription retries to original endpoint even when apiBaseUrl changes mid-retry!
+    capturedRequests.clear();
+    config.settings.apiTokens = [
+      ApiTokenConfig(
+        label: 'SameSettle',
+        token: 'pst-same',
+        isPrimary: true,
+        allowFree: false,
+        allowPoints: true,
+        apiBaseUrl: 'https://old-settle.example.com',
+      ),
+    ];
+    await vm.refreshSubscriptionSnapshot();
+    expect(vm.lastAnlasBalances['pst-same'], 100);
+    vm.runSingleGeneration();
+    for (var i = 0; i < 200 && !poll2Completed.isCompleted; i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 5)),
+      );
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    expect(poll2Completed.isCompleted, isTrue);
+    expect(oldSettlePolls, 2);
+    expect(
+      settlementUrls,
+      everyElement('https://old-settle.example.com'),
+    );
+    // New endpoint keeps isolated balance (null) and conservative pricing (> 0).
+    expect(vm.lastAnlasBalances['pst-same'], isNull);
+    expect(
+      vm.estimateCurrentGenerationCostForToken('pst-same'),
+      greaterThan(0),
+    );
+    // Switching back to old endpoint finds the settled balance 70 written cleanly there.
+    config.settings.apiTokens.first.apiBaseUrl =
+        'https://old-settle.example.com';
+    expect(vm.lastAnlasBalances['pst-same'], 70);
+    await tester.pump(const Duration(seconds: 15));
+  });
 }
 
 class _ScriptedAccountService extends AccountService {
