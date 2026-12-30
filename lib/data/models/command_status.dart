@@ -145,8 +145,7 @@ class CommandStatus extends ChangeNotifier {
     final sampleCount = progress?.sampleCount;
     final sampleIndex = progress?.sampleIndex;
     if (sampleCount != null && sampleCount > 1 && sampleIndex != null) {
-      return 'Requesting $current/${total ?? '∞'} '
-          '(${sampleIndex + 1}/$sampleCount) ...';
+      return 'Requesting $current/${total ?? '∞'} · #${sampleIndex + 1} ...';
     }
     return 'Requesting $current/${total ?? '∞'} ...';
   }
@@ -162,8 +161,7 @@ class CommandStatus extends ChangeNotifier {
     final sampleCount = progress?.sampleCount;
     final sampleIndex = progress?.sampleIndex;
     if (sampleCount != null && sampleCount > 1 && sampleIndex != null) {
-      return 'Queued $current/${total ?? '∞'} '
-          '(${sampleIndex + 1}/$sampleCount) ...';
+      return 'Queued $current/${total ?? '∞'} · #${sampleIndex + 1} ...';
     }
     return 'Queued $current/${total ?? '∞'} ...';
   }

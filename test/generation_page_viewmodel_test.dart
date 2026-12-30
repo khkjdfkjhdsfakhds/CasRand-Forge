@@ -7324,7 +7324,14 @@ void main() {
     ));
     await tester.pump();
     expect(find.byIcon(Icons.schedule_outlined), findsOneWidget);
-    expect(find.text('Queued 1/2 (2/3) ...'), findsOneWidget);
+    expect(find.text('Queued 1/2 · #2 ...'), findsOneWidget);
+    expect(
+      vm.commandStatus.requestingLabel(
+        vm.commandList.reversed.first,
+        configuredTotal: 2,
+      ),
+      'Requesting 1/2 · #1 ...',
+    );
 
     gates.single.complete(ApiResponse(status: '200', data: respZip));
     await tester.pump();
