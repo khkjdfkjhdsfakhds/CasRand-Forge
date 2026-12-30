@@ -57,7 +57,7 @@ void showWarningBar(BuildContext context, String message) {
             color: Colors.orange.shade500,
           ),
           const SizedBox(width: 16.0),
-          Text(message),
+          Flexible(child: Text(message)),
         ],
       ),
       behavior: SnackBarBehavior.floating,

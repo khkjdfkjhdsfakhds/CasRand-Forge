@@ -53,6 +53,8 @@ Future<void> showSliderValueInputDialog({
   Key? inputKey,
   String? unboundedHelperText,
   String? invalidValueText,
+  bool strictIntegerInput = false,
+  bool Function()? canCommitInput,
 }) async {
   final step = (max - min) / divisions;
   final places = decimalPlaces ?? _decimalPlacesForStep(step);
@@ -68,6 +70,8 @@ Future<void> showSliderValueInputDialog({
       inputKey: inputKey,
       unboundedHelperText: unboundedHelperText,
       invalidValueText: invalidValueText,
+      strictIntegerInput: strictIntegerInput,
+      canCommitInput: canCommitInput,
       onChanged: onChanged,
     ),
   );
@@ -83,6 +87,8 @@ class _SliderValueInputDialog extends StatefulWidget {
   final Key? inputKey;
   final String? unboundedHelperText;
   final String? invalidValueText;
+  final bool strictIntegerInput;
+  final bool Function()? canCommitInput;
   final ValueChanged<double> onChanged;
 
   const _SliderValueInputDialog({
@@ -95,6 +101,8 @@ class _SliderValueInputDialog extends StatefulWidget {
     required this.inputKey,
     this.unboundedHelperText,
     this.invalidValueText,
+    this.strictIntegerInput = false,
+    this.canCommitInput,
     required this.onChanged,
   });
 
@@ -128,15 +136,36 @@ class _SliderValueInputDialogState extends State<_SliderValueInputDialog> {
   }
 
   void submit() {
-    final parsed = double.tryParse(
-      controller.text.trim().replaceAll(',', '.'),
-    );
+    final raw = controller.text.trim();
     final unbounded = widget.unboundedHelperText != null;
-    if (parsed == null ||
-        !parsed.isFinite ||
-        (!unbounded && (parsed < widget.min || parsed > widget.max))) {
-      setState(() =>
-          errorText = widget.invalidValueText ?? tr('slider_invalid_value'));
+    double? parsed;
+    if (widget.strictIntegerInput) {
+      if (!RegExp(r'^[+-]?\d+$').hasMatch(raw)) {
+        setState(() =>
+            errorText = widget.invalidValueText ?? tr('slider_invalid_value'));
+        return;
+      }
+      final intValue = int.tryParse(raw);
+      final minInt = widget.min.round();
+      final maxInt = widget.max.round();
+      if (intValue == null || intValue < minInt || intValue > maxInt) {
+        setState(() =>
+            errorText = widget.invalidValueText ?? tr('slider_invalid_value'));
+        return;
+      }
+      parsed = intValue.toDouble();
+    } else {
+      parsed = double.tryParse(raw.replaceAll(',', '.'));
+      if (parsed == null ||
+          !parsed.isFinite ||
+          (!unbounded && (parsed < widget.min || parsed > widget.max))) {
+        setState(() =>
+            errorText = widget.invalidValueText ?? tr('slider_invalid_value'));
+        return;
+      }
+    }
+    if (widget.canCommitInput != null && !widget.canCommitInput!()) {
+      Navigator.of(context).pop();
       return;
     }
     widget.onChanged(
@@ -163,7 +192,7 @@ class _SliderValueInputDialogState extends State<_SliderValueInputDialog> {
         controller: controller,
         autofocus: true,
         keyboardType: TextInputType.numberWithOptions(
-          decimal: widget.decimalPlaces > 0,
+          decimal: !widget.strictIntegerInput && widget.decimalPlaces > 0,
           signed: widget.unboundedHelperText != null || widget.min < 0,
         ),
         textInputAction: TextInputAction.done,
@@ -337,36 +366,52 @@ class _RangeValueInputDialogState extends State<_RangeValueInputDialog> {
 
 class SliderListTile extends StatelessWidget {
   final String title;
+  final Widget? subtitle;
   final double sliderValue;
   final double min;
   final double max;
   final int divisions;
   final ValueChanged<double>? onChanged;
+  final ValueChanged<double>? onChangeEnd;
+  final ValueChanged<double>? onInputSubmitted;
   final Widget? leading;
   final Widget? trailing;
   final VoidCallback? onTitleTap;
   final String? inputTitle;
   final int? inputDecimalPlaces;
   final Key? inputKey;
+  final String? invalidValueText;
+  final bool strictIntegerInput;
+  final VoidCallback? onInputOpen;
+  final bool Function()? canCommitInput;
 
   const SliderListTile({
     super.key,
     required this.title,
+    this.subtitle,
     required this.sliderValue,
     required this.min,
     required this.max,
     required this.divisions,
     required this.onChanged,
+    this.onChangeEnd,
+    this.onInputSubmitted,
     this.leading,
     this.trailing,
     this.onTitleTap,
     this.inputTitle,
     this.inputDecimalPlaces,
     this.inputKey,
+    this.invalidValueText,
+    this.strictIntegerInput = false,
+    this.onInputOpen,
+    this.canCommitInput,
   });
 
   void _showInput(BuildContext context) {
-    if (onChanged == null) return;
+    final callback = onInputSubmitted ?? onChanged;
+    if (callback == null) return;
+    onInputOpen?.call();
     showSliderValueInputDialog(
       context: context,
       title: inputTitle ?? _inputTitleFrom(title),
@@ -374,9 +419,12 @@ class SliderListTile extends StatelessWidget {
       min: min,
       max: max,
       divisions: divisions,
-      onChanged: onChanged!,
+      onChanged: callback,
       decimalPlaces: inputDecimalPlaces,
       inputKey: inputKey,
+      invalidValueText: invalidValueText,
+      strictIntegerInput: strictIntegerInput,
+      canCommitInput: canCommitInput,
     );
   }
 
@@ -387,6 +435,7 @@ class SliderListTile extends StatelessWidget {
       children: [
         ListTile(
           title: Text(title),
+          subtitle: subtitle,
           leading: leading,
           trailing: trailing ??
               (onChanged == null
@@ -404,11 +453,13 @@ class SliderListTile extends StatelessWidget {
           child: SizedBox(
             height: kMinInteractiveDimension,
             child: Slider(
-                value: sliderValue.clamp(min, max),
-                min: min,
-                max: max,
-                divisions: divisions,
-                onChanged: onChanged),
+              value: sliderValue.clamp(min, max),
+              min: min,
+              max: max,
+              divisions: divisions,
+              onChanged: onChanged,
+              onChangeEnd: onChanged == null ? null : onChangeEnd,
+            ),
           ),
         )
       ],

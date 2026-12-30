@@ -750,5 +750,20 @@
     "prompt_mode_switch_scheme_to_fixed_effect": "After switching, scheme “{name}” will use its own fixed prompts and parameters. Other schemes keep their current modes.",
     "prompt_mode_switch_scheme_to_random_effect": "After switching, scheme “{name}” will return to its random cascade prompts and parameters. Other schemes keep their current modes.",
     "prompt_mode_switch_imported_to_random_effect": "After switching, generation will leave the Imported Fixed Prompt area and return to scheme “{name}” in random mode. Other schemes keep their current modes.",
-    "prompt_mode_target_changed": "The active scheme or mode changed before confirming. Reopen to switch."
+    "prompt_mode_target_changed": "The active scheme or mode changed before confirming. Reopen to switch.",
+    "n_samples": "Images per request (n_samples)",
+    "n_samples_batch_enhance_hint": "Fixed to 1 image per request in Enhance mode (your profile setting is preserved).",
+    "n_samples_batch_director_hint": "Not applicable to Director Tools (your profile setting is preserved).",
+    "n_samples_batch_director_bg_removal_hint": "Not applicable to Director Tools; Remove Background returns 3 variant images per request (your profile setting is preserved).",
+    "n_samples_locked_generating": "Cannot change images per request while generation or preparation is active.",
+    "n_samples_target_changed": "The active scheme, mode, or configuration changed before confirming. Reopen to edit images per request.",
+    "n_samples_save_failed": "Could not save images per request to storage. Please retry.",
+    "n_samples_invalid_integer": "Enter a whole number between {min} and {max}.",
+    "n_samples_warning_title": "Multi-image request ({n} per request)",
+    "n_samples_warning_finite": "Estimated total: {count} × {n} = {total} images.",
+    "n_samples_warning_unlimited": "Generates {n} images per request continuously until stopped.",
+    "n_samples_warning_oversized": "The locked combination cycle is above the supported task counter limit, so generation cannot start. Reduce the cycle or turn off Run all combinations.",
+    "n_samples_warning_cost_note": "When Opus free conditions apply, at most the 1st base image per request is waived; remaining images and applicable add-ons still cost Anlas. Larger resolutions may cap the maximum images per request on the server.",
+    "n_samples_restored_single_title": "Single-image request restored (1 per request)",
+    "n_samples_restored_single_note": "Whether a request is free still depends on your subscription, model, remaining Opus quota, dimensions, steps, and add-ons."
 }

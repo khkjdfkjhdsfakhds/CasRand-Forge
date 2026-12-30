@@ -24,6 +24,7 @@ import 'package:nai_casrand/data/models/navigation_request.dart';
 import 'package:nai_casrand/data/models/opus_usage.dart';
 import 'package:nai_casrand/data/models/generation_size.dart';
 import 'package:nai_casrand/data/models/generation_performance_diagnostics.dart';
+import 'package:nai_casrand/data/models/i2i_config.dart';
 import 'package:nai_casrand/data/models/info_card_content.dart';
 import 'package:nai_casrand/data/models/param_config.dart';
 import 'package:nai_casrand/data/models/payload_config.dart';
@@ -34,6 +35,7 @@ import 'package:nai_casrand/data/models/vibe_config.dart';
 import 'package:nai_casrand/data/models/vibe_config_v4.dart';
 import 'package:nai_casrand/data/services/account_service.dart';
 import 'package:nai_casrand/data/services/api_service.dart';
+import 'package:nai_casrand/data/services/config_service.dart';
 import 'package:nai_casrand/data/services/file_service.dart';
 import 'package:nai_casrand/data/services/generated_image_storage.dart';
 import 'package:nai_casrand/data/use_cases/anlas_cost.dart';
@@ -4567,6 +4569,552 @@ void main() {
     expect(vm.lastRunMemoryCapacityReached, isTrue);
     expect(vm.lastRunProducedCardCount, 200);
   });
+
+  testWidgets(
+      'AC-09: split-mask Inpaint (serial & parallel) pins tile n_samples=1 and cost while non-split Inpaint delivers N composited results',
+      (tester) async {
+    Future<I2iRequestBatch> makeSplitBatch({required bool distantIslands}) {
+      return tester.runAsync(() async {
+        final cfg = I2IConfig();
+        if (distantIslands) {
+          final base = img.Image(width: 2560, height: 1600, numChannels: 3);
+          final mask = img.Image(width: 2560, height: 1600, numChannels: 3);
+          img.fillRect(mask,
+              x1: 0,
+              y1: 0,
+              x2: 191,
+              y2: 191,
+              color: img.ColorRgb8(255, 255, 255));
+          img.fillRect(mask,
+              x1: 2368,
+              y1: 1408,
+              x2: 2559,
+              y2: 1599,
+              color: img.ColorRgb8(255, 255, 255));
+          cfg.setImage(Uint8List.fromList(img.encodePng(base)));
+          cfg.setMask(Uint8List.fromList(img.encodePng(mask)), []);
+        } else {
+          final base = img.Image(width: 2000, height: 3000, numChannels: 3);
+          final mask = img.Image(width: 2000, height: 3000, numChannels: 3);
+          img.fillRect(mask,
+              x1: 50,
+              y1: 50,
+              x2: 1950,
+              y2: 2950,
+              color: img.ColorRgb8(255, 255, 255));
+          cfg.setImage(Uint8List.fromList(img.encodePng(base)));
+          cfg.setMask(Uint8List.fromList(img.encodePng(mask)), []);
+        }
+        return (await PrepareI2iRequestUseCase(config: cfg)
+            .planBatch(targetWidth: 832, targetHeight: 1216))!;
+      }).then((b) => b!);
+    }
+
+    // 1. Serial split inpaint with nSamples = 8 + Vibe surcharge
+    final serialBatch = await makeSplitBatch(distantIslands: false);
+    expect(serialBatch.isSplit, isTrue);
+    expect(serialBatch.serial, isTrue);
+
+    final config = GetIt.I<PayloadConfig>();
+    config.paramConfig
+      ..model = 'nai-diffusion-4-5-full'
+      ..steps = 28
+      ..nSamples = 8;
+    config.generationCount = 1;
+    config.generationIntervalSec = 0;
+    config.settings
+      ..debugApiEnabled = true
+      ..subscriptionStatusKnown = true
+      ..subscriptionActive = false
+      ..subscriptionTier = 0;
+    config.vibeConfigListV4.addAll(List.generate(
+      5,
+      (i) => VibeConfigV4(
+        fileName: 'v-$i.naiv4vibe',
+        vibeB64: 'vibe-$i',
+        referenceStrength: 0.5,
+      ),
+    ));
+    config.setVibeEnabled(true);
+
+    final baseImg = img.Image(width: 128, height: 128, numChannels: 3);
+    config.i2iConfig.setPreparedImage(
+      Uint8List.fromList(img.encodePng(baseImg)),
+      width: 2000,
+      height: 3000,
+    );
+    final maskSmall = img.Image(width: 128, height: 128, numChannels: 3);
+    img.fill(maskSmall, color: img.ColorRgb8(255, 255, 255));
+    config.i2iConfig.setMask(Uint8List.fromList(img.encodePng(maskSmall)), []);
+    config.setI2iEnabled(true);
+
+    final sizedCache = <String, Uint8List>{};
+    Uint8List pngFor(int w, int h) => sizedCache.putIfAbsent(
+          '${w}x$h',
+          () => Uint8List.fromList(
+            img.encodePng(img.Image(width: w, height: h, numChannels: 3)),
+          ),
+        );
+
+    final api1 = _SequenceApiService(
+      List.generate(serialBatch.tileCount, (idx) {
+        final p = serialBatch.plans[idx];
+        return ApiResponse(
+          status: '200',
+          data: directorResponseZip([pngFor(p.width, p.height)]),
+        );
+      }),
+    );
+    final vm1 = GenerationPageViewmodel(
+      apiService: api1,
+      fileService: _RecordingFileService(),
+      preparationFeedbackBarrier: _skipPreparationFeedbackBarrier,
+      prepareI2iBatch: ({
+        required config,
+        required targetWidth,
+        required targetHeight,
+        required transparentBackground,
+      }) async =>
+          serialBatch,
+    );
+    addTearDown(vm1.dispose);
+
+    vm1.refreshCostEstimate();
+    await tester.pump();
+    final expectedSplitBase = estimateBatchAnlasCost(
+      tiles: serialBatch.plans
+          .map((p) => (width: p.width, height: p.height))
+          .toList(),
+      steps: 28,
+      action: 'infill',
+      strength: serialBatch.plans.first.strength,
+      model: 'nai-diffusion-4-5-full-inpainting',
+      subscriptionActive: false,
+      nSamples: 1,
+    );
+    final expectedSplitCost =
+        expectedSplitBase.anlas + extraVibeAnlas * 1 * serialBatch.plans.length;
+    expect(vm1.nextCostEstimate.value?.anlas, expectedSplitCost);
+
+    vm1.startGeneration();
+    for (var attempt = 0;
+        attempt < 1000 && vm1.commandStatus.isGenerationActive.value;
+        attempt++) {
+      await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)));
+      await tester.pump(const Duration(milliseconds: 10));
+    }
+    await tester.pump();
+    expect(api1.requests, hasLength(serialBatch.tileCount));
+    for (final req in api1.requests) {
+      expect((req.payload['parameters'] as Map)['n_samples'], 1);
+    }
+    expect(vm1.commandList, hasLength(1));
+    expect(vm1.commandList.single.value.anlasCost, expectedSplitCost);
+    expect(config.paramConfig.nSamples, 8);
+
+    // 2. Parallel (non-serial) split inpaint with nSamples = 8
+    final parallelBatch = await makeSplitBatch(distantIslands: true);
+    expect(parallelBatch.isSplit, isTrue);
+    expect(parallelBatch.serial, isFalse);
+    final api2 = _SequenceApiService(
+      List.generate(parallelBatch.tileCount, (idx) {
+        final p = parallelBatch.plans[idx];
+        return ApiResponse(
+          status: '200',
+          data: directorResponseZip([pngFor(p.width, p.height)]),
+        );
+      }),
+    );
+    final vm2 = GenerationPageViewmodel(
+      apiService: api2,
+      fileService: _RecordingFileService(),
+      preparationFeedbackBarrier: _skipPreparationFeedbackBarrier,
+      prepareI2iBatch: ({
+        required config,
+        required targetWidth,
+        required targetHeight,
+        required transparentBackground,
+      }) async =>
+          parallelBatch,
+    );
+    addTearDown(vm2.dispose);
+    final beforeVm2Cards = vm2.commandList.length;
+    vm2.startGeneration();
+    for (var attempt = 0;
+        attempt < 1000 && vm2.commandStatus.isGenerationActive.value;
+        attempt++) {
+      await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)));
+      await tester.pump(const Duration(milliseconds: 10));
+    }
+    await tester.pump();
+    expect(api2.requests, hasLength(parallelBatch.tileCount));
+    for (final req in api2.requests) {
+      expect((req.payload['parameters'] as Map)['n_samples'], 1);
+    }
+    expect(vm2.commandList.length - beforeVm2Cards, 1);
+    expect(config.paramConfig.nSamples, 8);
+
+    // 3. Non-split Inpaint preserves nSamples = 3 and delivers 3 composited results.
+    final singleTileBatch = await tester.runAsync(() async {
+      final cfg = I2IConfig();
+      final base = img.Image(width: 512, height: 512, numChannels: 3);
+      final mask = img.Image(width: 512, height: 512, numChannels: 3);
+      img.fillRect(mask,
+          x1: 128,
+          y1: 128,
+          x2: 384,
+          y2: 384,
+          color: img.ColorRgb8(255, 255, 255));
+      cfg.setImage(Uint8List.fromList(img.encodePng(base)));
+      cfg.setMask(Uint8List.fromList(img.encodePng(mask)), []);
+      return (await PrepareI2iRequestUseCase(config: cfg)
+          .planBatch(targetWidth: 832, targetHeight: 1216))!;
+    });
+    expect(singleTileBatch!.isSplit, isFalse);
+    config.paramConfig.nSamples = 3;
+    final singlePlan = singleTileBatch.plans.single;
+    final threeSamples = List.generate(3, (i) {
+      final im = img.Image(
+          width: singlePlan.width, height: singlePlan.height, numChannels: 3);
+      img.fill(im, color: img.ColorRgb8(20 + i * 30, 40, 60));
+      return Uint8List.fromList(img.encodePng(im));
+    });
+    final api3 = _FakeApiService(
+      ApiResponse(status: '200', data: directorResponseZip(threeSamples)),
+    );
+    final vm3 = GenerationPageViewmodel(
+      apiService: api3,
+      fileService: _RecordingFileService(),
+      preparationFeedbackBarrier: _skipPreparationFeedbackBarrier,
+      prepareI2iBatch: ({
+        required config,
+        required targetWidth,
+        required targetHeight,
+        required transparentBackground,
+      }) async =>
+          singleTileBatch,
+    );
+    addTearDown(vm3.dispose);
+    final beforeVm3Cards = vm3.commandList.length;
+    vm3.startGeneration();
+    for (var attempt = 0;
+        attempt < 1000 && vm3.commandStatus.isGenerationActive.value;
+        attempt++) {
+      await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)));
+      await tester.pump(const Duration(milliseconds: 10));
+    }
+    await tester.pump();
+    expect(api3.requests, hasLength(1));
+    expect((api3.requests.single.payload['parameters'] as Map)['n_samples'], 3);
+    expect(vm3.commandList.length - beforeVm3Cards, 3);
+  });
+
+  testWidgets(
+      'AC-10: Takoma concurrency disables consecutive-seed fanout when nSamples == 3 while keeping multi-worker and fixed-seed behavior',
+      (tester) async {
+    final outputImage = img.Image(width: 64, height: 64, numChannels: 3);
+    final samplePng = Uint8List.fromList(img.encodePng(outputImage));
+    final api = _WaitingFanoutApiService(
+      4,
+      ApiResponse(
+        status: '200',
+        data: directorResponseZip([samplePng, samplePng, samplePng]),
+      ),
+    );
+    final viewmodel = GenerationPageViewmodel(
+      apiService: api,
+      fileService: _RecordingFileService(),
+    );
+    addTearDown(viewmodel.dispose);
+    final config = GetIt.I<PayloadConfig>();
+    config.rootPromptConfig = PromptConfig(
+      selectionMethod: 'single_sequential',
+      strs: ['prompt_a', 'prompt_b', 'prompt_c', 'prompt_d'],
+      prompts: [],
+    );
+    config.paramConfig
+      ..model = 'nai-diffusion-5-full'
+      ..nSamples = 3
+      ..randomSeed = true;
+    config
+      ..generationCount = 4
+      ..generationIntervalSec = 0;
+    config.settings
+      ..updatePrimaryApiKey('takoma-fanout-token')
+      ..parallelApiEnabled = true
+      ..debugApiEnabled = false;
+    config.settings.apiTokens
+      ..clear()
+      ..add(ApiTokenConfig(
+        label: 'Takoma',
+        token: 'takoma-fanout-token',
+        isPrimary: true,
+        apiBaseUrl: 'https://api.takoma.app',
+        concurrency: 4,
+      ));
+
+    viewmodel.startGeneration();
+    for (var attempt = 0;
+        attempt < 500 && viewmodel.commandStatus.isGenerationActive.value;
+        attempt++) {
+      await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 3)));
+      await tester.pump(const Duration(milliseconds: 4));
+    }
+    await tester.pump();
+
+    expect(api.requests, hasLength(4));
+    for (final request in api.requests) {
+      expect((request.payload['parameters'] as Map)['n_samples'], 3);
+    }
+    // Shared-prompt fanout is disabled, so sequential prompts advance per task.
+    final prompts =
+        api.requests.map((request) => request.payload['input']).toSet();
+    expect(prompts, {'prompt_a', 'prompt_b', 'prompt_c', 'prompt_d'});
+
+    // Fixed seed semantics remain intact when fanout is disabled.
+    final fixedApi = _WaitingFanoutApiService(
+      4,
+      ApiResponse(
+        status: '200',
+        data: directorResponseZip([samplePng, samplePng, samplePng]),
+      ),
+    );
+    final fixedVm = GenerationPageViewmodel(
+      apiService: fixedApi,
+      fileService: _RecordingFileService(),
+    );
+    addTearDown(fixedVm.dispose);
+    config.paramConfig
+      ..randomSeed = false
+      ..seed = 777;
+    fixedVm.startGeneration();
+    for (var attempt = 0;
+        attempt < 500 && fixedVm.commandStatus.isGenerationActive.value;
+        attempt++) {
+      await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 3)));
+      await tester.pump(const Duration(milliseconds: 4));
+    }
+    await tester.pump();
+    expect(fixedApi.requests, hasLength(4));
+    for (final request in fixedApi.requests) {
+      final params = request.payload['parameters'] as Map<String, dynamic>;
+      expect(params['n_samples'], 3);
+      expect(params['seed'], 777);
+    }
+  });
+
+  testWidgets(
+      'AC-04: setNSamples refuses edits during active, stopping, mutating, preparing, single-run, and batch-tool states',
+      (tester) async {
+    final config = GetIt.I<PayloadConfig>();
+    final status = GetIt.I<CommandStatus>();
+    final saveCalls = <Map<String, dynamic>>[];
+    final store = _RecordingSaveConfigService(saveCalls)..currentUuid = 'u1';
+    GetIt.I.registerSingleton<ConfigService>(store);
+
+    final barrier = Completer<void>();
+    final api = _BlockingApiService();
+    final vm = GenerationPageViewmodel(
+      apiService: api,
+      fileService: _RecordingFileService(),
+      preparationFeedbackBarrier: () => barrier.future,
+    );
+    addTearDown(vm.dispose);
+
+    expect(vm.nSamples, 1);
+
+    // 1. active
+    status.isGenerationActive.value = true;
+    expect(await vm.setNSamples(4), isFalse);
+    expect(vm.nSamples, 1);
+    status.isGenerationActive.value = false;
+
+    // 2. stopping
+    status.isStopping.value = true;
+    expect(await vm.setNSamples(4), isFalse);
+    expect(vm.nSamples, 1);
+    status.isStopping.value = false;
+
+    // 3. mutating config
+    status.isMutatingConfig.value = true;
+    expect(await vm.setNSamples(4), isFalse);
+    expect(vm.nSamples, 1);
+    status.isMutatingConfig.value = false;
+
+    // 4. preparing (sendToolToBatch paused in preparationFeedbackBarrier)
+    config.enhanceConfig.setImage(
+      Uint8List.fromList(img.encodePng(img.Image(width: 64, height: 64))),
+    );
+    final prepFuture = vm.sendToolToBatch(BatchToolKind.enhance);
+    await tester.pump();
+    expect(vm.isBusyPreparingOrSingle, isTrue);
+    expect(await vm.setNSamples(4), isFalse);
+    expect(vm.nSamples, 1);
+    status.isStopping.value = true;
+    barrier.complete();
+    await prepFuture;
+    status.isStopping.value = false;
+    await vm.setBatchToolEnabled(BatchToolKind.enhance, false);
+
+    // 5. active batch tool
+    config.activateBatchTool(BatchToolSnapshot.director(
+      payload: const {
+        'req_type': 'bg-removal',
+        'image': 'img',
+        'width': 512,
+        'height': 512,
+      },
+      label: 'Remove Background',
+      outputWidth: 512,
+      outputHeight: 512,
+    ));
+    expect(await vm.setNSamples(4), isFalse);
+    expect(vm.nSamples, 1);
+    config.deactivateBatchTool();
+
+    // 6. single generation executing
+    config.settings.debugApiEnabled = true;
+    vm.runSingleGeneration();
+    await tester.pump();
+    expect(vm.isBusyPreparingOrSingle, isTrue);
+    expect(await vm.setNSamples(4), isFalse);
+    expect(vm.nSamples, 1);
+    api.response.complete(ApiResponse(
+      status: '200',
+      data: directorResponseZip([
+        Uint8List.fromList(img.encodePng(img.Image(width: 32, height: 32))),
+      ]),
+    ));
+    await tester.pump(const Duration(milliseconds: 10));
+    await tester.pump();
+
+    expect(saveCalls, isEmpty);
+  });
+
+  testWidgets(
+      'AC-05: setNSamples save:false skips persistence, persistNSamples reports errors/stale UUID, and rapid 1->8->1 I2I async race does not overwrite newer estimate',
+      (tester) async {
+    final config = GetIt.I<PayloadConfig>();
+    config.paramConfig
+      ..model = 'nai-diffusion-4-5-full'
+      ..steps = 28;
+    config.settings
+      ..subscriptionStatusKnown = true
+      ..subscriptionActive = false
+      ..subscriptionTier = 0;
+    config.i2iConfig.setPreparedImage(
+      Uint8List.fromList(img.encodePng(img.Image(width: 64, height: 64))),
+      width: 832,
+      height: 1216,
+    );
+    config.setI2iEnabled(true);
+
+    final saveCalls = <Map<String, dynamic>>[];
+    final store = _RecordingSaveConfigService(saveCalls)
+      ..currentUuid = 'uuid-a';
+    GetIt.I.registerSingleton<ConfigService>(store);
+
+    final slowEightCompleter = Completer<I2iRequestBatch?>();
+    var planCalls = 0;
+    const oneTileBatch = I2iRequestBatch(
+      plans: [
+        I2iRequestPlan(
+          imageB64: 'aW1hZ2U=',
+          maskB64: null,
+          width: 832,
+          height: 1216,
+          strength: 0.7,
+          noise: 0.2,
+          addOriginalImage: false,
+          composite: null,
+          summary: 'i2i',
+        ),
+      ],
+      serial: true,
+      summary: 'i2i',
+    );
+    final vm = GenerationPageViewmodel(
+      prepareI2iBatch: ({
+        required config,
+        required targetWidth,
+        required targetHeight,
+        required transparentBackground,
+      }) async {
+        planCalls++;
+        // Call 2 corresponds to nSamples=8; hold it so nSamples=1 finishes first.
+        if (planCalls == 2) return slowEightCompleter.future;
+        return oneTileBatch;
+      },
+    );
+    addTearDown(vm.dispose);
+    vm.refreshCostEstimate();
+    await tester.pump();
+    final oneCost = vm.nextCostEstimate.value!.anlas;
+
+    // Rapid 1 -> 8 -> 1 without persisting intermediate ticks
+    expect(await vm.setNSamples(8, save: false), isTrue);
+    await tester.pump();
+    expect(await vm.setNSamples(1, save: false), isTrue);
+    await tester.pump();
+    expect(saveCalls, isEmpty);
+    expect(vm.nextCostEstimate.value?.anlas, oneCost);
+
+    // Late completion of n=8 must NOT overwrite n=1 estimate!
+    slowEightCompleter.complete(oneTileBatch);
+    await tester.pump();
+    expect(vm.nextCostEstimate.value?.anlas, oneCost);
+
+    // Persist once
+    expect(await vm.setNSamples(3, save: true), isTrue);
+    expect(saveCalls, hasLength(1));
+    expect((saveCalls.single['param_config'] as Map)['n_samples'], 3);
+
+    // Save error callback fires
+    store.failNextSave = true;
+    var saveErrors = 0;
+    expect(
+      await vm.setNSamples(4, save: true, onSaveError: () => saveErrors++),
+      isFalse,
+    );
+    expect(saveErrors, 1);
+
+    // Stale UUID switch mid-save aborts cleanly
+    final saveGate = Completer<void>();
+    store.saveGate = saveGate;
+    final pendingSave = vm.setNSamples(5, save: true);
+    await tester.pump();
+    store.currentUuid = 'uuid-b';
+    saveGate.complete();
+    await tester.pump();
+    expect(await pendingSave, isFalse);
+  });
+}
+
+class _RecordingSaveConfigService extends ConfigService {
+  _RecordingSaveConfigService(this.saved);
+
+  final List<Map<String, dynamic>> saved;
+  bool failNextSave = false;
+  Completer<void>? saveGate;
+
+  @override
+  Future<void> saveConfig(Map<String, dynamic> jsonData) async {
+    if (saveGate != null) {
+      final gate = saveGate!;
+      saveGate = null;
+      await gate.future;
+    }
+    if (failNextSave) {
+      failNextSave = false;
+      throw StateError('disk full');
+    }
+    saved.add(jsonData);
+  }
 }
 
 class _DynamicZipApiService extends ApiService {

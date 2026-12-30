@@ -437,6 +437,7 @@ class GeneratePayloadUseCase {
       ..['width'] = plan.width
       ..['height'] = plan.height
       ..['image'] = plan.imageB64
+      ..['n_samples'] = 1
       ..['extra_noise_seed'] = (seed - 1) & 0xFFFFFFFF;
 
     if (plan.isInpaint) {

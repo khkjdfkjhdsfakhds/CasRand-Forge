@@ -41,6 +41,7 @@ import 'package:nai_casrand/data/use_cases/prepare_i2i_request_use_case.dart';
 import 'package:nai_casrand/data/use_cases/prepare_precise_reference_use_case.dart';
 import 'package:nai_casrand/data/use_cases/takoma_generation_request_use_case.dart';
 import 'package:nai_casrand/data/use_cases/prepare_director_tool_request_use_case.dart';
+import 'package:nai_casrand/ui/core/utils/generation_lock.dart';
 import 'package:nai_casrand/ui/generation_page/view_models/generation_scheduler.dart';
 
 const infoCardContentListLength = 200;
@@ -854,6 +855,7 @@ class GenerationPageViewmodel extends ChangeNotifier {
               _usesTransparentI2iBackground(paramConfig, i2i),
         );
         if (batch != null) {
+          final effectiveNSamples = batch.isSplit ? 1 : paramConfig.nSamples;
           final base = estimateBatchAnlasCost(
             tiles: batch.plans
                 .map((plan) => (width: plan.width, height: plan.height))
@@ -868,7 +870,7 @@ class GenerationPageViewmodel extends ChangeNotifier {
             model: effectiveGenerationModel(paramConfig.model,
                 inpaint: batch.plans.first.isInpaint),
             opusUsageAvailable: opusUsageAvailable,
-            nSamples: paramConfig.nSamples,
+            nSamples: effectiveNSamples,
           );
           // Precise references and extra vibes are billed per request, so a
           // split mask pays them once per tile.
@@ -880,7 +882,7 @@ class GenerationPageViewmodel extends ChangeNotifier {
               .length;
           final extraPerRequest = (batchPreciseCount * preciseReferenceAnlas +
                   max(0, vibeCount - freeVibeCount) * extraVibeAnlas) *
-              paramConfig.nSamples;
+              effectiveNSamples;
           estimate = AnlasCost(
             anlas: base.anlas + extraPerRequest * batch.plans.length,
             isFreeUnderOpus: base.isFreeUnderOpus && extraPerRequest == 0,
@@ -1095,6 +1097,71 @@ class GenerationPageViewmodel extends ChangeNotifier {
       GetIt.I<ConfigService>().saveConfig(payloadConfig.toJson());
     }
     notifyListeners();
+  }
+
+  bool get canEditNSamples =>
+      !isGenerationBusy(commandStatus: commandStatus, generation: this) &&
+      activeBatchTool == null;
+
+  int get nSamples => payloadConfig.paramConfig.nSamples;
+
+  static String? _readConfigUuid(ConfigService store) {
+    try {
+      return store.currentUuid;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<bool> setNSamples(
+    int value, {
+    bool save = true,
+    VoidCallback? onSaveError,
+  }) async {
+    if (!canEditNSamples) return false;
+    final clamped =
+        value.clamp(ParamConfig.minNSamples, ParamConfig.maxNSamples);
+    payloadConfig.paramConfig.nSamples = clamped;
+    _costEstimateKey = null;
+    refreshCostEstimate();
+    payloadConfig.notifyExternalChange();
+    notifyListeners();
+    if (!save) return true;
+    return persistNSamples(onSaveError: onSaveError);
+  }
+
+  Future<bool> persistNSamples({VoidCallback? onSaveError}) async {
+    if (!GetIt.I.isRegistered<ConfigService>()) return true;
+    final store = GetIt.I<ConfigService>();
+    final startConfig = payloadConfig;
+    final startUuid = _readConfigUuid(store);
+    final startTarget = startConfig.generationTarget;
+    final startScheme = startConfig.currentPromptScheme;
+    final startProfile = startConfig.activeProfile;
+    final startParamConfig = startConfig.paramConfig;
+    final snapshot = startConfig.toJson();
+    bool isFresh() {
+      if (_disposed || !GetIt.I.isRegistered<PayloadConfig>()) return false;
+      final live = payloadConfig;
+      return identical(live, startConfig) &&
+          _readConfigUuid(store) == startUuid &&
+          live.generationTarget == startTarget &&
+          identical(live.currentPromptScheme, startScheme) &&
+          identical(live.activeProfile, startProfile) &&
+          identical(live.paramConfig, startParamConfig);
+    }
+
+    try {
+      await store.saveConfigIfFresh(snapshot, isFresh: isFresh);
+      if (!isFresh()) {
+        onSaveError?.call();
+        return false;
+      }
+      return true;
+    } catch (_) {
+      onSaveError?.call();
+      return false;
+    }
   }
 
   void addAndRunCommand(Command<void, InfoCardContent> command) {
@@ -2202,6 +2269,7 @@ class GenerationPageViewmodel extends ChangeNotifier {
               (parameters['strength'] as num?)?.toDouble() ??
               1.0;
       if (batch != null && batch.isSplit) {
+        const splitNSamples = 1;
         final base = estimateBatchAnlasCost(
           tiles: plans
               .map((plan) => (width: plan.width, height: plan.height))
@@ -2215,11 +2283,11 @@ class GenerationPageViewmodel extends ChangeNotifier {
           subscriptionActive: subscriptionActive,
           model: model,
           opusUsageAvailable: opusUsageAvailable,
-          nSamples: nSamples,
+          nSamples: splitNSamples,
         );
         final referenceCostPerRequest = (preciseCount * preciseReferenceAnlas +
                 max(0, vibeCount - freeVibeCount) * extraVibeAnlas) *
-            nSamples;
+            splitNSamples;
         return base.anlas +
             referenceCostPerRequest * plans.length +
             vibeExtractionAnlas;
@@ -2248,8 +2316,8 @@ class GenerationPageViewmodel extends ChangeNotifier {
   }
 
   int estimateCurrentGenerationCostForToken(String token) {
-    if (_runningBatchTool != null) {
-      final tool = _runningBatchTool!;
+    final tool = _runningBatchTool ?? activeBatchTool;
+    if (tool != null) {
       if (tool.kind == BatchToolKind.director) {
         return estimateDirectorToolAnlas(
           tool: tool.directorType.isEmpty ? 'bg-removal' : tool.directorType,
@@ -3832,6 +3900,7 @@ class GenerationPageViewmodel extends ChangeNotifier {
         activeBatchTool == null &&
         !lockToAllCombinations &&
         !hasI2iSource &&
+        paramConfig.nSamples == 1 &&
         generationCount >= 2 &&
         generationCount <= TakomaGenerationRequestUseCase.maxFanoutCount &&
         singleEntry != null &&

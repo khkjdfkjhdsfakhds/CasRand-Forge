@@ -267,6 +267,73 @@ void main() {
       expect(json.encode(config.toJson()), before);
     });
 
+    test(
+        'AC-07: update_config and import_config reject invalid n_samples while Merge Patch null resets to 1',
+        () async {
+      await service.call('update_config', {
+        'patch': {
+          'param_config': {'n_samples': 4},
+        },
+      });
+      expect(config.paramConfig.nSamples, 4);
+
+      for (final bad in <dynamic>[0, 9, -1, 1.5, 2.0, '3']) {
+        await expectLater(
+          service.call('update_config', {
+            'patch': {
+              'param_config': {'n_samples': bad},
+            },
+          }),
+          throwsA(isA<AgentControlException>()
+              .having((e) => e.code, 'code', 'invalid_config')),
+          reason: 'update_config patch n_samples=$bad',
+        );
+        expect(config.paramConfig.nSamples, 4);
+
+        final badExport = (await service.call('export_config', {})).data
+            as Map<String, dynamic>;
+        (badExport['param_config'] as Map<String, dynamic>)['n_samples'] = bad;
+        await expectLater(
+          service.call('import_config', {'config': badExport}),
+          throwsA(isA<AgentControlException>()
+              .having((e) => e.code, 'code', 'invalid_config')),
+          reason: 'import_config n_samples=$bad',
+        );
+        expect(config.paramConfig.nSamples, 4);
+      }
+
+      // Explicit null via JSON Pointer replace / import_config is rejected.
+      await expectLater(
+        service.call('update_config', {
+          'operations': [
+            {'op': 'replace', 'path': '/param_config/n_samples', 'value': null},
+          ],
+        }),
+        throwsA(isA<AgentControlException>()
+            .having((e) => e.code, 'code', 'invalid_config')),
+      );
+      expect(config.paramConfig.nSamples, 4);
+
+      final explicitNullExport = (await service.call('export_config', {})).data
+          as Map<String, dynamic>;
+      (explicitNullExport['param_config']
+          as Map<String, dynamic>)['n_samples'] = null;
+      await expectLater(
+        service.call('import_config', {'config': explicitNullExport}),
+        throwsA(isA<AgentControlException>()
+            .having((e) => e.code, 'code', 'invalid_config')),
+      );
+      expect(config.paramConfig.nSamples, 4);
+
+      // RFC 7386 Merge Patch null removes the key and resets nSamples to default 1.
+      await service.call('update_config', {
+        'patch': {
+          'param_config': {'n_samples': null},
+        },
+      });
+      expect(config.paramConfig.nSamples, 1);
+    });
+
     test('prompt tree lists comment paths and set_prompt_node edits by path',
         () async {
       final tree = await service.call('get_prompt_tree', {});

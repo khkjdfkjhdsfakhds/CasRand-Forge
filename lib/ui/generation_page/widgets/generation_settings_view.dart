@@ -1,22 +1,396 @@
-import 'package:nai_casrand/data/models/batch_tool_snapshot.dart';
-import 'package:nai_casrand/data/models/payload_config.dart';
 import 'package:easy_localization/easy_localization.dart';
 import 'package:flutter/material.dart';
+import 'package:get_it/get_it.dart';
 import 'package:nai_casrand/core/constants/defaults.dart';
+import 'package:nai_casrand/data/models/batch_tool_snapshot.dart';
+import 'package:nai_casrand/data/models/generation_profile.dart';
+import 'package:nai_casrand/data/models/param_config.dart';
+import 'package:nai_casrand/data/models/payload_config.dart';
 import 'package:nai_casrand/data/models/user_input_validation.dart';
+import 'package:nai_casrand/data/services/config_service.dart';
+import 'package:nai_casrand/ui/core/utils/flushbar.dart';
+import 'package:nai_casrand/ui/core/utils/generation_lock.dart';
 import 'package:nai_casrand/ui/core/widgets/editable_list_tile.dart';
 import 'package:nai_casrand/ui/core/widgets/slider_list_tile.dart';
 import 'package:nai_casrand/ui/generation_page/view_models/generation_page_viewmodel.dart';
 
-class GenerationSettingsView extends StatelessWidget {
+/// Captures the exact active configuration & profile identity so external
+/// switches never receive stale dialog commits or leak UI reminder state.
+class _NSamplesTargetIdentity {
+  final PayloadConfig payloadConfig;
+  final String? configUuid;
+  final GenerationTarget target;
+  final PromptScheme scheme;
+  final GenerationProfile activeProfile;
+  final ParamConfig paramConfig;
+
+  const _NSamplesTargetIdentity({
+    required this.payloadConfig,
+    required this.configUuid,
+    required this.target,
+    required this.scheme,
+    required this.activeProfile,
+    required this.paramConfig,
+  });
+
+  factory _NSamplesTargetIdentity.capture(PayloadConfig config) {
+    String? uuid;
+    if (GetIt.I.isRegistered<ConfigService>()) {
+      try {
+        uuid = GetIt.I<ConfigService>().currentUuid;
+      } catch (_) {
+        uuid = null;
+      }
+    }
+    return _NSamplesTargetIdentity(
+      payloadConfig: config,
+      configUuid: uuid,
+      target: config.generationTarget,
+      scheme: config.currentPromptScheme,
+      activeProfile: config.activeProfile,
+      paramConfig: config.paramConfig,
+    );
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      other is _NSamplesTargetIdentity &&
+      identical(payloadConfig, other.payloadConfig) &&
+      configUuid == other.configUuid &&
+      target == other.target &&
+      identical(scheme, other.scheme) &&
+      identical(activeProfile, other.activeProfile) &&
+      identical(paramConfig, other.paramConfig);
+
+  @override
+  int get hashCode => Object.hash(
+        identityHashCode(payloadConfig),
+        configUuid,
+        target,
+        identityHashCode(scheme),
+        identityHashCode(activeProfile),
+        identityHashCode(paramConfig),
+      );
+}
+
+class GenerationSettingsView extends StatefulWidget {
   final GenerationPageViewmodel viewmodel;
 
   const GenerationSettingsView({super.key, required this.viewmodel});
 
   @override
+  State<GenerationSettingsView> createState() => _GenerationSettingsViewState();
+}
+
+class _GenerationSettingsViewState extends State<GenerationSettingsView> {
+  final GlobalKey _noticeScrollKey = GlobalKey();
+  late Listenable _mergedListenable;
+  late _NSamplesTargetIdentity _lastTarget;
+  late int _lastObservedNSamples;
+  bool _restoredSingleBanner = false;
+  bool _applyingLocalEdit = false;
+  _NSamplesTargetIdentity? _dialogTargetIdentity;
+
+  GenerationPageViewmodel get viewmodel => widget.viewmodel;
+
+  @override
+  void initState() {
+    super.initState();
+    _lastTarget = _NSamplesTargetIdentity.capture(viewmodel.payloadConfig);
+    _lastObservedNSamples = viewmodel.payloadConfig.paramConfig.nSamples;
+    _mergedListenable = _buildListenable();
+    _mergedListenable.addListener(_handleEnvironmentChanged);
+  }
+
+  @override
+  void didUpdateWidget(covariant GenerationSettingsView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.viewmodel, widget.viewmodel)) {
+      _mergedListenable.removeListener(_handleEnvironmentChanged);
+      _lastTarget = _NSamplesTargetIdentity.capture(viewmodel.payloadConfig);
+      _lastObservedNSamples = viewmodel.payloadConfig.paramConfig.nSamples;
+      _restoredSingleBanner = false;
+      _dialogTargetIdentity = null;
+      _mergedListenable = _buildListenable();
+      _mergedListenable.addListener(_handleEnvironmentChanged);
+    }
+  }
+
+  @override
+  void dispose() {
+    _mergedListenable.removeListener(_handleEnvironmentChanged);
+    super.dispose();
+  }
+
+  Listenable _buildListenable() => Listenable.merge([
+        viewmodel,
+        viewmodel.payloadConfig,
+        generationBusyListenable(generation: viewmodel),
+      ]);
+
+  void _handleEnvironmentChanged() {
+    final config = viewmodel.payloadConfig;
+    final currentTarget = _NSamplesTargetIdentity.capture(config);
+    final currentN = config.paramConfig.nSamples;
+    final toolActive = viewmodel.activeBatchTool != null;
+
+    if (currentTarget != _lastTarget) {
+      _lastTarget = currentTarget;
+      _lastObservedNSamples = currentN;
+      _restoredSingleBanner = false;
+      return;
+    }
+
+    if (toolActive) {
+      _lastObservedNSamples = currentN;
+      _restoredSingleBanner = false;
+      return;
+    }
+
+    if (!_applyingLocalEdit && currentN != _lastObservedNSamples) {
+      // External updates (e.g. Agent update_config or metadata import) clear
+      // any previous restored confirmation without fabricating a new one.
+      _restoredSingleBanner = false;
+    }
+    _lastObservedNSamples = currentN;
+  }
+
+  void _showSaveError() {
+    if (!mounted || ScaffoldMessenger.maybeOf(context) == null) return;
+    showErrorBar(context, context.tr('n_samples_save_failed'));
+  }
+
+  void _captureDialogGuard() {
+    _dialogTargetIdentity =
+        _NSamplesTargetIdentity.capture(viewmodel.payloadConfig);
+  }
+
+  bool _canCommitDialogInput() {
+    if (!mounted) return false;
+    if (isGenerationBusy(
+          commandStatus: viewmodel.commandStatus,
+          generation: viewmodel,
+        ) ||
+        viewmodel.activeBatchTool != null) {
+      if (ScaffoldMessenger.maybeOf(context) != null) {
+        showWarningBar(context, context.tr('n_samples_locked_generating'));
+      }
+      return false;
+    }
+    final current = _NSamplesTargetIdentity.capture(viewmodel.payloadConfig);
+    if (_dialogTargetIdentity == null || current != _dialogTargetIdentity) {
+      if (ScaffoldMessenger.maybeOf(context) != null) {
+        showWarningBar(context, context.tr('n_samples_target_changed'));
+      }
+      return false;
+    }
+    return true;
+  }
+
+  void _applyNSamplesEdit(
+    int nextValue, {
+    required bool save,
+    required bool fromDialog,
+  }) {
+    if (!viewmodel.canEditNSamples) return;
+    final previous = _lastObservedNSamples;
+    final clamped =
+        nextValue.clamp(ParamConfig.minNSamples, ParamConfig.maxNSamples);
+    if (clamped > 1) {
+      _restoredSingleBanner = false;
+    } else if (previous > 1) {
+      _restoredSingleBanner = true;
+    }
+    _applyingLocalEdit = true;
+    try {
+      setState(() {});
+      viewmodel.setNSamples(
+        clamped,
+        save: save,
+        onSaveError: save ? _showSaveError : null,
+      );
+      _lastObservedNSamples = viewmodel.payloadConfig.paramConfig.nSamples;
+    } finally {
+      _applyingLocalEdit = false;
+    }
+    if (fromDialog) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        final noticeContext = _noticeScrollKey.currentContext;
+        if (!mounted || noticeContext == null || !noticeContext.mounted) {
+          return;
+        }
+        Scrollable.ensureVisible(
+          noticeContext,
+          alignment: 0.0,
+          alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtStart,
+          duration: const Duration(milliseconds: 200),
+          curve: Curves.easeOut,
+        );
+      });
+    }
+  }
+
+  Widget? _buildNSamplesSubtitle(
+    BuildContext context, {
+    required BatchToolSnapshot? tool,
+    required bool busy,
+  }) {
+    if (tool != null) {
+      if (tool.kind == BatchToolKind.enhance) {
+        return Text(context.tr('n_samples_batch_enhance_hint'));
+      }
+      return Text(context.tr(
+        tool.directorType == 'bg-removal'
+            ? 'n_samples_batch_director_bg_removal_hint'
+            : 'n_samples_batch_director_hint',
+      ));
+    }
+    if (busy) {
+      return Text(context.tr('n_samples_locked_generating'));
+    }
+    return null;
+  }
+
+  Widget? _buildNSamplesNoticeCard(
+    BuildContext context, {
+    required bool isRandomMode,
+    required BigInt cycle,
+    required bool oversized,
+    required int count,
+    required int nSamples,
+    required BatchToolSnapshot? tool,
+  }) {
+    if (tool != null) return null;
+    if (nSamples > 1) {
+      final String detailText;
+      if (isRandomMode && viewmodel.lockToAllCombinations) {
+        if (oversized) {
+          detailText = context.tr('n_samples_warning_oversized');
+        } else {
+          final total = cycle * BigInt.from(nSamples);
+          detailText = context.tr(
+            'n_samples_warning_finite',
+            namedArgs: {
+              'count': cycle.toString(),
+              'n': nSamples.toString(),
+              'total': total.toString(),
+            },
+          );
+        }
+      } else if (count > 0) {
+        final total = BigInt.from(count) * BigInt.from(nSamples);
+        detailText = context.tr(
+          'n_samples_warning_finite',
+          namedArgs: {
+            'count': count.toString(),
+            'n': nSamples.toString(),
+            'total': total.toString(),
+          },
+        );
+      } else {
+        detailText = context.tr(
+          'n_samples_warning_unlimited',
+          namedArgs: {'n': nSamples.toString()},
+        );
+      }
+      final theme = Theme.of(context);
+      return KeyedSubtree(
+        key: _noticeScrollKey,
+        child: Card(
+          key: const Key('generation-settings-n-samples-notice'),
+          color: Colors.amber.withAlpha(42),
+          margin: const EdgeInsets.fromLTRB(4, 0, 4, 10),
+          child: Padding(
+            padding: const EdgeInsets.all(10),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Icon(
+                      Icons.warning_amber_rounded,
+                      size: 18,
+                      color: Colors.orange.shade700,
+                    ),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        context.tr(
+                          'n_samples_warning_title',
+                          namedArgs: {'n': nSamples.toString()},
+                        ),
+                        style: theme.textTheme.titleSmall?.copyWith(
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 4),
+                Text(detailText, style: theme.textTheme.bodySmall),
+                const SizedBox(height: 4),
+                Text(
+                  context.tr('n_samples_warning_cost_note'),
+                  style: theme.textTheme.bodySmall,
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
+    if (!_restoredSingleBanner) return null;
+    final theme = Theme.of(context);
+    return KeyedSubtree(
+      key: _noticeScrollKey,
+      child: Card(
+        key: const Key('generation-settings-n-samples-notice'),
+        color: theme.colorScheme.surfaceContainerHighest,
+        margin: const EdgeInsets.fromLTRB(4, 0, 4, 10),
+        child: Padding(
+          padding: const EdgeInsets.all(10),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Icon(
+                    Icons.info_outline,
+                    size: 18,
+                    color: theme.colorScheme.primary,
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      context.tr('n_samples_restored_single_title'),
+                      style: theme.textTheme.titleSmall?.copyWith(
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 4),
+              Text(
+                context.tr('n_samples_restored_single_note'),
+                style: theme.textTheme.bodySmall,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
-      listenable: Listenable.merge([viewmodel, viewmodel.payloadConfig]),
+      listenable: _mergedListenable,
       builder: (context, _) {
         final isRandomMode =
             viewmodel.payloadConfig.promptMode == PromptMode.random;
@@ -24,12 +398,26 @@ class GenerationSettingsView extends StatelessWidget {
         final settings = viewmodel.payloadConfig.settings;
         final tool = viewmodel.activeBatchTool;
         final enhance = tool?.kind == BatchToolKind.enhance;
-        final combinationsAvailable = isRandomMode &&
-            (tool == null || enhance);
+        final combinationsAvailable = isRandomMode && (tool == null || enhance);
         final cycle = viewmodel.totalCombinationCycle;
         final oversized = viewmodel.allCombinationsTooLarge;
         final count = viewmodel.generationCount;
         final interval = viewmodel.generationIntervalSec;
+        final busy = isGenerationBusy(
+          commandStatus: viewmodel.commandStatus,
+          generation: viewmodel,
+        );
+        final canEditNSamples = !busy && tool == null;
+        final displayedNSamples = tool != null ? 1 : paramConfig.nSamples;
+        final noticeCard = _buildNSamplesNoticeCard(
+          context,
+          isRandomMode: isRandomMode,
+          cycle: cycle,
+          oversized: oversized,
+          count: count,
+          nSamples: paramConfig.nSamples,
+          tool: tool,
+        );
         final displayedGenerationCount =
             (isRandomMode && viewmodel.lockToAllCombinations)
                 ? cycle.toString()
@@ -71,6 +459,56 @@ class GenerationSettingsView extends StatelessWidget {
                         }
                       : null,
                 ),
+              SliderListTile(
+                key: const Key('generation-settings-n-samples'),
+                inputKey: const Key('n-samples-input'),
+                leading: const Icon(Icons.collections_outlined),
+                title:
+                    '${context.tr('n_samples')}${context.tr('colon')}$displayedNSamples',
+                subtitle: _buildNSamplesSubtitle(
+                  context,
+                  tool: tool,
+                  busy: busy,
+                ),
+                inputTitle: context.tr('n_samples'),
+                sliderValue: displayedNSamples.toDouble(),
+                min: ParamConfig.minNSamples.toDouble(),
+                max: ParamConfig.maxNSamples.toDouble(),
+                divisions: ParamConfig.maxNSamples - ParamConfig.minNSamples,
+                inputDecimalPlaces: 0,
+                strictIntegerInput: true,
+                invalidValueText: context.tr(
+                  'n_samples_invalid_integer',
+                  namedArgs: {
+                    'min': '${ParamConfig.minNSamples}',
+                    'max': '${ParamConfig.maxNSamples}',
+                  },
+                ),
+                onChanged: canEditNSamples
+                    ? (value) => _applyNSamplesEdit(
+                          value.round(),
+                          save: false,
+                          fromDialog: false,
+                        )
+                    : null,
+                onChangeEnd: canEditNSamples
+                    ? (value) => _applyNSamplesEdit(
+                          value.round(),
+                          save: true,
+                          fromDialog: false,
+                        )
+                    : null,
+                onInputSubmitted: canEditNSamples
+                    ? (value) => _applyNSamplesEdit(
+                          value.round(),
+                          save: true,
+                          fromDialog: true,
+                        )
+                    : null,
+                onInputOpen: canEditNSamples ? _captureDialogGuard : null,
+                canCommitInput: _canCommitDialogInput,
+              ),
+              if (noticeCard != null) noticeCard,
               EditableListTile(
                 key: const Key('generation-settings-interval'),
                 leading: const Icon(Icons.hourglass_empty),

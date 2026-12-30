@@ -8,9 +8,21 @@ class ParamConfig {
   static const String defaultModel = 'nai-diffusion-5-full';
   static const double defaultScale = 5.0;
   static const double defaultCfgRescale = 0.0;
+  static const int minNSamples = 1;
+  static const int maxNSamples = 8;
 
   List<GenerationSize> sizes;
-  int nSamples;
+  int _nSamples;
+
+  int get nSamples => _nSamples;
+  set nSamples(int value) => _nSamples = value.clamp(minNSamples, maxNSamples);
+
+  static int _clampNumericNSamples(num value) => value is int
+      ? value.clamp(minNSamples, maxNSamples)
+      : value.clamp(minNSamples.toDouble(), maxNSamples.toDouble()).toInt();
+
+  static int _parseNSamples(Object? raw) =>
+      raw is num && raw.isFinite ? _clampNumericNSamples(raw) : minNSamples;
 
   int steps;
   String sampler;
@@ -57,7 +69,7 @@ class ParamConfig {
     this.steps = 28,
     this.randomSeed = true,
     this.seed = 0,
-    this.nSamples = 1,
+    int nSamples = minNSamples,
     this.ucPreset = 2,
     this.qualityToggle = false,
     this.sm = true,
@@ -80,7 +92,7 @@ class ParamConfig {
     this.negativePrompt = defaultUC,
     this.autoPosition = true,
     this.legacyUc = false,
-  });
+  }) : _nSamples = nSamples.clamp(minNSamples, maxNSamples);
 
   Map<String, dynamic> toJson() {
     return {
@@ -162,7 +174,7 @@ class ParamConfig {
       "scale": scale,
       "sampler": effectiveSampler,
       "steps": mediumEffort ? mediumEffortSteps : steps,
-      "n_samples": nSamples,
+      "n_samples": nSamples.clamp(minNSamples, maxNSamples),
       "ucPreset": ucPreset,
       "qualityToggle": qualityToggle,
       'sm': sm,
@@ -224,7 +236,7 @@ class ParamConfig {
       scale: (json['scale'] as num?)?.toDouble() ?? defaultScale,
       sampler: json['sampler'] ?? 'k_euler_ancestral',
       steps: json['steps'] ?? 28,
-      nSamples: json['n_samples'] ?? 1,
+      nSamples: _parseNSamples(json['n_samples']),
       randomSeed: json['random_seed'] ?? true,
       seed: json['seed'] ?? 0,
       ucPreset: json['ucPreset'] ?? 0,
@@ -325,7 +337,7 @@ class ParamConfig {
     if (json.containsKey('n_samples')) {
       final value = json['n_samples'];
       if (value is num && value.isFinite) {
-        nSamples = value.toInt();
+        nSamples = _clampNumericNSamples(value);
         loadCount++;
       }
     }

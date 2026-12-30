@@ -1635,6 +1635,42 @@ void main() {
           (j) =>
               (j['prompt_schemes'] as List)[1]['lock_to_all_combinations'] = 1,
         ),
+        for (final invalidNSamples in <dynamic>[
+          0,
+          9,
+          -1,
+          1.5,
+          2.0,
+          '2',
+          null
+        ]) ...[
+          (
+            'top-level param_config n_samples=$invalidNSamples',
+            (Map<String, dynamic> j) =>
+                j['param_config']['n_samples'] = invalidNSamples,
+          ),
+          (
+            'imported_fixed_profile param_config n_samples=$invalidNSamples',
+            (Map<String, dynamic> j) => j['imported_fixed_profile']
+                ['param_config']['n_samples'] = invalidNSamples,
+          ),
+          (
+            'fixed_profile param_config n_samples=$invalidNSamples',
+            (Map<String, dynamic> j) => j['fixed_profile']['param_config']
+                ['n_samples'] = invalidNSamples,
+          ),
+          (
+            'inactive scheme param_config n_samples=$invalidNSamples',
+            (Map<String, dynamic> j) => (j['prompt_schemes'] as List)[1]
+                ['param_config']['n_samples'] = invalidNSamples,
+          ),
+          (
+            'scheme fixed_profile param_config n_samples=$invalidNSamples',
+            (Map<String, dynamic> j) => (j['prompt_schemes'] as List)[0]
+                    ['fixed_profile']['param_config']['n_samples'] =
+                invalidNSamples,
+          ),
+        ],
       ]) {
         final json = valid();
         mutate(json);
@@ -1654,6 +1690,53 @@ void main() {
       expect(recovered.currentPromptSchemeIndex, 1);
       expect(recovered.promptSchemes[0].name, '方案 1');
       expect(recovered.fixedProfile.characterConfigList, isEmpty);
+    });
+
+    test(
+        'AC-01: three profile targets preserve distinct nSamples and align v1.06 compat projection',
+        () {
+      final config = _fiveTargetConfig();
+      config.promptSchemes[0].profile.paramConfig.nSamples = 2;
+      config.promptSchemes[0].fixedProfile.paramConfig.nSamples = 5;
+      config.fixedProfile.paramConfig.nSamples = 7;
+
+      // 1. schemeRandom
+      config.selectPromptScheme(0);
+      config.setPromptSchemeMode(0, PromptMode.random);
+      expect(config.generationTarget, GenerationTarget.schemeRandom);
+      expect(config.paramConfig.nSamples, 2);
+      final randomJson = config.toJson();
+      expect(randomJson['param_config']['n_samples'], 2);
+      expect(randomJson['fixed_profile']['param_config']['n_samples'], 7);
+
+      // 2. schemeFixed
+      config.setPromptSchemeMode(0, PromptMode.fixed);
+      expect(config.generationTarget, GenerationTarget.schemeFixed);
+      expect(config.paramConfig.nSamples, 5);
+      final schemeFixedJson = config.toJson();
+      expect(
+        schemeFixedJson['fixed_profile']['param_config']['n_samples'],
+        5,
+      );
+
+      // 3. importedFixed
+      config.activateImportedFixedProfile();
+      expect(config.generationTarget, GenerationTarget.importedFixed);
+      expect(config.paramConfig.nSamples, 7);
+      final importedJson = config.toJson();
+      expect(importedJson['fixed_profile']['param_config']['n_samples'], 7);
+      expect(
+        importedJson['imported_fixed_profile']['param_config']['n_samples'],
+        7,
+      );
+
+      final reloaded = PayloadConfig.fromJson(importedJson);
+      expect(reloaded.generationTarget, GenerationTarget.importedFixed);
+      expect(reloaded.paramConfig.nSamples, 7);
+      reloaded.selectPromptScheme(0);
+      expect(reloaded.paramConfig.nSamples, 5);
+      reloaded.setPromptSchemeMode(0, PromptMode.random);
+      expect(reloaded.paramConfig.nSamples, 2);
     });
   });
 

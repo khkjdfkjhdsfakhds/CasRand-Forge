@@ -17,6 +17,7 @@ import 'package:nai_casrand/data/models/prompt_config.dart';
 import 'package:nai_casrand/data/models/settings.dart';
 import 'package:nai_casrand/data/models/vibe_config_v4.dart';
 import 'package:nai_casrand/data/services/config_service.dart';
+import 'package:nai_casrand/ui/generation_page/view_models/generation_page_viewmodel.dart';
 import 'package:nai_casrand/ui/precise_reference/view_models/precise_reference_list_viewmodel.dart';
 import 'package:nai_casrand/ui/i2i_tab/view_models/i2i_tab_viewmodel.dart';
 import 'package:nai_casrand/ui/i2i_tab/widgets/i2i_tab_view.dart';
@@ -451,6 +452,45 @@ void main() {
     expect(find.text('Added picked.png as Precise Reference.'), findsOneWidget);
     expect(viewmodel.referenceList, hasLength(1));
     expect(viewmodel.featureEnabled, isTrue);
+  });
+
+  testWidgets(
+      'L-05: setNSamples updates Precise Reference cost notice immediately on 1 -> 3 -> 1',
+      (tester) async {
+    final config = GetIt.I<PayloadConfig>();
+    config.paramConfig.nSamples = 1;
+    config.preciseReferenceConfigList.add(
+      PreciseReferenceConfig(
+        imageB64: base64Encode(_png()),
+        fileName: 'ref.png',
+      ),
+    );
+    config.setPreciseReferenceEnabled(true);
+    GetIt.I.registerSingleton(CommandStatus());
+    final genVm = GenerationPageViewmodel();
+    final prVm = PreciseReferenceListViewmodel();
+    addTearDown(() {
+      genVm.dispose();
+      prVm.dispose();
+    });
+
+    await tester.pumpWidget(
+      page(SingleChildScrollView(
+          child: PreciseReferenceListView(viewmodel: prVm))),
+    );
+    await tester.pumpAndSettle();
+    expect(find.textContaining('1 reference(s) × 1 image(s): 5 extra Anlas'),
+        findsOneWidget);
+
+    await genVm.setNSamples(3, save: false);
+    await tester.pump();
+    expect(find.textContaining('1 reference(s) × 3 image(s): 15 extra Anlas'),
+        findsOneWidget);
+
+    await genVm.setNSamples(1, save: false);
+    await tester.pump();
+    expect(find.textContaining('1 reference(s) × 1 image(s): 5 extra Anlas'),
+        findsOneWidget);
   });
 }
 
