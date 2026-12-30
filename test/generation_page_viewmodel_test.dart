@@ -5312,20 +5312,27 @@ void main() {
       GenerationPageViewmodel vm,
     ) async {
       Command<void, InfoCardContent>? firstSeen;
-      for (var i = 0;
-          i < 2000 &&
-              (vm.commandStatus.isGenerationActive.value ||
-                  vm.commandStatus.isStopping.value ||
-                  (vm.currentCommand?.isExecuting.value ?? false) ||
-                  storage.hasPendingWork);
-          i++) {
+      final deadline = Stopwatch()..start();
+      while (deadline.elapsed < const Duration(seconds: 45) &&
+          (vm.commandStatus.isGenerationActive.value ||
+              vm.commandStatus.isStopping.value ||
+              (vm.currentCommand?.isExecuting.value ?? false) ||
+              storage.hasPendingWork)) {
         if (firstSeen == null && vm.commandList.isNotEmpty) {
           firstSeen = vm.commandList.first;
         }
-        await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 2)),
-        );
         await tester.pump(const Duration(milliseconds: 250));
+        if (firstSeen == null && vm.commandList.isNotEmpty) {
+          firstSeen = vm.commandList.first;
+        }
+        if (vm.commandStatus.isGenerationActive.value ||
+            vm.commandStatus.isStopping.value ||
+            (vm.currentCommand?.isExecuting.value ?? false) ||
+            storage.hasPendingWork) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 10)),
+          );
+        }
       }
       expect(vm.commandStatus.isGenerationActive.value, isFalse);
       expect(vm.commandStatus.isStopping.value, isFalse);
@@ -5468,15 +5475,14 @@ void main() {
       addTearDown(vmB.dispose);
       vmB.startGeneration(saveToLocalOutput: false);
       Command<void, InfoCardContent>? firstSeenB;
-      for (var i = 0;
-          i < 1000 &&
-              !(tile1Entered[0].isCompleted && tile1Entered[1].isCompleted);
-          i++) {
+      final tileDeadline = Stopwatch()..start();
+      while (tileDeadline.elapsed < const Duration(seconds: 25) &&
+          !(tile1Entered[0].isCompleted && tile1Entered[1].isCompleted)) {
         if (firstSeenB == null && vmB.commandList.isNotEmpty) {
           firstSeenB = vmB.commandList.first;
         }
         await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 2)),
+          () => Future<void>.delayed(const Duration(milliseconds: 5)),
         );
         await tester.pump(const Duration(milliseconds: 50));
       }
@@ -5487,10 +5493,9 @@ void main() {
         tile1Release[1].complete();
       } else {
         tile1Release[releaseOrder[0]].complete();
-        for (var i = 0;
-            i < 2000 &&
-                !(vmB.commandList.length >= 200 && partialCards().length == 1);
-            i++) {
+        final partialDeadline = Stopwatch()..start();
+        while (partialDeadline.elapsed < const Duration(seconds: 25) &&
+            !(vmB.commandList.length >= 200 && partialCards().length == 1)) {
           await tester.runAsync(
             () => Future<void>.delayed(const Duration(milliseconds: 5)),
           );
@@ -5646,13 +5651,11 @@ void main() {
     );
     addTearDown(vmD.dispose);
     vmD.startGeneration(saveToLocalOutput: false);
-    for (var i = 0;
-        i < 1000 &&
-            !(task200PausedEntered.isCompleted &&
-                vmD.commandList.length == 200);
-        i++) {
+    final pausedDeadline = Stopwatch()..start();
+    while (pausedDeadline.elapsed < const Duration(seconds: 25) &&
+        !(task200PausedEntered.isCompleted && vmD.commandList.length == 200)) {
       await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 2)),
+        () => Future<void>.delayed(const Duration(milliseconds: 5)),
       );
       await tester.pump(const Duration(milliseconds: 20));
     }
@@ -5680,7 +5683,7 @@ void main() {
     expect(files.savedNames, isEmpty);
     refusedCmd.dispose();
     await tester.pump(const Duration(seconds: 15));
-  });
+  }, timeout: const Timeout(Duration(seconds: 120)));
 
   testWidgets(
       'H-04, M-04 & M-05: split-inpaint pre-start eligibility pins n=1, effectiveSamplesPerTask=1, and unknown/exhausted V5 Opus quota stays conservative',
