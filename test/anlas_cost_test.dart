@@ -117,6 +117,40 @@ void main() {
     expect(large.isFreeUnderOpus, isFalse);
   });
 
+  test('split-request group cost scales single-request cost across K images',
+      () {
+    final freeSingle = estimateAnlasCost(
+      width: 832,
+      height: 1216,
+      steps: 28,
+      nSamples: 1,
+      tier: opusTier,
+      subscriptionActive: true,
+    );
+    final freeGroup = estimateSplitGroupAnlasCost(
+      singleRequestCost: freeSingle,
+      imagesPerPrompt: 4,
+    );
+    expect(freeGroup.anlas, 0);
+    expect(freeGroup.isFreeUnderOpus, isTrue);
+
+    final paidSingle = estimateAnlasCost(
+      width: 832,
+      height: 1216,
+      steps: 28,
+      nSamples: 1,
+      tier: opusTier,
+      subscriptionActive: true,
+      preciseReferenceCount: 1,
+    );
+    final paidGroup = estimateSplitGroupAnlasCost(
+      singleRequestCost: paidSingle,
+      imagesPerPrompt: 4,
+    );
+    expect(paidGroup.anlas, paidSingle.anlas * 4);
+    expect(paidGroup.isFreeUnderOpus, isFalse);
+  });
+
   test('img2img and ordinary infill use the Opus free allowance', () {
     final full = estimateAnlasCost(
       width: 1024,

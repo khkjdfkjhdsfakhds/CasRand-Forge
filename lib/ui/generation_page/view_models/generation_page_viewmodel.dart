@@ -199,49 +199,66 @@ class _LogicalGenerationTask {
   int savedPartialTileCount = 0;
 }
 
-/// Shared prompt/seed state for one Takoma generation batch.
-///
-/// Takoma's relay exposes the same fan-out behaviour as its web client: one
-/// prompt and parameter set is reused for concurrent requests, while each
-/// request advances the seed by one. The first worker builds the payload;
-/// the remaining workers clone that immutable result instead of rolling a new
-/// prompt combination.
-class _TakomaFanoutContext {
-  _TakomaFanoutContext({required this.baseSeed});
+class _PreparedGroupTemplate {
+  const _PreparedGroupTemplate({
+    required this.payloadResult,
+    required this.i2iBatch,
+    required this.diagnosticContext,
+    required this.baseSeed,
+    required this.vibeExtractionAnlas,
+  });
 
+  final PayloadGenerationResult payloadResult;
+  final I2iRequestBatch? i2iBatch;
+  final GenerationDiagnosticContext? diagnosticContext;
   final int baseSeed;
-  Future<PayloadGenerationResult>? _template;
-  final Map<int, Future<PayloadGenerationResult>> _tasks = {};
+  final int vibeExtractionAnlas;
+}
 
-  Future<PayloadGenerationResult> payloadForTask(
-    int taskNumber,
-    Future<PayloadGenerationResult> Function() build,
-  ) {
-    return _tasks.putIfAbsent(taskNumber, () async {
-      final pending = _template ??= build();
-      final PayloadGenerationResult template;
-      try {
-        template = await pending;
-      } catch (_) {
-        if (identical(_template, pending)) _template = null;
-        _tasks.remove(taskNumber);
-        rethrow;
-      }
-      final clone = Map<String, dynamic>.of(template.payload);
-      final parameters = clone['parameters'];
-      if (parameters is Map<String, dynamic>) {
-        clone['parameters'] = {
-          ...parameters,
-          'seed': baseSeed + taskNumber - 1,
-        };
-      }
-      return PayloadGenerationResult(
-        payload: clone,
-        comment: template.comment,
-        suggestedFileName: template.suggestedFileName,
+class _GroupTemplateFailure implements Exception {
+  const _GroupTemplateFailure(this.cause, this.ownerToken);
+
+  final Object cause;
+  final String ownerToken;
+
+  @override
+  String toString() => cause.toString();
+}
+
+class _PromptGroupState {
+  _PromptGroupState({
+    required this.groupNumber,
+    required this.sampleCount,
+    required this.slotCards,
+    required this.prevPromptRoll,
+    required this.promptRollCompleter,
+  });
+
+  final int groupNumber;
+  final int sampleCount;
+  final List<Command<void, InfoCardContent>> slotCards;
+  final Future<void> prevPromptRoll;
+  final Completer<void> promptRollCompleter;
+  final Set<int> claimedSamples = {};
+  final Set<int> succeededSamples = {};
+  final Set<int> terminalSamples = {};
+  bool vibeAnlasAttributed = false;
+  Future<_PreparedGroupTemplate>? templateFuture;
+  bool groupCountCredited = false;
+}
+
+Map<String, dynamic> _deepCopyPayloadMap(Map<String, dynamic> source) {
+  dynamic copy(dynamic value) {
+    if (value is Map) {
+      return value.map<String, dynamic>(
+        (key, item) => MapEntry(key.toString(), copy(item)),
       );
-    });
+    }
+    if (value is List) return value.map(copy).toList(growable: false);
+    return value;
   }
+
+  return copy(source) as Map<String, dynamic>;
 }
 
 class _PartialInpaintFailure implements Exception {
@@ -701,15 +718,17 @@ class GenerationPageViewmodel extends ChangeNotifier {
   List<String> _activeTokenLabels = [];
   final Map<int, _WorkerState> _extraWorkers = {};
   final Map<int, _LogicalGenerationTask> _logicalTasks = {};
+  final Map<int, _PromptGroupState> _promptGroups = {};
+  Future<void> _lastGroupPromptRoll = Future<void>.value();
   GenerationScheduler? _scheduler;
-  _TakomaFanoutContext? _takomaFanoutContext;
+  int _runningSamplesPerGroup = 1;
+  int _runningGroupCount = 0;
   GenerationLease? _primaryLease;
   _BatchAccounting? _activeBatch;
   BatchToolSnapshot? _runningBatchTool;
   bool _currentRunSaveToLocalOutput = true;
-  final Map<int, int> _memoryRunTaskCardBudget = {};
   final Set<Command<void, InfoCardContent>> _currentRunMemoryCards = {};
-  int _memoryRunExtraCards = 0;
+  final Set<int> _inFlightBgRemovalTasks = {};
   int _currentRunProducedCardCount = 0;
   bool _currentRunMemoryCapacityReached = false;
   final Expando<int> _uncommittedNSamplesOrigin = Expando<int>();
@@ -733,8 +752,17 @@ class GenerationPageViewmodel extends ChangeNotifier {
   int get lastRunProducedCardCount => _currentRunProducedCardCount;
 
   int get _currentMemoryRunReservedCards =>
-      _memoryRunTaskCardBudget.values.fold(0, (sum, count) => sum + count) +
-      _memoryRunExtraCards;
+      _currentRunMemoryCards.length + (_inFlightBgRemovalTasks.length * 2);
+
+  int _groupNumberForSubTask(int subTaskNumber) {
+    final k = max(1, _runningSamplesPerGroup);
+    return ((subTaskNumber - 1) ~/ k) + 1;
+  }
+
+  int _sampleIndexForSubTask(int subTaskNumber) {
+    final k = max(1, _runningSamplesPerGroup);
+    return (subTaskNumber - 1) % k;
+  }
 
   I2iRequestBatch? _resolvedCurrentI2iBatch() {
     if (activeBatchTool != null ||
@@ -786,8 +814,6 @@ class GenerationPageViewmodel extends ChangeNotifier {
     if (isSplitInpaintActive) return 1;
     return max(1, payloadConfig.paramConfig.nSamples);
   }
-
-  int _worstCaseSamplesPerRequest() => effectiveSamplesPerTask;
 
   I2iRequestBatch? _costPreviewI2iBatch;
   I2IConfig? _costPreviewI2iConfig;
@@ -1169,7 +1195,7 @@ class GenerationPageViewmodel extends ChangeNotifier {
     try {
       if (!useI2i) {
         _costPreviewI2iBatch = null;
-        estimate = estimateAnlasCost(
+        final single = estimateAnlasCost(
           width: largest.width,
           height: largest.height,
           steps: paramConfig.steps,
@@ -1179,9 +1205,13 @@ class GenerationPageViewmodel extends ChangeNotifier {
           subscriptionActive: subscriptionActive,
           model: paramConfig.model,
           opusUsageAvailable: opusUsageAvailable,
-          nSamples: paramConfig.nSamples,
+          nSamples: 1,
           preciseReferenceCount: preciseCount,
           vibeCount: vibeCount,
+        );
+        estimate = estimateSplitGroupAnlasCost(
+          singleRequestCost: single,
+          imagesPerPrompt: paramConfig.nSamples,
         );
       } else {
         final i2iRevision = i2i.planRevision;
@@ -1201,7 +1231,6 @@ class GenerationPageViewmodel extends ChangeNotifier {
             transparent: transparentBg,
             batch: batch,
           );
-          final effectiveNSamples = batch.isSplit ? 1 : paramConfig.nSamples;
           final base = estimateBatchAnlasCost(
             tiles: batch.plans
                 .map((plan) => (width: plan.width, height: plan.height))
@@ -1216,7 +1245,7 @@ class GenerationPageViewmodel extends ChangeNotifier {
             model: effectiveGenerationModel(paramConfig.model,
                 inpaint: batch.plans.first.isInpaint),
             opusUsageAvailable: opusUsageAvailable,
-            nSamples: effectiveNSamples,
+            nSamples: 1,
           );
           // Precise references and extra vibes are billed per request, so a
           // split mask pays them once per tile.
@@ -1226,14 +1255,19 @@ class GenerationPageViewmodel extends ChangeNotifier {
                 isInpaint: batch.plans.first.isInpaint,
               )
               .length;
-          final extraPerRequest = (batchPreciseCount * preciseReferenceAnlas +
-                  max(0, vibeCount - freeVibeCount) * extraVibeAnlas) *
-              effectiveNSamples;
-          estimate = AnlasCost(
+          final extraPerRequest = batchPreciseCount * preciseReferenceAnlas +
+              max(0, vibeCount - freeVibeCount) * extraVibeAnlas;
+          final singleRequest = AnlasCost(
             anlas: base.anlas + extraPerRequest * batch.plans.length,
             isFreeUnderOpus: base.isFreeUnderOpus && extraPerRequest == 0,
             perImageAnlas: base.perImageAnlas,
           );
+          estimate = batch.isSplit
+              ? singleRequest
+              : estimateSplitGroupAnlasCost(
+                  singleRequestCost: singleRequest,
+                  imagesPerPrompt: paramConfig.nSamples,
+                );
         }
       }
     } catch (_) {
@@ -1815,6 +1849,13 @@ class GenerationPageViewmodel extends ChangeNotifier {
     command();
   }
 
+  void _completePromptGroupRollIfPending(int groupNumber) {
+    final group = _promptGroups[groupNumber];
+    if (group != null && !group.promptRollCompleter.isCompleted) {
+      group.promptRollCompleter.complete();
+    }
+  }
+
   void _discardRejectedScheduledCommand({
     required Command<void, InfoCardContent> command,
     required GenerationLease? lease,
@@ -1822,16 +1863,14 @@ class GenerationPageViewmodel extends ChangeNotifier {
   }) {
     commandStatus.removeProgress(command);
     if (lease != null) {
+      _inFlightBgRemovalTasks.remove(lease.taskNumber);
       final task = _logicalTasks[lease.taskNumber];
       if (task != null && identical(task.cardCommand, command)) {
         task.cardCommand = null;
       }
       _scheduler?.cancel(lease);
-      _trimMemoryRunBudgetOnAbort(
-        lease: lease,
-        schedulerContext: _scheduler,
-        logicalTask: task,
-      );
+      _completePromptGroupRollIfPending(
+          _groupNumberForSubTask(lease.taskNumber));
     }
     if (workerIndex == 0) {
       if (identical(currentCommand, command)) currentCommand = null;
@@ -2036,9 +2075,17 @@ class GenerationPageViewmodel extends ChangeNotifier {
             scheduledLease.taskNumber,
             _LogicalGenerationTask.new,
           );
+    final _PromptGroupState? promptGroup =
+        (scheduledLease != null && toolSnapshot == null && presetBatch == null)
+            ? _promptGroups[_groupNumberForSubTask(scheduledLease.taskNumber)]
+            : null;
+    final int? sampleIndexInGroup = scheduledLease == null
+        ? null
+        : _sampleIndexForSubTask(scheduledLease.taskNumber);
     final requestTimestamp = commandStatus.generationTimestamp;
-    final requestNumber =
-        scheduledLease?.taskNumber ?? commandStatus.currentGenerationCount;
+    final requestNumber = promptGroup?.groupNumber ??
+        scheduledLease?.taskNumber ??
+        commandStatus.currentGenerationCount;
     final tokenLabel = _tokenLabelForWorker(workerIndex);
     final acceptedSettings = payloadConfig.settings;
     final saveToLocalOutput =
@@ -2131,17 +2178,20 @@ class GenerationPageViewmodel extends ChangeNotifier {
           ? null
           : payloadConfig.enhanceConfig.sourceModel;
       try {
-        vibeExtractionAnlas = toolSnapshot != null
-            ? 0
-            : await ensureVibeEncodings(
-                token: token,
-                modelOverride: enhanceModel,
-                isInpaint: presetBatch?.plans.first.isInpaint,
-                shouldContinue: shouldSend,
-                endpoint: settings.debugApiEnabled
-                    ? EncodeVibeUseCase.endpointForDebugGenerationPath(endpoint)
-                    : settings.apiEndpointForToken(token, '/ai/encode-vibe'),
-              );
+        if (promptGroup == null) {
+          vibeExtractionAnlas = toolSnapshot != null
+              ? 0
+              : await ensureVibeEncodings(
+                  token: token,
+                  modelOverride: enhanceModel,
+                  isInpaint: presetBatch?.plans.first.isInpaint,
+                  shouldContinue: shouldSend,
+                  endpoint: settings.debugApiEnabled
+                      ? EncodeVibeUseCase.endpointForDebugGenerationPath(
+                          endpoint)
+                      : settings.apiEndpointForToken(token, '/ai/encode-vibe'),
+                );
+        }
 
         if (enhanceFingerprint != null &&
             enhanceFingerprint != _enhancePreparationFingerprint()) {
@@ -2182,29 +2232,33 @@ class GenerationPageViewmodel extends ChangeNotifier {
             enhanceOptions: enhanceOptions,
             applyPlainI2iCompatibilityFields: enhanceOptions != null,
           )();
-        } else if (_takomaFanoutContext != null && scheduledLease != null) {
-          final fanout = _takomaFanoutContext!;
-          payloadResult = await fanout.payloadForTask(
-            scheduledLease.taskNumber,
-            () async {
-              while (true) {
-                if (!shouldSend()) throw const RequestNotSentException();
-                final fingerprint = _generationRetryFingerprint();
-                final preparedReferences =
-                    await _preparePreciseReferencesForGeneration(
-                  model: payloadConfig.paramConfig.model,
-                  isInpaint: false,
-                  token: token,
-                );
-                if (!shouldSend()) throw const RequestNotSentException();
-                if (fingerprint != _generationRetryFingerprint()) continue;
-                return GeneratePayloadUseCase(
-                  payloadConfig: payloadConfig,
-                  preparedPreciseReferenceImages: preparedReferences,
-                  seedOverride: fanout.baseSeed,
-                )();
+        } else if (promptGroup != null &&
+            scheduledLease != null &&
+            sampleIndexInGroup != null) {
+          late final _PreparedGroupTemplate template;
+          while (true) {
+            try {
+              template = await _getOrBuildGroupTemplate(
+                group: promptGroup,
+                token: token,
+                endpoint: endpoint,
+                shouldSend: shouldSend,
+              );
+              break;
+            } on _GroupTemplateFailure catch (failure) {
+              if (failure.ownerToken == token || !shouldSend()) {
+                Error.throwWithStackTrace(failure.cause, StackTrace.current);
               }
-            },
+            }
+          }
+          if (!promptGroup.vibeAnlasAttributed) {
+            vibeExtractionAnlas = template.vibeExtractionAnlas;
+          }
+          i2iBatch = template.i2iBatch;
+          diagnosticContext = template.diagnosticContext;
+          payloadResult = _cloneGroupVariantPayload(
+            template: template,
+            sampleIndex: sampleIndexInGroup,
           );
         } else {
           final currentFingerprint = _generationRetryFingerprint();
@@ -2323,9 +2377,15 @@ class GenerationPageViewmodel extends ChangeNotifier {
             }
           }
         }
-        if (toolSnapshot == null) {
+        if (toolSnapshot == null && promptGroup == null) {
           _applyCurrentVibesToPayload(payloadResult,
               modelOverride: enhanceModel);
+        }
+        if (!directorBatch) {
+          final rawParameters = payloadResult.payload['parameters'];
+          if (rawParameters is Map<String, dynamic>) {
+            rawParameters['n_samples'] = 1;
+          }
         }
 
         final parameters = payloadResult.payload['parameters'] as Map?;
@@ -2517,13 +2577,6 @@ class GenerationPageViewmodel extends ChangeNotifier {
             schedulerContext?.reserveSuccess(scheduledLease) != true) {
           return InfoCardContent.fromEmpty();
         }
-        if (scheduledLease != null &&
-            !_currentRunSaveToLocalOutput &&
-            identical(schedulerContext, _scheduler) &&
-            _memoryRunTaskCardBudget.containsKey(scheduledLease.taskNumber)) {
-          _memoryRunTaskCardBudget[scheduledLease.taskNumber] =
-              imageResults.length;
-        }
         final filePrefix = payloadResult.suggestedFileName.isNotEmpty
             ? _getSafeFileName(payloadResult.suggestedFileName)
             : '';
@@ -2551,24 +2604,40 @@ class GenerationPageViewmodel extends ChangeNotifier {
             );
         final submissions = <GeneratedImageStorageSubmission>[];
         final contents = <InfoCardContent>[];
-        final logicalTaskId = scheduledLease == null
-            ? 'generation:$requestNumber:'
+        final primaryCard = logicalTask?.cardCommand ?? command;
+        var siblingAnchor = primaryCard;
+        final displaySampleCount =
+            (promptGroup != null && promptGroup.sampleCount > 1)
+                ? promptGroup.sampleCount
+                : imageResults.length;
+        final logicalTaskId = (promptGroup != null &&
+                sampleIndexInGroup != null &&
+                promptGroup.sampleCount > 1)
+            ? 'generation:${promptGroup.groupNumber}:'
                 '${requestTimestamp.microsecondsSinceEpoch}'
-            : 'generation:${scheduledLease.taskNumber}:'
-                '${requestTimestamp.microsecondsSinceEpoch}';
+            : scheduledLease == null
+                ? 'generation:$requestNumber:'
+                    '${requestTimestamp.microsecondsSinceEpoch}'
+                : 'generation:${scheduledLease.taskNumber}:'
+                    '${requestTimestamp.microsecondsSinceEpoch}';
         for (final (sampleIndex, imageBytes) in imageResults.indexed) {
           final responseSampleIndex = responseSampleIndices[sampleIndex];
+          final displaySampleIndex = (promptGroup != null &&
+                  promptGroup.sampleCount > 1 &&
+                  sampleIndex == 0)
+              ? sampleIndexInGroup!
+              : responseSampleIndex;
           final fileName = [
             if (filePrefix.isNotEmpty) filePrefix,
             _fileService.generateTimestampString(
               requestTimestamp,
             ),
             requestNumber.toString().padLeft(6, '0'),
-            if (imageResults.length > 1) 'sample-${responseSampleIndex + 1}',
+            if (displaySampleCount > 1) 'sample-${displaySampleIndex + 1}',
             '${_fileService.generateRandomString()}.png',
           ].join('-');
           final storageRequest = GeneratedImageStorageRequest(
-            logicalTaskId: '$logicalTaskId:sample:$responseSampleIndex',
+            logicalTaskId: '$logicalTaskId:sample:$displaySampleIndex',
             pngBytes: imageBytes,
             fileName: fileName,
             storagePolicy: storagePolicy,
@@ -2608,8 +2677,8 @@ class GenerationPageViewmodel extends ChangeNotifier {
                 'width': displayedImageSize(imageBytes).width.round(),
                 'height': displayedImageSize(imageBytes).height.round(),
               },
-              'sample_index': responseSampleIndex,
-              'sample_count': imageResults.length,
+              'sample_index': displaySampleIndex,
+              'sample_count': displaySampleCount,
               if (incompleteResponseWarning != null)
                 'response_warning': incompleteResponseWarning,
             },
@@ -2629,23 +2698,28 @@ class GenerationPageViewmodel extends ChangeNotifier {
           );
           contents.add(content);
           if (sampleIndex == 0) {
-            resultCommand = command;
+            resultCommand = primaryCard;
             command.value = content;
           } else {
-            resultCommand = _addCompletedResult(content);
+            resultCommand = _insertCompletedSiblingResult(
+              insertBefore: siblingAnchor,
+              content: content,
+            );
+            siblingAnchor = resultCommand;
           }
         }
         final previewContent = contents.first;
-        commandStatus.clearState(logicalTask?.cardCommand ?? command);
-        commandStatus.unbindAttempt(logicalTask?.cardCommand ?? command);
-        if (scheduledLease != null) {
-          final card = logicalTask?.cardCommand;
-          if (card != null && !identical(card, command)) {
-            card.value = previewContent;
-            notifyListeners();
-          }
+        commandStatus.clearState(primaryCard);
+        commandStatus.unbindAttempt(primaryCard);
+        if (scheduledLease != null && !identical(primaryCard, command)) {
+          primaryCard.value = previewContent;
+          notifyListeners();
         }
         if (scheduledLease != null) {
+          _inFlightBgRemovalTasks.remove(scheduledLease.taskNumber);
+          if (promptGroup != null && vibeExtractionAnlas > 0) {
+            promptGroup.vibeAnlasAttributed = true;
+          }
           if (schedulerContext?.detachWorkerForPersistence(scheduledLease) !=
               true) {
             return InfoCardContent.fromEmpty();
@@ -2749,7 +2823,6 @@ class GenerationPageViewmodel extends ChangeNotifier {
               if (hasHeadroom) {
                 partialCard = _addCompletedResult(partialContent);
                 if (commandList.contains(partialCard)) {
-                  _memoryRunExtraCards++;
                   logicalTask?.partialCardCommand = partialCard;
                 } else {
                   logicalTask?.pendingMemoryPartialContent = partialContent;
@@ -2772,20 +2845,29 @@ class GenerationPageViewmodel extends ChangeNotifier {
         final cancelled = e is RequestNotSentException;
         var failureCount = 0;
         if (unknown) {
+          if (scheduledLease != null) {
+            _inFlightBgRemovalTasks.remove(scheduledLease.taskNumber);
+          }
           markOutcomeUnknown(e);
-          _trimMemoryRunBudgetOnAbort(
-            lease: scheduledLease,
-            schedulerContext: schedulerContext,
-            logicalTask: logicalTask,
-          );
+          if (promptGroup != null && sampleIndexInGroup != null) {
+            promptGroup.terminalSamples.add(sampleIndexInGroup);
+            if (promptGroup.terminalSamples.length == promptGroup.sampleCount) {
+              _completePromptGroupRollIfPending(promptGroup.groupNumber);
+              _promptGroups.remove(promptGroup.groupNumber);
+            }
+          }
         } else if (cancelled) {
           if (scheduledLease != null) {
+            _inFlightBgRemovalTasks.remove(scheduledLease.taskNumber);
             schedulerContext?.cancel(scheduledLease);
-            _trimMemoryRunBudgetOnAbort(
-              lease: scheduledLease,
-              schedulerContext: schedulerContext,
-              logicalTask: logicalTask,
-            );
+            if (promptGroup != null && sampleIndexInGroup != null) {
+              promptGroup.terminalSamples.add(sampleIndexInGroup);
+              if (promptGroup.terminalSamples.length ==
+                  promptGroup.sampleCount) {
+                _completePromptGroupRollIfPending(promptGroup.groupNumber);
+                _promptGroups.remove(promptGroup.groupNumber);
+              }
+            }
           }
         } else {
           final scheduledFailure = scheduledLease == null
@@ -2856,7 +2938,7 @@ class GenerationPageViewmodel extends ChangeNotifier {
     command.isExecuting.addListener(() {
       if (command.isExecuting.value) return;
       _handleGenerationCommandFinished(
-        command: command,
+        command: logicalTask?.cardCommand ?? command,
         token: token,
         startingBalance: startingBalance,
         startingBalanceTime: startingBalanceTime,
@@ -2866,6 +2948,177 @@ class GenerationPageViewmodel extends ChangeNotifier {
       );
     });
     return command;
+  }
+
+  Future<_PreparedGroupTemplate> _getOrBuildGroupTemplate({
+    required _PromptGroupState group,
+    required String token,
+    required String endpoint,
+    required bool Function() shouldSend,
+  }) {
+    final existing = group.templateFuture;
+    if (existing != null) return existing;
+    late final Future<_PreparedGroupTemplate> created;
+    created = _buildGroupTemplate(
+      group: group,
+      token: token,
+      endpoint: endpoint,
+      shouldSend: shouldSend,
+    ).catchError((Object error, StackTrace stackTrace) {
+      if (identical(group.templateFuture, created)) {
+        group.templateFuture = null;
+      }
+      if (error is _GroupTemplateFailure) {
+        Error.throwWithStackTrace(error, stackTrace);
+      }
+      Error.throwWithStackTrace(
+        _GroupTemplateFailure(error, token),
+        stackTrace,
+      );
+    });
+    group.templateFuture = created;
+    return created;
+  }
+
+  Future<_PreparedGroupTemplate> _buildGroupTemplate({
+    required _PromptGroupState group,
+    required String token,
+    required String endpoint,
+    required bool Function() shouldSend,
+  }) async {
+    final settings = payloadConfig.settings;
+    var vibeExtractionAnlas = 0;
+    while (true) {
+      vibeExtractionAnlas += await ensureVibeEncodings(
+        token: token,
+        shouldContinue: shouldSend,
+        endpoint: settings.debugApiEnabled
+            ? EncodeVibeUseCase.endpointForDebugGenerationPath(endpoint)
+            : settings.apiEndpointForToken(token, '/ai/encode-vibe'),
+      );
+      final buildFingerprint = _generationRetryFingerprint();
+      I2iRequestBatch? i2iBatch;
+      final preparationStopwatch = Stopwatch()..start();
+      final i2iConfig = payloadConfig.i2iConfig;
+      final correlationId = payloadConfig.i2iEnabled &&
+              i2iConfig.hasImage &&
+              _apiService.diagnosticsEnabled
+          ? _apiService.createDiagnosticCorrelationId()
+          : null;
+      if (correlationId != null) {
+        _apiService.recordDiagnostic(GenerationPerformanceEvent(
+          correlationId: correlationId,
+          stage: GenerationPerformanceStage.preparationStarted,
+        ));
+      }
+      if (payloadConfig.i2iEnabled && i2iConfig.hasImage) {
+        final target = i2iConfig.requestSize;
+        try {
+          await _preparationFeedbackBarrier();
+          if (!shouldSend()) throw const RequestNotSentException();
+          i2iBatch = await _prepareI2iBatch(
+            config: i2iConfig,
+            targetWidth: target.width,
+            targetHeight: target.height,
+            transparentBackground: _usesTransparentI2iBackground(
+              payloadConfig.paramConfig,
+              i2iConfig,
+            ),
+          );
+        } catch (_) {
+          preparationStopwatch.stop();
+          if (correlationId != null) {
+            _apiService.recordDiagnostic(GenerationPerformanceEvent(
+              correlationId: correlationId,
+              stage: GenerationPerformanceStage.failed,
+              elapsedMicroseconds: preparationStopwatch.elapsedMicroseconds,
+              errorClass: 'local_preparation',
+            ));
+          }
+          rethrow;
+        }
+      }
+      preparationStopwatch.stop();
+      if (buildFingerprint != _generationRetryFingerprint()) {
+        continue;
+      }
+      final plan = i2iBatch?.plans.first;
+      final preparedReferences = await _preparePreciseReferencesForGeneration(
+        model: payloadConfig.paramConfig.model,
+        isInpaint: plan?.isInpaint ?? false,
+        token: token,
+      );
+      if (!shouldSend()) throw const RequestNotSentException();
+      if (buildFingerprint != _generationRetryFingerprint()) continue;
+
+      await group.prevPromptRoll;
+      if (!shouldSend()) throw const RequestNotSentException();
+      if (buildFingerprint != _generationRetryFingerprint()) continue;
+
+      late final PayloadGenerationResult payloadResult;
+      try {
+        payloadResult = GeneratePayloadUseCase(
+          payloadConfig: payloadConfig,
+          i2iPlan: plan,
+          preparedPreciseReferenceImages: preparedReferences,
+        )();
+      } finally {
+        if (!group.promptRollCompleter.isCompleted) {
+          group.promptRollCompleter.complete();
+        }
+      }
+      _applyCurrentVibesToPayload(payloadResult);
+      final diagnosticContext = i2iBatch == null
+          ? null
+          : _newDiagnosticContext(
+              correlationId: correlationId,
+              preparationMicroseconds: preparationStopwatch.elapsedMicroseconds,
+              batch: i2iBatch,
+            );
+      if (diagnosticContext != null) {
+        _apiService.recordDiagnostic(GenerationPerformanceEvent(
+          correlationId: diagnosticContext.correlationId,
+          stage: GenerationPerformanceStage.preparationCompleted,
+          elapsedMicroseconds: diagnosticContext.preparationMicroseconds,
+          normalizedImageBytes: diagnosticContext.normalizedImageBytes,
+        ));
+      }
+      final params = payloadResult.payload['parameters'] as Map?;
+      var baseSeed = (params?['seed'] as num?)?.toInt() ?? 0;
+      if (payloadConfig.paramConfig.randomSeed &&
+          group.sampleCount > 1 &&
+          baseSeed > (1 << 32) - group.sampleCount) {
+        baseSeed = Random().nextInt((1 << 32) - group.sampleCount);
+      }
+      return _PreparedGroupTemplate(
+        payloadResult: payloadResult,
+        i2iBatch: i2iBatch,
+        diagnosticContext: diagnosticContext,
+        baseSeed: baseSeed,
+        vibeExtractionAnlas: vibeExtractionAnlas,
+      );
+    }
+  }
+
+  PayloadGenerationResult _cloneGroupVariantPayload({
+    required _PreparedGroupTemplate template,
+    required int sampleIndex,
+  }) {
+    final payloadCopy = _deepCopyPayloadMap(template.payloadResult.payload);
+    final parameters = payloadCopy['parameters'];
+    if (parameters is Map<String, dynamic>) {
+      final variantSeed = (template.baseSeed + sampleIndex) & 0xFFFFFFFF;
+      parameters['n_samples'] = 1;
+      parameters['seed'] = variantSeed;
+      if (parameters.containsKey('extra_noise_seed')) {
+        parameters['extra_noise_seed'] = (variantSeed - 1) & 0xFFFFFFFF;
+      }
+    }
+    return PayloadGenerationResult(
+      payload: payloadCopy,
+      comment: template.payloadResult.comment,
+      suggestedFileName: template.payloadResult.suggestedFileName,
+    );
   }
 
   bool _completeScheduledGeneration({
@@ -2879,6 +3132,24 @@ class GenerationPageViewmodel extends ChangeNotifier {
     required DateTime requestTimestamp,
   }) {
     if (schedulerContext.completeSuccess(lease) != true) return false;
+    final groupNumber = _groupNumberForSubTask(lease.taskNumber);
+    final sampleIndex = _sampleIndexForSubTask(lease.taskNumber);
+    final group = _promptGroups[groupNumber];
+    var groupCompleted = false;
+    if (group != null) {
+      group.succeededSamples.add(sampleIndex);
+      group.terminalSamples.add(sampleIndex);
+      if (!group.groupCountCredited &&
+          group.succeededSamples.length == group.sampleCount) {
+        group.groupCountCredited = true;
+        groupCompleted = true;
+      }
+      if (group.terminalSamples.length == group.sampleCount) {
+        _promptGroups.remove(groupNumber);
+      }
+    } else {
+      groupCompleted = true;
+    }
     if (batch != null) {
       batch.estimatedTotals.update(
         token,
@@ -2913,7 +3184,8 @@ class GenerationPageViewmodel extends ChangeNotifier {
     if (identical(schedulerContext, _scheduler)) {
       _recordAttemptSuccess(workerIndex);
     }
-    if (requestTimestamp == commandStatus.generationTimestamp) {
+    if (groupCompleted &&
+        requestTimestamp == commandStatus.generationTimestamp) {
       commandStatus.currentGenerationCount++;
     }
     if (!_disposed) notifyListeners();
@@ -2990,7 +3262,7 @@ class GenerationPageViewmodel extends ChangeNotifier {
         height = size.height;
       }
       final steps = (parameters['steps'] as num).toInt();
-      final nSamples = (parameters['n_samples'] as num?)?.toInt() ?? 1;
+      const nSamples = 1;
       final action = payloadResult.payload['action']?.toString() ?? 'generate';
       final preciseCount =
           (parameters['director_reference_images'] as List?)?.length ?? 0;
@@ -3125,7 +3397,6 @@ class GenerationPageViewmodel extends ChangeNotifier {
               isInpaint: firstPlan.isInpaint,
             )
             .length;
-        final effectiveNSamples = batch.isSplit ? 1 : paramConfig.nSamples;
         final base = estimateBatchAnlasCost(
           tiles: batch.plans
               .map((plan) => (width: plan.width, height: plan.height))
@@ -3139,31 +3410,31 @@ class GenerationPageViewmodel extends ChangeNotifier {
           subscriptionActive: active,
           model: model,
           opusUsageAvailable: opusAvailable,
-          nSamples: effectiveNSamples,
+          nSamples: 1,
         );
-        final extraPerRequest = (batchPreciseCount * preciseReferenceAnlas +
-                max(0, vibeCount - freeVibeCount) * extraVibeAnlas) *
-            effectiveNSamples;
+        final extraPerRequest = batchPreciseCount * preciseReferenceAnlas +
+            max(0, vibeCount - freeVibeCount) * extraVibeAnlas;
         return base.anlas + extraPerRequest * batch.plans.length;
       }
     }
     final preciseCount = payloadConfig.effectivePreciseReferences().length;
 
     return estimateAnlasCost(
-      width: largest.width,
-      height: largest.height,
-      steps: paramConfig.steps,
-      action: useI2i ? 'img2img' : 'generate',
-      nSamples: paramConfig.nSamples,
-      sm: sm,
-      smDyn: smDyn,
-      tier: tier,
-      subscriptionActive: active,
-      model: paramConfig.model,
-      opusUsageAvailable: opusAvailable,
-      preciseReferenceCount: preciseCount,
-      vibeCount: vibeCount,
-    ).anlas;
+          width: largest.width,
+          height: largest.height,
+          steps: paramConfig.steps,
+          action: useI2i ? 'img2img' : 'generate',
+          nSamples: 1,
+          sm: sm,
+          smDyn: smDyn,
+          tier: tier,
+          subscriptionActive: active,
+          model: paramConfig.model,
+          opusUsageAvailable: opusAvailable,
+          preciseReferenceCount: preciseCount,
+          vibeCount: vibeCount,
+        ).anlas +
+        _pendingVibeEncodingAnlas;
   }
 
   bool isTokenEligibleForCurrentGeneration(String token) {
@@ -3698,6 +3969,13 @@ class GenerationPageViewmodel extends ChangeNotifier {
         var future = _vibeEncodingFutures[cacheKey];
         var ownsExtraction = false;
         if (future == null) {
+          if (!config.settings.debugApiEnabled &&
+              !config.settings.allowsPointsForToken(token)) {
+            throw NovelAiApiException(
+              tr('api_token_points_blocked_error'),
+              statusCode: 403,
+            );
+          }
           ownsExtraction = true;
           future = _encodeVibeUseCase(
             imageBytes: imageBytes,
@@ -3949,28 +4227,41 @@ class GenerationPageViewmodel extends ChangeNotifier {
       lease.taskNumber,
       _LogicalGenerationTask.new,
     );
+    final groupNumber = _groupNumberForSubTask(lease.taskNumber);
+    final sampleIndex = _sampleIndexForSubTask(lease.taskNumber);
+    final sampleCount = max(1, _runningSamplesPerGroup);
+    final totalGroups = _runningGroupCount == 0 ? null : _runningGroupCount;
     final card = task.cardCommand;
     if (card == null) {
       task.cardCommand = command;
-      final totalTaskCount = _scheduler?.taskCount ?? 0;
       commandStatus.setProgress(
         command,
-        taskNumber: lease.taskNumber,
-        totalTaskCount: totalTaskCount == 0 ? null : totalTaskCount,
+        taskNumber: groupNumber,
+        totalTaskCount: totalGroups,
+        sampleIndex: sampleIndex,
+        sampleCount: sampleCount,
       );
       return true;
     }
+    commandStatus.setProgress(
+      card,
+      taskNumber: groupNumber,
+      totalTaskCount: totalGroups,
+      sampleIndex: sampleIndex,
+      sampleCount: sampleCount,
+    );
     final batch = _activeBatch;
     commandStatus.bindAttempt(card, command);
     command.isExecuting.addListener(() {
       if (_disposed || command.isExecuting.value) return;
-      commandStatus.unbindAttempt(card);
       final content = command.value;
-      if (content.title.isEmpty && content.imageBytes == null) return;
-      card.value = content;
-      if (content.imageBytes != null && batch != null) {
-        batch.lastCommands[token] = card;
+      if (content.title.isNotEmpty || content.imageBytes != null) {
+        card.value = content;
+        if (content.imageBytes != null && batch != null) {
+          batch.lastCommands[token] = card;
+        }
       }
+      commandStatus.unbindAttempt(card);
       notifyListeners();
     });
     return false;
@@ -4054,43 +4345,147 @@ class GenerationPageViewmodel extends ChangeNotifier {
     }
   }
 
-  void _trimMemoryRunBudgetOnAbort({
-    required GenerationLease? lease,
-    required GenerationScheduler? schedulerContext,
-    required _LogicalGenerationTask? logicalTask,
-  }) {
-    if (lease == null ||
-        _currentRunSaveToLocalOutput ||
-        !identical(schedulerContext, _scheduler) ||
-        !_memoryRunTaskCardBudget.containsKey(lease.taskNumber)) {
-      return;
+  _PromptGroupState? _ensureGroupSlotsReserved(int groupNumber) {
+    final existing = _promptGroups[groupNumber];
+    if (existing != null) return existing;
+
+    final k = max(1, _runningSamplesPerGroup);
+    final reservedBudget = _runningBatchTool?.kind == BatchToolKind.director &&
+            _runningBatchTool?.directorType == 'bg-removal'
+        ? 3
+        : k;
+    if (!_currentRunSaveToLocalOutput &&
+        _currentMemoryRunReservedCards + reservedBudget >
+            infoCardContentListLength) {
+      _currentRunMemoryCapacityReached = true;
+      _scheduler?.requestStop();
+      return null;
     }
-    _memoryRunTaskCardBudget[lease.taskNumber] =
-        logicalTask?.cardCommand == null ? 0 : 1;
+
+    if (k == 1) {
+      final prevPromptRoll = _lastGroupPromptRoll;
+      final promptRollCompleter = Completer<void>();
+      _lastGroupPromptRoll = promptRollCompleter.future;
+      final group = _PromptGroupState(
+        groupNumber: groupNumber,
+        sampleCount: 1,
+        slotCards: const [],
+        prevPromptRoll: prevPromptRoll,
+        promptRollCompleter: promptRollCompleter,
+      );
+      _promptGroups[groupNumber] = group;
+      return group;
+    }
+
+    final slotCards = List<Command<void, InfoCardContent>>.generate(
+      k,
+      (_) => Command.createAsyncNoParam(
+        () async => InfoCardContent.fromEmpty(),
+        initialValue: InfoCardContent.fromEmpty(),
+      ),
+      growable: false,
+    );
+    final totalGroups = _runningGroupCount == 0 ? null : _runningGroupCount;
+    final appended = <Command<void, InfoCardContent>>[];
+    for (var s = k - 1; s >= 0; s--) {
+      final slot = slotCards[s];
+      if (!_appendCardCommand(slot)) {
+        for (final added in appended) {
+          commandStatus.removeProgress(added);
+          commandList.remove(added);
+          _currentRunMemoryCards.remove(added);
+          if (_currentRunProducedCardCount > 0) {
+            _currentRunProducedCardCount--;
+          }
+        }
+        return null;
+      }
+      appended.add(slot);
+      commandStatus.setQueued(slot);
+      commandStatus.setProgress(
+        slot,
+        taskNumber: groupNumber,
+        totalTaskCount: totalGroups,
+        sampleIndex: s,
+        sampleCount: k,
+      );
+    }
+
+    final prevPromptRoll = _lastGroupPromptRoll;
+    final promptRollCompleter = Completer<void>();
+    _lastGroupPromptRoll = promptRollCompleter.future;
+    final group = _PromptGroupState(
+      groupNumber: groupNumber,
+      sampleCount: k,
+      slotCards: slotCards,
+      prevPromptRoll: prevPromptRoll,
+      promptRollCompleter: promptRollCompleter,
+    );
+    _promptGroups[groupNumber] = group;
+    if (!_disposed) notifyListeners();
+    return group;
+  }
+
+  void _removeUnstartedQueuedSlots() {
+    var removed = false;
+    final slotsToRemove =
+        commandList.where(commandStatus.isQueued).toList(growable: false);
+    for (final slot in slotsToRemove) {
+      commandStatus.removeProgress(slot);
+      if (commandList.remove(slot)) {
+        removed = true;
+      }
+      _currentRunMemoryCards.remove(slot);
+      if (_currentRunProducedCardCount > 0) {
+        _currentRunProducedCardCount--;
+      }
+    }
+    for (final group in _promptGroups.values) {
+      if (group.claimedSamples.isEmpty &&
+          !group.promptRollCompleter.isCompleted) {
+        group.promptRollCompleter.complete();
+      }
+    }
+    if (removed && !_disposed) {
+      notifyListeners();
+    }
   }
 
   GenerationLease? _claimNextLease(int workerIndex) {
     final scheduler = _scheduler;
     if (scheduler == null) return null;
-    if (_currentRunSaveToLocalOutput || scheduler.hasPendingRetry) {
+    if (scheduler.hasPendingRetry) {
       return scheduler.claim(workerIndex.toString());
     }
     if (!scheduler.hasMoreNewTasks) {
       return null;
     }
-    final worstCaseSamples = _worstCaseSamplesPerRequest();
-    if (_currentMemoryRunReservedCards + worstCaseSamples >
-        infoCardContentListLength) {
-      _currentRunMemoryCapacityReached = true;
-      scheduler.requestStop();
+    final nextGroupNumber = _groupNumberForSubTask(scheduler.nextNewTaskNumber);
+    final group = _ensureGroupSlotsReserved(nextGroupNumber);
+    if (group == null) return null;
+    final lease = scheduler.claim(workerIndex.toString());
+    if (lease == null) {
+      _removeUnstartedQueuedSlots();
       return null;
     }
-    final lease = scheduler.claim(workerIndex.toString());
-    if (lease != null) {
-      _memoryRunTaskCardBudget.putIfAbsent(
-        lease.taskNumber,
-        () => worstCaseSamples,
-      );
+    final claimedGroupNumber = _groupNumberForSubTask(lease.taskNumber);
+    final claimedSampleIndex = _sampleIndexForSubTask(lease.taskNumber);
+    final claimedGroup = _promptGroups[claimedGroupNumber];
+    if (claimedGroup != null) {
+      claimedGroup.claimedSamples.add(claimedSampleIndex);
+      if (claimedSampleIndex >= 0 &&
+          claimedSampleIndex < claimedGroup.slotCards.length) {
+        final logicalTask = _logicalTasks.putIfAbsent(
+          lease.taskNumber,
+          _LogicalGenerationTask.new,
+        );
+        logicalTask.cardCommand ??= claimedGroup.slotCards[claimedSampleIndex];
+      }
+    }
+    if (!_currentRunSaveToLocalOutput &&
+        _runningBatchTool?.kind == BatchToolKind.director &&
+        _runningBatchTool?.directorType == 'bg-removal') {
+      _inFlightBgRemovalTasks.add(lease.taskNumber);
     }
     return lease;
   }
@@ -4301,6 +4696,7 @@ class GenerationPageViewmodel extends ChangeNotifier {
         // The request carries the source image inline; keep it out of the card.
         final info = Map<String, dynamic>.from(payload)..remove('image');
         final results = <InfoCardContent>[];
+        late Command<void, InfoCardContent> siblingAnchor;
         for (final (index, imageBytes) in responseImages.indexed) {
           final variant =
               toolType == 'bg-removal' ? backgroundVariants[index] : toolName;
@@ -4350,8 +4746,13 @@ class GenerationPageViewmodel extends ChangeNotifier {
           results.add(content);
           if (index == 0) {
             resultCommand = command;
+            siblingAnchor = command;
           } else {
-            resultCommand = _addCompletedResult(content);
+            resultCommand = _insertCompletedSiblingResult(
+              insertBefore: siblingAnchor,
+              content: content,
+            );
+            siblingAnchor = resultCommand;
           }
           unawaited(_watchScheduledStorage(storageSubmission));
         }
@@ -4400,6 +4801,40 @@ class GenerationPageViewmodel extends ChangeNotifier {
     if (_appendCardCommand(command)) {
       notifyListeners();
     }
+    return command;
+  }
+
+  Command<void, InfoCardContent> _insertCompletedSiblingResult({
+    required Command<void, InfoCardContent> insertBefore,
+    required InfoCardContent content,
+  }) {
+    final command = Command.createAsyncNoParam(
+      () async => content,
+      initialValue: content,
+    );
+    while (commandList.length >= infoCardContentListLength) {
+      if (!_currentRunSaveToLocalOutput &&
+          commandStatus.isGenerationActive.value &&
+          _currentRunMemoryCards.contains(commandList.first)) {
+        _currentRunMemoryCapacityReached = true;
+        _scheduler?.requestStop();
+        return command;
+      }
+      commandStatus.removeProgress(commandList.removeAt(0));
+    }
+    final anchorIndex = commandList.indexOf(insertBefore);
+    if (anchorIndex >= 0) {
+      commandList.insert(anchorIndex, command);
+    } else {
+      commandList.add(command);
+    }
+    if (commandStatus.isGenerationActive.value) {
+      _currentRunProducedCardCount++;
+      if (!_currentRunSaveToLocalOutput) {
+        _currentRunMemoryCards.add(command);
+      }
+    }
+    notifyListeners();
     return command;
   }
 
@@ -4518,6 +4953,10 @@ class GenerationPageViewmodel extends ChangeNotifier {
       );
       currentCommand = command;
       addAndRunCommand(command);
+      return;
+    }
+    if (effectiveSamplesPerTask > 1) {
+      _startGenerationNow(saveToLocalOutput: true, overrideGroupCount: 1);
       return;
     }
     commandStatus.generationTimestamp = DateTime.now();
@@ -4720,16 +5159,22 @@ class GenerationPageViewmodel extends ChangeNotifier {
     if (!commandStatus.isGenerationActive.value) return;
 
     final schedulerStatus = _scheduler?.status;
-    if (schedulerStatus?.stopRequested == true) {
-      if (schedulerStatus!.finished) stopGeneration();
-      return;
-    }
-
-    final generationCount = payloadConfig.generationCount;
-    if (generationCount != 0 &&
-        commandStatus.currentGenerationCount >= generationCount) {
-      stopGeneration();
-      return;
+    if (schedulerStatus != null) {
+      if (schedulerStatus.stopRequested) {
+        if (schedulerStatus.finished) stopGeneration();
+        return;
+      }
+      if (schedulerStatus.finished) {
+        stopGeneration();
+        return;
+      }
+    } else {
+      final generationCount = payloadConfig.generationCount;
+      if (generationCount != 0 &&
+          commandStatus.currentGenerationCount >= generationCount) {
+        stopGeneration();
+        return;
+      }
     }
 
     final state = _extraWorkers[workerIndex];
@@ -4784,7 +5229,7 @@ class GenerationPageViewmodel extends ChangeNotifier {
 
   bool _needsPreStartSplitResolution({required bool saveToLocalOutput}) {
     if (!isI2iInpaintPendingSplitResolution) return false;
-    if (!saveToLocalOutput && payloadConfig.paramConfig.nSamples > 1) {
+    if (payloadConfig.paramConfig.nSamples > 1) {
       return true;
     }
     if (!payloadConfig.settings.debugApiEnabled) {
@@ -4877,7 +5322,10 @@ class GenerationPageViewmodel extends ChangeNotifier {
     _startGenerationNow(saveToLocalOutput: saveToLocalOutput);
   }
 
-  void _startGenerationNow({bool saveToLocalOutput = true}) {
+  void _startGenerationNow({
+    bool saveToLocalOutput = true,
+    int? overrideGroupCount,
+  }) {
     final cycleCount =
         lockToAllCombinations ? payloadConfig.totalCombinationTaskCount : null;
     if (lockToAllCombinations && cycleCount == null) {
@@ -4905,8 +5353,14 @@ class GenerationPageViewmodel extends ChangeNotifier {
       _cachedDiagnosticContext = null;
     }
     _clearExtraWorkers();
-    _takomaFanoutContext = null;
-    if (lockToAllCombinations) {
+    for (final group in _promptGroups.values) {
+      if (!group.promptRollCompleter.isCompleted) {
+        group.promptRollCompleter.complete();
+      }
+    }
+    _promptGroups.clear();
+    _lastGroupPromptRoll = Future<void>.value();
+    if (overrideGroupCount == null && lockToAllCombinations) {
       payloadConfig.generationCount = cycleCount!;
     }
     final candidateTokens = payloadConfig.settings.effectiveApiTokens;
@@ -4935,62 +5389,43 @@ class GenerationPageViewmodel extends ChangeNotifier {
       addAndRunCommand(command);
       return;
     }
-    final generationCount = payloadConfig.generationCount;
-    final hasI2iSource =
-        payloadConfig.i2iEnabled && payloadConfig.i2iConfig.hasImage;
-    final singleEntry =
-        eligibleEntries.length == 1 ? eligibleEntries.single : null;
-    final takomaFanoutEnabled = !payloadConfig.settings.debugApiEnabled &&
-        activeBatchTool == null &&
-        !lockToAllCombinations &&
-        !hasI2iSource &&
-        paramConfig.nSamples == 1 &&
-        generationCount >= 2 &&
-        generationCount <= TakomaGenerationRequestUseCase.maxFanoutCount &&
-        singleEntry != null &&
-        singleEntry.concurrency > 1 &&
-        payloadConfig.settings.isTakomaToken(singleEntry.token);
+    final groupCount = overrideGroupCount ?? payloadConfig.generationCount;
+    final batchTool = activeBatchTool;
+    final splitInpaint = isSplitInpaintActive;
+    final samplesPerGroup =
+        (batchTool != null || splitInpaint) ? 1 : max(1, paramConfig.nSamples);
+    final totalSubTasks = groupCount == 0 ? 0 : groupCount * samplesPerGroup;
+
     int workerSlotsForEntry(ApiTokenConfig entry) {
-      if (generationCount == 0) return entry.concurrency;
-      return min(generationCount, entry.concurrency);
+      if (totalSubTasks == 0) return entry.concurrency;
+      return min(totalSubTasks, entry.concurrency);
     }
 
-    // Every account can expose one or more worker slots according to its
-    // configured concurrency. A single-image batch still exposes every account
-    // once as failover, while multi-image batches let each account run up to
-    // its own limit. The single-account Takoma 2-4 image case retains the
-    // same-roll/consecutive-seed batch behavior; other cases keep each logical
-    // task's own prompt and parameters.
-    final activeEntries = takomaFanoutEnabled
-        ? List<ApiTokenConfig>.generate(
-            workerSlotsForEntry(singleEntry),
-            (_) => singleEntry,
-          )
-        : !payloadConfig.settings.debugApiEnabled
-            ? [
-                for (final entry in eligibleEntries)
-                  ...List<ApiTokenConfig>.generate(
-                    workerSlotsForEntry(entry),
-                    (_) => entry,
-                  ),
-              ]
-            : eligibleEntries;
+    // Every account exposes one or more worker slots according to its
+    // configured concurrency. All providers (NovelAI and Takoma) send
+    // n_samples=1 per request, expanding each prompt group across K independent
+    // sub-tasks (shared prompt/parameters, consecutive seeds) so pipelined
+    // workers can claim group g+1 as soon as slots finish without barrier wait.
+    final activeEntries = !payloadConfig.settings.debugApiEnabled
+        ? [
+            for (final entry in eligibleEntries)
+              ...List<ApiTokenConfig>.generate(
+                workerSlotsForEntry(entry),
+                (_) => entry,
+              ),
+          ]
+        : eligibleEntries;
     final workerCount = activeEntries.length;
     _activeTokens =
         activeEntries.map((entry) => entry.token).toList(growable: false);
     _activeTokenLabels =
         activeEntries.map((entry) => entry.label).toList(growable: false);
     if (_activeTokens.isEmpty) return;
-    _takomaFanoutContext = takomaFanoutEnabled
-        ? _TakomaFanoutContext(
-            baseSeed: Random().nextInt(
-              (1 << 32) - TakomaGenerationRequestUseCase.maxFanoutCount,
-            ),
-          )
-        : null;
+    _runningGroupCount = groupCount;
+    _runningSamplesPerGroup = samplesPerGroup;
     _logicalTasks.clear();
     _scheduler = GenerationScheduler(
-      taskCount: generationCount,
+      taskCount: totalSubTasks,
       workerIds: List.generate(workerCount, (index) => index.toString()),
     );
     final batch = _BatchAccounting(
@@ -5008,11 +5443,10 @@ class GenerationPageViewmodel extends ChangeNotifier {
       }
     }
     _activeBatch = batch;
-    _runningBatchTool = activeBatchTool;
+    _runningBatchTool = batchTool;
     _currentRunSaveToLocalOutput = saveToLocalOutput;
-    _memoryRunTaskCardBudget.clear();
     _currentRunMemoryCards.clear();
-    _memoryRunExtraCards = 0;
+    _inFlightBgRemovalTasks.clear();
     _currentRunProducedCardCount = 0;
     _currentRunMemoryCapacityReached = false;
     if (batch.reconcileBalances) {
@@ -5049,6 +5483,7 @@ class GenerationPageViewmodel extends ChangeNotifier {
       _stopRevision++;
       commandStatus.isStopping.value = true;
       scheduler?.requestStop();
+      _removeUnstartedQueuedSlots();
       _generationIntervalTimer?.cancel();
       _generationIntervalTimer = null;
       _cancelWorkerIntervals();
@@ -5067,6 +5502,7 @@ class GenerationPageViewmodel extends ChangeNotifier {
 
   void _completeGenerationStop() {
     _clearExtraWorkers();
+    _removeUnstartedQueuedSlots();
     commandStatus.isGenerationActive.value = false;
     commandStatus.isStopping.value = false;
     final batch = _activeBatch;
@@ -5074,12 +5510,21 @@ class GenerationPageViewmodel extends ChangeNotifier {
     _runningBatchTool = null;
     _currentRunSaveToLocalOutput = true;
     _currentRunMemoryCards.clear();
+    _inFlightBgRemovalTasks.clear();
     if (batch != null) {
       batch.stopped = true;
       if (batch.reconcileBalances) _tryFinalizeBatch(batch);
     }
+    for (final group in _promptGroups.values) {
+      if (!group.promptRollCompleter.isCompleted) {
+        group.promptRollCompleter.complete();
+      }
+    }
+    _promptGroups.clear();
+    _lastGroupPromptRoll = Future<void>.value();
+    _runningSamplesPerGroup = 1;
+    _runningGroupCount = 0;
     _scheduler = null;
-    _takomaFanoutContext = null;
     _primaryLease = null;
     _activeTokens = [];
     _activeTokenLabels = [];
@@ -5114,16 +5559,22 @@ class GenerationPageViewmodel extends ChangeNotifier {
     if (!commandStatus.isGenerationActive.value) return;
 
     final schedulerStatus = _scheduler?.status;
-    if (schedulerStatus?.stopRequested == true) {
-      if (schedulerStatus!.finished) stopGeneration();
-      return;
-    }
-
-    final generationCount = payloadConfig.generationCount;
-    if (generationCount != 0 &&
-        commandStatus.currentGenerationCount >= generationCount) {
-      stopGeneration();
-      return;
+    if (schedulerStatus != null) {
+      if (schedulerStatus.stopRequested) {
+        if (schedulerStatus.finished) stopGeneration();
+        return;
+      }
+      if (schedulerStatus.finished) {
+        stopGeneration();
+        return;
+      }
+    } else {
+      final generationCount = payloadConfig.generationCount;
+      if (generationCount != 0 &&
+          commandStatus.currentGenerationCount >= generationCount) {
+        stopGeneration();
+        return;
+      }
     }
     if (_primaryWorkerPaused || _primaryConsecutiveFailures >= 5) {
       _primaryWorkerPaused = true;

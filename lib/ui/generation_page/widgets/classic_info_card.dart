@@ -40,6 +40,22 @@ class ClassicInfoCard extends StatelessWidget {
             tokenLabel: commandStatus.tokenLabelFor(command),
           );
         }
+        if (commandStatus.isQueued(command) &&
+            command.value.imageBytes == null) {
+          return Center(
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                const Icon(Icons.schedule_outlined),
+                const SizedBox(height: 12),
+                Text(commandStatus.queuedLabel(
+                  command,
+                  configuredTotal: GetIt.I<PayloadConfig>().generationCount,
+                )),
+              ],
+            ),
+          );
+        }
         if (commandStatus.isExecuting(command) &&
             command.value.imageBytes == null) {
           return Center(
@@ -76,7 +92,9 @@ class ClassicInfoCard extends StatelessWidget {
   }
 
   void _showDetail(BuildContext context) {
-    if (commandStatus.isExecuting(command)) return;
+    if (commandStatus.isQueued(command) || commandStatus.isExecuting(command)) {
+      return;
+    }
     Navigator.push(
       context,
       MaterialPageRoute(

@@ -1703,8 +1703,11 @@ void main() {
       expect(find.byKey(const Key('generation-settings-n-samples-notice')),
           findsOneWidget);
       expect(find.textContaining('12 × 3 = 36'), findsOneWidget);
-      expect(find.textContaining('at most the 1st base image'), findsOneWidget);
-      expect(find.textContaining('Larger resolutions may cap'), findsOneWidget);
+      expect(
+          find.textContaining('Opus-free single images typically cost 0 Anlas'),
+          findsOneWidget);
+      expect(
+          find.textContaining('add-ons still bill per image'), findsOneWidget);
 
       // Case 4: User input 3 -> 4 updates notice count without stacking
       await openInputDialog(tester);
@@ -1723,8 +1726,7 @@ void main() {
       expect(vm.nSamples, 1);
       expect(find.byKey(const Key('generation-settings-n-samples-notice')),
           findsOneWidget);
-      expect(
-          find.textContaining('Single-image request restored (1 per request)'),
+      expect(find.textContaining('Single-image mode restored (1 per prompt)'),
           findsOneWidget);
       expect(
           find.textContaining(
@@ -1783,8 +1785,7 @@ void main() {
       await tester.enterText(find.byKey(const Key('n-samples-input')), '1');
       await tester.tap(find.text('Confirm'));
       await tester.pumpAndSettle();
-      expect(
-          find.textContaining('Single-image request restored (1 per request)'),
+      expect(find.textContaining('Single-image mode restored (1 per prompt)'),
           findsOneWidget);
 
       await tester.pumpWidget(
@@ -1804,7 +1805,9 @@ void main() {
       config.paramConfig.nSamples = 3;
       config.notifyExternalChange();
       await tester.pumpAndSettle();
-      expect(find.textContaining('Generates 3 images per request continuously'),
+      expect(
+          find.textContaining(
+              'Continuously generates 3 images per prompt group'),
           findsOneWidget);
 
       // AC-06: Oversized cycle with finite leftover generationCount=12 shows cannot-start, NOT 12 × 3 = 36
@@ -1872,7 +1875,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.text('Images per request (n_samples): 6'), findsOneWidget);
+      expect(find.text('Images per prompt: 6'), findsOneWidget);
       expect(find.byKey(const Key('generation-settings-n-samples-notice')),
           findsOneWidget);
 
@@ -1900,9 +1903,8 @@ void main() {
         outputHeight: 1216,
       ));
       await tester.pumpAndSettle();
-      expect(find.text('Images per request (n_samples): 1'), findsOneWidget);
-      expect(
-          find.textContaining('Fixed to 1 image per request in Enhance mode'),
+      expect(find.text('Images per prompt: 1'), findsOneWidget);
+      expect(find.textContaining('Fixed to 1 image per prompt in Enhance mode'),
           findsOneWidget);
       expect(find.byKey(const Key('generation-settings-n-samples-notice')),
           findsNothing);
@@ -1925,7 +1927,7 @@ void main() {
         outputHeight: 512,
       ));
       await tester.pumpAndSettle();
-      expect(find.text('Images per request (n_samples): 1'), findsOneWidget);
+      expect(find.text('Images per prompt: 1'), findsOneWidget);
       expect(find.textContaining('Remove Background returns 3 variant images'),
           findsOneWidget);
 
@@ -1933,7 +1935,7 @@ void main() {
       config.deactivateBatchTool();
       await tester.pumpAndSettle();
       expect(config.paramConfig.nSamples, 6);
-      expect(find.text('Images per request (n_samples): 6'), findsOneWidget);
+      expect(find.text('Images per prompt: 6'), findsOneWidget);
       expect(find.byKey(const Key('generation-settings-n-samples-notice')),
           findsOneWidget);
     });
@@ -2149,7 +2151,7 @@ void main() {
       await tester.enterText(find.byKey(const Key('n-samples-input')), '2');
       await tester.tap(find.text('Confirm').last);
       await tester.pumpAndSettle();
-      expect(find.textContaining('Could not save images per request'),
+      expect(find.textContaining('Could not save images per prompt'),
           findsOneWidget);
       expect(genVm.nSamples, persistedNSamples);
     });
@@ -2239,8 +2241,8 @@ void main() {
           expect(noticeRect.bottom, lessThanOrEqualTo(scrollRect.bottom + 1.0),
               reason: '${s.name} notice bottom visible inside AlertDialog');
           if (s.locale.languageCode == 'en') {
-            final costNoteRect = tester
-                .getRect(find.textContaining('at most the 1st base image'));
+            final costNoteRect = tester.getRect(find.textContaining(
+                'Opus-free single images typically cost 0 Anlas'));
             expect(
                 costNoteRect.bottom, lessThanOrEqualTo(scrollRect.bottom + 1.0),
                 reason: '${s.name} Opus cost note visible inside scrollRect');
@@ -2546,7 +2548,7 @@ void main() {
         );
         if (desktop) {
           expect(widthAt1, inInclusiveRange(440.0, 480.0));
-          expect(find.textContaining('(n_samples)'), findsOneWidget);
+          expect(find.textContaining('每组出图数'), findsOneWidget);
         } else {
           expect(widthAt1, lessThanOrEqualTo(size.width));
         }

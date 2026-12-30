@@ -45,6 +45,16 @@ class InfoCard extends StatelessWidget {
             tokenLabel: commandStatus.tokenLabelFor(command),
           );
         }
+        if (commandStatus.isQueued(command) &&
+            command.value.imageBytes == null) {
+          return ListTile(
+            leading: const Icon(Icons.schedule_outlined),
+            title: Text(commandStatus.queuedLabel(
+              command,
+              configuredTotal: GetIt.I<PayloadConfig>().generationCount,
+            )),
+          );
+        }
         if (commandStatus.isExecuting(command) &&
             command.value.imageBytes == null) {
           // Loading
@@ -75,7 +85,9 @@ class InfoCard extends StatelessWidget {
   }
 
   void _showDetailedInfoDialog(BuildContext context) {
-    if (commandStatus.isExecuting(command)) return;
+    if (commandStatus.isQueued(command) || commandStatus.isExecuting(command)) {
+      return;
+    }
     final content = command.value;
 
     // 跳转到新页面

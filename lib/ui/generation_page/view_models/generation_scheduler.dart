@@ -76,6 +76,7 @@ class GenerationScheduler {
   bool _stopRequested = false;
 
   bool get hasPendingRetry => _retryQueue.isNotEmpty;
+  int get nextNewTaskNumber => _nextTaskNumber;
   bool get hasMoreNewTasks =>
       !_stopRequested && (taskCount == 0 || _nextTaskNumber <= taskCount);
 

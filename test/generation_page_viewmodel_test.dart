@@ -798,7 +798,7 @@ void main() {
     expect(api.calls, 1);
     expect(viewmodel.commandList, hasLength(3));
     expect(files.savedNames, hasLength(3));
-    final results = viewmodel.commandList
+    final results = viewmodel.commandList.reversed
         .map((command) => command.value)
         .toList(growable: false);
     expect(
@@ -1167,9 +1167,11 @@ void main() {
       fileService: _RecordingFileService(),
     );
     final config = GetIt.I<PayloadConfig>();
-    config.paramConfig.model = 'nai-diffusion-5-full';
+    config.paramConfig
+      ..model = 'nai-diffusion-5-full'
+      ..nSamples = 4;
     config
-      ..generationCount = 4
+      ..generationCount = 1
       ..generationIntervalSec = 0;
     config.settings
       ..apiKey = 'pst-test'
@@ -1708,7 +1710,7 @@ void main() {
       generatedImageStorage: storage,
     );
     final payload = GetIt.I<PayloadConfig>();
-    payload.paramConfig.nSamples = 3;
+    payload.paramConfig.nSamples = 1;
     payload
       ..generationCount = 1
       ..generationIntervalSec = 0
@@ -1731,6 +1733,12 @@ void main() {
         contains(':sample:1'),
         contains(':sample:2'),
       ]),
+    );
+    expect(
+      viewmodel.commandList.reversed.map(
+        (command) => command.value.additionalInfo['sample_index'],
+      ),
+      containsAllInOrder([0, 1, 2]),
     );
     expect(
       viewmodel.commandList.map((command) => command.value.imageBytes),
@@ -1772,7 +1780,7 @@ void main() {
       generatedImageStorage: storage,
     );
     final payload = GetIt.I<PayloadConfig>();
-    payload.paramConfig.nSamples = 3;
+    payload.paramConfig.nSamples = 1;
     payload
       ..generationCount = 1
       ..generationIntervalSec = 0
@@ -1795,13 +1803,13 @@ void main() {
       ]),
     );
     expect(
-      viewmodel.commandList.map(
+      viewmodel.commandList.reversed.map(
         (command) => command.value.additionalInfo['sample_index'],
       ),
       containsAllInOrder([0, 2]),
     );
     expect(
-      viewmodel.commandList.first.value.additionalInfo['response_warning'],
+      viewmodel.commandList.last.value.additionalInfo['response_warning'],
       contains('sample 2'),
     );
     expect(
@@ -3179,9 +3187,11 @@ void main() {
       fileService: _RecordingFileService(),
     );
     final config = GetIt.I<PayloadConfig>();
-    config.paramConfig.model = 'nai-diffusion-5-full';
+    config.paramConfig
+      ..model = 'nai-diffusion-5-full'
+      ..nSamples = 4;
     config
-      ..generationCount = 4
+      ..generationCount = 1
       ..generationIntervalSec = 0;
     config.settings
       ..updatePrimaryApiKey('takoma-fanout-token')
@@ -4499,7 +4509,6 @@ void main() {
       img.encodePng(img.Image(width: 16, height: 16)),
     );
     final singleZip = directorResponseZip([png]);
-    final tripleZip = directorResponseZip([png, png, png]);
     var activeZip = singleZip;
 
     final api = _DynamicZipApiService(() => activeZip);
@@ -4552,12 +4561,12 @@ void main() {
 
     // 3. Multi-sample: nSamples = 3, count = 70 -> stops at 66*3 = 198 cards
     api.calls = 0;
-    activeZip = tripleZip;
+    activeZip = singleZip;
     config.paramConfig.nSamples = 3;
     config.generationCount = 70;
     vm.startGeneration(saveToLocalOutput: false);
     await runUntilIdle();
-    expect(api.calls, 66);
+    expect(api.calls, 198);
     expect(vm.commandList, hasLength(200));
     expect(vm.lastRunMemoryCapacityReached, isTrue);
     expect(vm.lastRunProducedCardCount, 198);
@@ -4755,7 +4764,9 @@ void main() {
     final beforeVm2Cards = vm2.commandList.length;
     vm2.startGeneration();
     for (var attempt = 0;
-        attempt < 1000 && vm2.commandStatus.isGenerationActive.value;
+        attempt < 1000 &&
+            (vm2.isBusyPreparingOrSingle ||
+                vm2.commandStatus.isGenerationActive.value);
         attempt++) {
       await tester.runAsync(
           () => Future<void>.delayed(const Duration(milliseconds: 10)));
@@ -4769,7 +4780,7 @@ void main() {
     expect(vm2.commandList.length - beforeVm2Cards, 1);
     expect(config.paramConfig.nSamples, 8);
 
-    // 3. Non-split Inpaint preserves nSamples = 3 and delivers 3 composited results.
+    // 3. Non-split Inpaint preserves nSamples = 3 as 3 split requests (n_samples=1) and delivers 3 composited results.
     final singleTileBatch = await tester.runAsync(() async {
       final cfg = I2IConfig();
       final base = img.Image(width: 512, height: 512, numChannels: 3);
@@ -4788,14 +4799,12 @@ void main() {
     expect(singleTileBatch!.isSplit, isFalse);
     config.paramConfig.nSamples = 3;
     final singlePlan = singleTileBatch.plans.single;
-    final threeSamples = List.generate(3, (i) {
-      final im = img.Image(
-          width: singlePlan.width, height: singlePlan.height, numChannels: 3);
-      img.fill(im, color: img.ColorRgb8(20 + i * 30, 40, 60));
-      return Uint8List.fromList(img.encodePng(im));
-    });
+    final samplePng3 = Uint8List.fromList(img.encodePng(
+      img.Image(
+          width: singlePlan.width, height: singlePlan.height, numChannels: 3),
+    ));
     final api3 = _FakeApiService(
-      ApiResponse(status: '200', data: directorResponseZip(threeSamples)),
+      ApiResponse(status: '200', data: directorResponseZip([samplePng3])),
     );
     final vm3 = GenerationPageViewmodel(
       apiService: api3,
@@ -4813,20 +4822,24 @@ void main() {
     final beforeVm3Cards = vm3.commandList.length;
     vm3.startGeneration();
     for (var attempt = 0;
-        attempt < 1000 && vm3.commandStatus.isGenerationActive.value;
+        attempt < 1000 &&
+            (vm3.isBusyPreparingOrSingle ||
+                vm3.commandStatus.isGenerationActive.value);
         attempt++) {
       await tester.runAsync(
           () => Future<void>.delayed(const Duration(milliseconds: 10)));
       await tester.pump(const Duration(milliseconds: 10));
     }
     await tester.pump();
-    expect(api3.requests, hasLength(1));
-    expect((api3.requests.single.payload['parameters'] as Map)['n_samples'], 3);
+    expect(api3.requests, hasLength(3));
+    for (final req in api3.requests) {
+      expect((req.payload['parameters'] as Map)['n_samples'], 1);
+    }
     expect(vm3.commandList.length - beforeVm3Cards, 3);
   });
 
   testWidgets(
-      'AC-10: Takoma concurrency disables consecutive-seed fanout when nSamples == 3 while keeping multi-worker and fixed-seed behavior',
+      'AC-10: Takoma concurrency disables implicit prompt cloning when nSamples == 1 and groups sequential prompts cleanly when nSamples == 3',
       (tester) async {
     final outputImage = img.Image(width: 64, height: 64, numChannels: 3);
     final samplePng = Uint8List.fromList(img.encodePng(outputImage));
@@ -4834,7 +4847,7 @@ void main() {
       4,
       ApiResponse(
         status: '200',
-        data: directorResponseZip([samplePng, samplePng, samplePng]),
+        data: directorResponseZip([samplePng]),
       ),
     );
     final viewmodel = GenerationPageViewmodel(
@@ -4850,7 +4863,7 @@ void main() {
     );
     config.paramConfig
       ..model = 'nai-diffusion-5-full'
-      ..nSamples = 3
+      ..nSamples = 1
       ..randomSeed = true;
     config
       ..generationCount = 4
@@ -4881,19 +4894,19 @@ void main() {
 
     expect(api.requests, hasLength(4));
     for (final request in api.requests) {
-      expect((request.payload['parameters'] as Map)['n_samples'], 3);
+      expect((request.payload['parameters'] as Map)['n_samples'], 1);
     }
-    // Shared-prompt fanout is disabled, so sequential prompts advance per task.
+    // Implicit prompt cloning is removed when nSamples == 1.
     final prompts =
         api.requests.map((request) => request.payload['input']).toSet();
     expect(prompts, {'prompt_a', 'prompt_b', 'prompt_c', 'prompt_d'});
 
-    // Fixed seed semantics remain intact when fanout is disabled.
+    // Fixed seed semantics remain intact when nSamples == 1.
     final fixedApi = _WaitingFanoutApiService(
       4,
       ApiResponse(
         status: '200',
-        data: directorResponseZip([samplePng, samplePng, samplePng]),
+        data: directorResponseZip([samplePng]),
       ),
     );
     final fixedVm = GenerationPageViewmodel(
@@ -4916,8 +4929,55 @@ void main() {
     expect(fixedApi.requests, hasLength(4));
     for (final request in fixedApi.requests) {
       final params = request.payload['parameters'] as Map<String, dynamic>;
-      expect(params['n_samples'], 3);
+      expect(params['n_samples'], 1);
       expect(params['seed'], 777);
+    }
+
+    // Explicit nSamples = 3, generationCount = 2 splits each group into 3 n_samples=1
+    // requests sharing that group's prompt with seed 777, 778, 779.
+    final groupedApi = _WaitingFanoutApiService(
+      4,
+      ApiResponse(
+        status: '200',
+        data: directorResponseZip([samplePng]),
+      ),
+    );
+    final groupedVm = GenerationPageViewmodel(
+      apiService: groupedApi,
+      fileService: _RecordingFileService(),
+    );
+    addTearDown(groupedVm.dispose);
+    config.rootPromptConfig = PromptConfig(
+      selectionMethod: 'single_sequential',
+      strs: ['prompt_a', 'prompt_b'],
+      prompts: [],
+    );
+    config.paramConfig
+      ..nSamples = 3
+      ..randomSeed = false
+      ..seed = 777;
+    config.generationCount = 2;
+    groupedVm.startGeneration();
+    for (var attempt = 0;
+        attempt < 500 && groupedVm.commandStatus.isGenerationActive.value;
+        attempt++) {
+      await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 3)));
+      await tester.pump(const Duration(milliseconds: 4));
+    }
+    await tester.pump();
+    expect(groupedApi.requests, hasLength(6));
+    final byPrompt = <String, List<int>>{};
+    for (final request in groupedApi.requests) {
+      final params = request.payload['parameters'] as Map<String, dynamic>;
+      expect(params['n_samples'], 1);
+      final input = request.payload['input'] as String;
+      byPrompt.putIfAbsent(input, () => []).add(params['seed'] as int);
+    }
+    expect(byPrompt.keys.toSet(), {'prompt_a', 'prompt_b'});
+    for (final entry in byPrompt.entries) {
+      final sorted = [...entry.value]..sort();
+      expect(sorted, [777, 778, 779]);
     }
   });
 
@@ -6483,7 +6543,7 @@ void main() {
     final imgBytes = Uint8List.fromList(
       img.encodePng(img.Image(width: 8, height: 8, numChannels: 3)),
     );
-    final respZip = directorResponseZip([imgBytes, imgBytes]);
+    final respZip = directorResponseZip([imgBytes]);
     final capturedRequests = <ApiRequest>[];
     final settlementUrls = <String>[];
     var oldSettlePolls = 0;
@@ -6567,15 +6627,13 @@ void main() {
     expect(vm.lastAnlasBalances['pst-same'], isNull);
 
     vm.runSingleGeneration();
-    for (var i = 0;
-        i < 100 && (vm.currentCommand?.isExecuting.value ?? false);
-        i++) {
+    for (var i = 0; i < 100 && vm.commandStatus.isGenerationActive.value; i++) {
       await tester.pump(const Duration(milliseconds: 20));
     }
-    expect(capturedRequests, hasLength(1));
+    expect(capturedRequests, hasLength(2));
     expect(
-      capturedRequests.single.headers['authorization'],
-      'Bearer pst-same',
+      capturedRequests.map((r) => r.headers['authorization']).toSet(),
+      {'Bearer pst-same', 'Bearer pst-backup'},
     );
     await tester.pump(const Duration(seconds: 15));
 
@@ -7038,6 +7096,602 @@ void main() {
 
     await tester.pump(const Duration(seconds: 5));
   });
+
+  testWidgets(
+      'split-request groups enforce n_samples=1 on official NovelAI, dispatch pipelined without barriers, and lock contiguous group slot order',
+      (tester) async {
+    final config = GetIt.I<PayloadConfig>();
+    config.rootPromptConfig = PromptConfig(
+      selectionMethod: 'single_sequential',
+      strs: ['group_one_prompt', 'group_two_prompt'],
+      prompts: [],
+    );
+    config.paramConfig
+      ..model = 'nai-diffusion-5-full'
+      ..nSamples = 4
+      ..randomSeed = false
+      ..seed = 100;
+    config
+      ..generationCount = 2
+      ..generationIntervalSec = 0;
+    config.settings
+      ..updatePrimaryApiKey('pst-official-pipeline')
+      ..parallelApiEnabled = true
+      ..debugApiEnabled = false;
+    config.settings.apiTokens
+      ..clear()
+      ..add(ApiTokenConfig(
+        label: 'Official',
+        token: 'pst-official-pipeline',
+        isPrimary: true,
+        enabled: true,
+        apiBaseUrl: 'https://image.novelai.net',
+        concurrency: 4,
+      ));
+
+    final samplePng = Uint8List.fromList(
+      img.encodePng(img.Image(width: 16, height: 16, numChannels: 3)),
+    );
+    final respZip = directorResponseZip([samplePng]);
+    final gates = <String, Completer<ApiResponse>>{};
+    final sentRequests = <ApiRequest>[];
+
+    final vm = GenerationPageViewmodel(
+      apiService: _ScriptedSplitApiService((request) {
+        sentRequests.add(request);
+        final params = request.payload['parameters'] as Map<String, dynamic>;
+        final key = '${request.payload['input']}#${params['seed']}';
+        final gate = Completer<ApiResponse>();
+        gates[key] = gate;
+        return gate.future;
+      }),
+      accountService: _ScriptedAccountService(
+        (_) async => const SubscriptionInfo(anlas: 500, tier: 3, active: true),
+        onFetchWithBase: (_, __) async =>
+            const SubscriptionInfo(anlas: 500, tier: 3, active: true),
+      ),
+      fileService: _RecordingFileService(),
+    );
+    addTearDown(vm.dispose);
+
+    vm.startGeneration();
+    for (var i = 0; i < 40 && sentRequests.length < 4; i++) {
+      await tester.pump(const Duration(milliseconds: 2));
+    }
+
+    // Group 1 dispatched 4 concurrent requests, each pinned to n_samples=1.
+    expect(sentRequests, hasLength(4));
+    expect(vm.commandList, hasLength(4));
+    for (final req in sentRequests) {
+      final params = req.payload['parameters'] as Map<String, dynamic>;
+      expect(params['n_samples'], 1);
+      expect(req.payload['input'], 'group_one_prompt');
+    }
+    expect(
+      sentRequests
+          .map((r) => (r.payload['parameters'] as Map)['seed'] as int)
+          .toList()
+        ..sort(),
+      [100, 101, 102, 103],
+    );
+
+    // Finish ONLY (Group 1, seed=100) while 101..103 remain blocked.
+    // Pipelined scheduling must immediately start the 5th image (Group 2, seed=100).
+    gates['group_one_prompt#100']!
+        .complete(ApiResponse(status: '200', data: respZip));
+    for (var i = 0; i < 40 && sentRequests.length < 5; i++) {
+      await tester.pump(const Duration(milliseconds: 2));
+    }
+    expect(sentRequests, hasLength(5));
+    expect(sentRequests[4].payload['input'], 'group_two_prompt');
+    expect((sentRequests[4].payload['parameters'] as Map)['seed'], 100);
+    // Group 2 pre-reserved all 4 slots; 3 unclaimed Group 2 slots show Queued.
+    expect(vm.commandList, hasLength(8));
+    expect(
+      vm.commandList.where(vm.commandStatus.isQueued),
+      hasLength(3),
+    );
+    expect(vm.commandStatus.currentGenerationCount, 0);
+
+    // Complete remaining Group 2, then remaining Group 1 in reverse order.
+    // Group 1 image cards still blocked: free workers take remaining Group 2 slots?
+    // Actually only 1 worker is free so wait sequentially on Group 2 slots cleanly:
+    Future<void> drainPendingGates(Iterable<String> keys) async {
+      for (final key in keys) {
+        for (var i = 0; i < 40 && !gates.containsKey(key); i++) {
+          await tester.pump(const Duration(milliseconds: 2));
+        }
+        gates[key]!.complete(ApiResponse(status: '200', data: respZip));
+        await tester.pump(const Duration(milliseconds: 2));
+      }
+    }
+
+    await drainPendingGates([
+      'group_two_prompt#100',
+      'group_two_prompt#101',
+      'group_two_prompt#102',
+      'group_two_prompt#103',
+    ]);
+    for (var i = 0;
+        i < 40 && vm.commandStatus.currentGenerationCount < 1;
+        i++) {
+      await tester.pump(const Duration(milliseconds: 2));
+    }
+    expect(vm.commandStatus.currentGenerationCount, 1);
+
+    await drainPendingGates([
+      'group_one_prompt#103',
+      'group_one_prompt#102',
+      'group_one_prompt#101',
+    ]);
+    for (var i = 0; i < 60 && vm.commandStatus.isGenerationActive.value; i++) {
+      await tester.pump(const Duration(milliseconds: 2));
+    }
+
+    expect(sentRequests, hasLength(8));
+    expect(vm.commandStatus.currentGenerationCount, 2);
+    final orderedSlots = vm.commandList.reversed
+        .map((c) => (
+              input: c.value.additionalInfo['input'],
+              seed: c.value.additionalInfo['seed'],
+            ))
+        .toList();
+    expect(orderedSlots, [
+      (input: 'group_two_prompt', seed: 100),
+      (input: 'group_two_prompt', seed: 101),
+      (input: 'group_two_prompt', seed: 102),
+      (input: 'group_two_prompt', seed: 103),
+      (input: 'group_one_prompt', seed: 100),
+      (input: 'group_one_prompt', seed: 101),
+      (input: 'group_one_prompt', seed: 102),
+      (input: 'group_one_prompt', seed: 103),
+    ]);
+    await tester.pump(const Duration(seconds: 5));
+  });
+
+  testWidgets(
+      'single-concurrency split-request groups honor generationIntervalSec, render queued slots in UI cards, and stop cleans unstarted queued cards',
+      (tester) async {
+    final config = GetIt.I<PayloadConfig>();
+    config.rootPromptConfig = PromptConfig(
+      selectionMethod: 'single_sequential',
+      strs: ['seq_one', 'seq_two'],
+      prompts: [],
+    );
+    config.paramConfig
+      ..model = 'nai-diffusion-5-full'
+      ..nSamples = 3
+      ..randomSeed = false
+      ..seed = 500;
+    config
+      ..generationCount = 2
+      ..generationIntervalSec = 2;
+    config.settings
+      ..updatePrimaryApiKey('pst-single-seq')
+      ..parallelApiEnabled = false
+      ..debugApiEnabled = false;
+    config.settings.apiTokens
+      ..clear()
+      ..add(ApiTokenConfig(
+        label: 'Single',
+        token: 'pst-single-seq',
+        isPrimary: true,
+        enabled: true,
+        apiBaseUrl: 'https://image.novelai.net',
+        concurrency: 1,
+      ));
+
+    final samplePng = Uint8List.fromList(
+      img.encodePng(img.Image(width: 16, height: 16, numChannels: 3)),
+    );
+    final respZip = directorResponseZip([samplePng]);
+    final gates = <Completer<ApiResponse>>[];
+    final sent = <ApiRequest>[];
+
+    final vm = GenerationPageViewmodel(
+      apiService: _ScriptedSplitApiService((request) {
+        sent.add(request);
+        final c = Completer<ApiResponse>();
+        gates.add(c);
+        return c.future;
+      }),
+      accountService: _ScriptedAccountService(
+        (_) async => const SubscriptionInfo(anlas: 500, tier: 3, active: true),
+        onFetchWithBase: (_, __) async =>
+            const SubscriptionInfo(anlas: 500, tier: 3, active: true),
+      ),
+      fileService: _RecordingFileService(),
+    );
+    addTearDown(vm.dispose);
+
+    vm.startGeneration();
+    for (var i = 0; i < 20 && sent.isEmpty; i++) {
+      await tester.pump(const Duration(milliseconds: 2));
+    }
+    expect(sent, hasLength(1));
+    expect(vm.commandList, hasLength(3));
+    final queuedCard = vm.commandList.reversed.toList()[1];
+    expect(vm.commandStatus.isQueued(queuedCard), isTrue);
+
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: SizedBox(
+          width: 240,
+          height: 240,
+          child: ClassicInfoCard(command: queuedCard),
+        ),
+      ),
+    ));
+    await tester.pump();
+    expect(find.byIcon(Icons.schedule_outlined), findsOneWidget);
+    expect(find.text('Queued 1/2 (2/3) ...'), findsOneWidget);
+
+    gates.single.complete(ApiResponse(status: '200', data: respZip));
+    await tester.pump();
+    // Before the 2-second interval elapses, 2nd variant must wait.
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(sent, hasLength(1));
+    await tester.pump(const Duration(seconds: 2));
+    expect(sent, hasLength(2));
+
+    // Complete remaining 4 variants across 2-second intervals.
+    for (var idx = 1; idx < 6; idx++) {
+      for (var i = 0; i < 20 && gates.length <= idx; i++) {
+        await tester.pump(const Duration(seconds: 2));
+      }
+      gates[idx].complete(ApiResponse(status: '200', data: respZip));
+      await tester.pump(const Duration(milliseconds: 5));
+      if (idx < 5) {
+        await tester.pump(const Duration(seconds: 2));
+      }
+    }
+    for (var i = 0; i < 20 && vm.commandStatus.isGenerationActive.value; i++) {
+      await tester.pump(const Duration(milliseconds: 5));
+    }
+    expect(sent, hasLength(6));
+    expect(vm.commandStatus.currentGenerationCount, 2);
+
+    // Mid-group stop test: 2 concurrent workers on nSamples=4 -> stop cancels 2 unstarted queued slots.
+    config.paramConfig.nSamples = 4;
+    config
+      ..generationCount = 1
+      ..generationIntervalSec = 0;
+    config.settings.apiTokens.single.concurrency = 2;
+    sent.clear();
+    gates.clear();
+
+    vm.startGeneration();
+    for (var i = 0; i < 20 && sent.length < 2; i++) {
+      await tester.pump(const Duration(milliseconds: 2));
+    }
+    expect(sent, hasLength(2));
+    final cardsAfterStart = vm.commandList.length;
+    expect(vm.commandList.where(vm.commandStatus.isQueued), hasLength(2));
+
+    vm.stopGeneration();
+    await tester.pump();
+    expect(vm.commandStatus.isQueued(queuedCard), isFalse);
+    expect(vm.commandList.where(vm.commandStatus.isQueued), isEmpty);
+    expect(vm.commandList, hasLength(cardsAfterStart - 2));
+
+    gates[0].complete(ApiResponse(status: '200', data: respZip));
+    gates[1].complete(ApiResponse(status: '200', data: respZip));
+    for (var i = 0; i < 20 && vm.commandStatus.isGenerationActive.value; i++) {
+      await tester.pump(const Duration(milliseconds: 5));
+    }
+    expect(vm.commandStatus.isGenerationActive.value, isFalse);
+    await tester.pump(const Duration(seconds: 5));
+  });
+
+  testWidgets(
+      'split-request retries failed variant in-place, enforces uint32 wrap, supports single-shot runSingleGeneration, and respects Opus allowFree=true allowPoints=false & PR billing',
+      (tester) async {
+    final config = GetIt.I<PayloadConfig>();
+    config.paramConfig
+      ..model = 'nai-diffusion-5-full'
+      ..steps = 28
+      ..sizes = const [GenerationSize(width: 832, height: 1216)]
+      ..nSamples = 4
+      ..randomSeed = false
+      ..seed = 0xFFFFFFFE;
+    config
+      ..generationCount = 1
+      ..generationIntervalSec = 0;
+    config.settings
+      ..updatePrimaryApiKey('pst-opus-free')
+      ..parallelApiEnabled = true
+      ..debugApiEnabled = false
+      ..subscriptionTier = 3
+      ..subscriptionActive = true
+      ..subscriptionStatusKnown = true;
+    config.settings.apiTokens
+      ..clear()
+      ..add(ApiTokenConfig(
+        label: 'OpusFreeOnly',
+        token: 'pst-opus-free',
+        isPrimary: true,
+        enabled: true,
+        allowFree: true,
+        allowPoints: false,
+        apiBaseUrl: 'https://image.novelai.net',
+        concurrency: 4,
+      ));
+
+    final samplePng = Uint8List.fromList(
+      img.encodePng(img.Image(width: 16, height: 16, numChannels: 3)),
+    );
+    final respZip = directorResponseZip([samplePng]);
+    final seedAttempts = <int, int>{};
+
+    final vm = GenerationPageViewmodel(
+      apiService: _ScriptedSplitApiService((request) async {
+        final params = request.payload['parameters'] as Map<String, dynamic>;
+        final seed = params['seed'] as int;
+        final attempt = (seedAttempts[seed] ?? 0) + 1;
+        seedAttempts[seed] = attempt;
+        if (seed == 0xFFFFFFFF && attempt == 1) {
+          return ApiResponse(
+            status: '500',
+            data: Uint8List.fromList(utf8.encode('transient')),
+          );
+        }
+        return ApiResponse(status: '200', data: respZip);
+      }),
+      accountService: _ScriptedAccountService(
+        (_) async => SubscriptionInfo(
+          anlas: 0,
+          tier: 3,
+          active: true,
+          usage: OpusUsage(
+            percent: 100,
+            isNegative: false,
+            secondsPerPercent: 6048,
+            observedAt: DateTime.now(),
+          ),
+        ),
+        onFetchWithBase: (_, __) async => SubscriptionInfo(
+          anlas: 0,
+          tier: 3,
+          active: true,
+          usage: OpusUsage(
+            percent: 100,
+            isNegative: false,
+            secondsPerPercent: 6048,
+            observedAt: DateTime.now(),
+          ),
+        ),
+      ),
+      fileService: _RecordingFileService(),
+    );
+    addTearDown(vm.dispose);
+
+    await vm.refreshSubscriptionSnapshot();
+    vm.refreshCostEstimate();
+    await tester.pump();
+    expect(vm.nextCostEstimate.value?.anlas, 0);
+    expect(vm.nextCostEstimate.value?.isFreeUnderOpus, isTrue);
+    expect(vm.isTokenEligibleForCurrentGeneration('pst-opus-free'), isTrue);
+
+    vm.startGeneration();
+    for (var i = 0; i < 100 && vm.commandStatus.isGenerationActive.value; i++) {
+      await tester.pump(const Duration(seconds: 1));
+    }
+
+    expect(seedAttempts[0xFFFFFFFE], 1);
+    expect(seedAttempts[0xFFFFFFFF], 2);
+    expect(seedAttempts[0], 1);
+    expect(seedAttempts[1], 1);
+    expect(vm.commandStatus.currentGenerationCount, 1);
+    expect(
+      vm.commandList.reversed
+          .map((c) => c.value.additionalInfo['seed'])
+          .toList(),
+      [0xFFFFFFFE, 0xFFFFFFFF, 0, 1],
+    );
+
+    // runSingleGeneration with nSamples = 4 produces 1 group (4 locked cards).
+    seedAttempts.clear();
+    final beforeSingle = vm.commandList.length;
+    vm.runSingleGeneration();
+    for (var i = 0; i < 100 && vm.commandStatus.isGenerationActive.value; i++) {
+      await tester.pump(const Duration(seconds: 1));
+    }
+    expect(vm.commandList.length - beforeSingle, 4);
+    expect(vm.commandStatus.currentGenerationCount, 1);
+
+    // Paid Precise Reference scales cost across all K=4 split requests (4 * 5 = 20).
+    final prBytes = Uint8List.fromList(
+      img.encodePng(img.Image(width: 32, height: 32, numChannels: 4)),
+    );
+    final ref = await tester.runAsync(() => PreciseReferenceConfig.fromBytes(
+          prBytes,
+          'pr.png',
+          type: PreciseReferenceType.character,
+        ));
+    config.preciseReferenceConfigList.add(ref!);
+    config.setPreciseReferenceEnabled(true);
+    vm.refreshCostEstimate();
+    await tester.pump();
+    expect(vm.nextCostEstimate.value?.anlas, 20);
+    expect(vm.nextCostEstimate.value?.isFreeUnderOpus, isFalse);
+    expect(vm.isTokenEligibleForCurrentGeneration('pst-opus-free'), isFalse);
+
+    // bg-removal sibling cards appear in forward variant order ['Masked', 'Generated', 'Blend'].
+    final directorVm = GenerationPageViewmodel(
+      apiService: _FakeApiService(ApiResponse(
+        status: '200',
+        data: directorResponseZip([samplePng, samplePng, samplePng]),
+      )),
+      fileService: _RecordingFileService(),
+      prepareDirectorToolRequest:
+          const _PassthroughPrepareDirectorToolRequestUseCase(),
+      preparationFeedbackBarrier: _skipPreparationFeedbackBarrier,
+    );
+    addTearDown(directorVm.dispose);
+    directorVm.commandList.clear();
+    config.settings
+      ..debugApiEnabled = true
+      ..apiTokens.single.allowPoints = true;
+    config.directorToolConfig.setImage(samplePng);
+    expect(await directorVm.runDirectorTool(), isTrue);
+    await tester.pumpAndSettle();
+    expect(
+      directorVm.commandList.reversed
+          .map((c) => c.value.additionalInfo['background_removal_variant'])
+          .toList(),
+      ['Masked', 'Generated', 'Blend'],
+    );
+    await tester.pump(const Duration(seconds: 5));
+  });
+
+  testWidgets(
+      'shared group template failure quarantines only failing token and blocks encode-vibe on allowPoints=false',
+      (tester) async {
+    final config = GetIt.I<PayloadConfig>();
+    config.paramConfig
+      ..model = 'nai-diffusion-4-5-full'
+      ..steps = 28
+      ..sizes = const [GenerationSize(width: 832, height: 1216)]
+      ..nSamples = 2
+      ..randomSeed = false
+      ..seed = 321;
+    config
+      ..generationCount = 1
+      ..generationIntervalSec = 0;
+    config.vibeConfigListV4.add(VibeConfigV4(
+      fileName: 'vibe.png',
+      imageBytes: Uint8List.fromList([1, 2, 3]),
+      referenceStrength: 0.6,
+      informationExtracted: 0.7,
+    ));
+    config.setVibeEnabled(true);
+    config.settings
+      ..parallelApiEnabled = true
+      ..debugApiEnabled = false
+      ..subscriptionTier = 3
+      ..subscriptionActive = true
+      ..subscriptionStatusKnown = true
+      ..opusUsageAvailable = true
+      ..apiTokens = [
+        ApiTokenConfig(
+          label: 'FreeOnly',
+          token: 'pst-free-only',
+          isPrimary: true,
+          enabled: true,
+          allowFree: true,
+          allowPoints: false,
+        ),
+        ApiTokenConfig(
+          label: 'Broke',
+          token: 'pst-broke',
+          enabled: true,
+          allowFree: true,
+          allowPoints: true,
+        ),
+        ApiTokenConfig(
+          label: 'Healthy',
+          token: 'pst-healthy',
+          enabled: true,
+          allowFree: true,
+          allowPoints: true,
+        ),
+      ];
+
+    final samplePng = Uint8List.fromList(
+      img.encodePng(img.Image(width: 16, height: 16, numChannels: 3)),
+    );
+    final respZip = directorResponseZip([samplePng]);
+    final encoderCalls = <String>[];
+    final imageTokens = <String>[];
+    final encodeFailGate = Completer<void>();
+
+    final vm = GenerationPageViewmodel(
+      encodeVibeUseCase: _TokenScriptedEncodeVibeUseCase((token) async {
+        encoderCalls.add(token);
+        if (token == 'pst-broke') {
+          await encodeFailGate.future;
+          throw const NovelAiApiException('no balance', statusCode: 402);
+        }
+        return 'encoded-by-$token';
+      }),
+      apiService: _ScriptedSplitApiService((request) async {
+        imageTokens.add(request.headers['authorization'] ?? '');
+        return ApiResponse(status: '200', data: respZip);
+      }),
+      accountService: _ScriptedAccountService(
+        (_) async => SubscriptionInfo(
+          anlas: 500,
+          tier: 3,
+          active: true,
+          usage: OpusUsage(
+            percent: 100,
+            isNegative: false,
+            secondsPerPercent: 6048,
+            observedAt: DateTime.now(),
+          ),
+        ),
+        onFetchWithBase: (_, __) async => SubscriptionInfo(
+          anlas: 500,
+          tier: 3,
+          active: true,
+          usage: OpusUsage(
+            percent: 100,
+            isNegative: false,
+            secondsPerPercent: 6048,
+            observedAt: DateTime.now(),
+          ),
+        ),
+      ),
+      fileService: _RecordingFileService(),
+    );
+    addTearDown(vm.dispose);
+
+    // 1. allowPoints=false must never call encode-vibe.
+    await expectLater(
+      vm.ensureVibeEncodings(token: 'pst-free-only'),
+      throwsA(
+          isA<NovelAiApiException>().having((e) => e.statusCode, 'code', 403)),
+    );
+    expect(encoderCalls, isEmpty);
+
+    // 2. Shared group template fails on pst-broke (402); pst-healthy takes over without being paused.
+    config.settings.apiTokens[0].enabled = false;
+    vm.startGeneration();
+    await tester.pump(const Duration(milliseconds: 5));
+    expect(encoderCalls, ['pst-broke']);
+    encodeFailGate.complete();
+    for (var i = 0; i < 60 && vm.commandStatus.isGenerationActive.value; i++) {
+      await tester.pump(const Duration(milliseconds: 20));
+    }
+
+    expect(encoderCalls, ['pst-broke', 'pst-healthy']);
+    expect(imageTokens, ['Bearer pst-healthy', 'Bearer pst-healthy']);
+    expect(vm.commandStatus.currentGenerationCount, 1);
+    expect(
+        vm.commandList.reversed
+            .take(2)
+            .every((c) => c.value.imageBytes != null),
+        isTrue);
+    await tester.pump(const Duration(seconds: 5));
+  });
+}
+
+class _TokenScriptedEncodeVibeUseCase extends EncodeVibeUseCase {
+  _TokenScriptedEncodeVibeUseCase(this._onCall);
+
+  final Future<String> Function(String token) _onCall;
+
+  @override
+  Future<String> call({
+    required Uint8List imageBytes,
+    required double informationExtracted,
+    required String model,
+    required String token,
+    required String proxy,
+    String endpoint = EncodeVibeUseCase.officialEndpoint,
+    bool Function()? shouldSend,
+  }) =>
+      _onCall(token);
 }
 
 class _ScriptedAccountService extends AccountService {

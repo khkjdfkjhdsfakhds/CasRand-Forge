@@ -222,6 +222,7 @@ class Settings {
           allowPoints: primary?.allowPoints ?? true,
           allowFree: primary?.allowFree ?? true,
           apiBaseUrl: primary?.apiBaseUrl ?? normalizedApiBaseUrl,
+          concurrency: primary?.concurrency ?? 1,
         ),
       ];
     }

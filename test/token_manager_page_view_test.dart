@@ -146,7 +146,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(viewmodel.tokens.first.apiBaseUrl, 'https://api.takoma.app');
-    expect(viewmodel.tokens.first.concurrency, 4);
+    expect(viewmodel.tokens.first.concurrency, 1);
 
     // The shared frame hugs its content instead of stretching across the card.
     final concurrencyFrame = find

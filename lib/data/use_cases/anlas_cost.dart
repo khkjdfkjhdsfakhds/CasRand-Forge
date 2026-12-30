@@ -159,6 +159,21 @@ AnlasCost estimateBatchAnlasCost({
   );
 }
 
+/// Scales a single-request (`n_samples = 1`) cost estimate across a split
+/// prompt group of [imagesPerPrompt] independent single-image requests.
+AnlasCost estimateSplitGroupAnlasCost({
+  required AnlasCost singleRequestCost,
+  required int imagesPerPrompt,
+}) {
+  final count = max(1, imagesPerPrompt);
+  final total = singleRequestCost.anlas * count;
+  return AnlasCost(
+    anlas: total,
+    isFreeUnderOpus: singleRequestCost.isFreeUnderOpus && total == 0,
+    perImageAnlas: singleRequestCost.perImageAnlas,
+  );
+}
+
 /// Director Tools are billed per image, scaled by pixel count. Background
 /// removal costs noticeably more than the rest and carries a flat base fee.
 ///

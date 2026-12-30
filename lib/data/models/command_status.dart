@@ -6,10 +6,14 @@ class GenerationCardProgress {
   const GenerationCardProgress({
     required this.taskNumber,
     required this.totalTaskCount,
+    this.sampleIndex,
+    this.sampleCount,
   });
 
   final int taskNumber;
   final int? totalTaskCount;
+  final int? sampleIndex;
+  final int? sampleCount;
 }
 
 class GenerationCardWaiting {
@@ -47,12 +51,14 @@ class CommandStatus extends ChangeNotifier {
       {};
   final Map<Command<void, InfoCardContent>, GenerationCardOutcomeUnknown>
       _unknown = {};
+  final Set<Command<void, InfoCardContent>> _queued = {};
 
   /// The historical command is the stable card identity. A retry command only
   /// supplies live execution state; replacing the card loses scroll identity.
   void bindAttempt(Command<void, InfoCardContent> card,
       Command<void, InfoCardContent> attempt) {
     unbindAttempt(card);
+    _queued.remove(card);
     _attempts[card] = attempt;
     attempt.isExecuting.addListener(notifyListeners);
     attempt.addListener(notifyListeners);
@@ -67,7 +73,22 @@ class CommandStatus extends ChangeNotifier {
     notifyListeners();
   }
 
+  bool isQueued(Command<void, InfoCardContent> card) => _queued.contains(card);
+
+  void setQueued(Command<void, InfoCardContent> card) {
+    if (_queued.add(card)) {
+      notifyListeners();
+    }
+  }
+
+  void clearQueued(Command<void, InfoCardContent> card) {
+    if (_queued.remove(card)) {
+      notifyListeners();
+    }
+  }
+
   bool isExecuting(Command<void, InfoCardContent> card) =>
+      !_queued.contains(card) &&
       !_waiting.containsKey(card) &&
       !_unknown.containsKey(card) &&
       (_attempts[card] ?? card).isExecuting.value;
@@ -121,22 +142,50 @@ class CommandStatus extends ChangeNotifier {
     final current = progress?.taskNumber ?? currentGenerationCount;
     final total = progress?.totalTaskCount ??
         (configuredTotal != 0 && progress == null ? configuredTotal : null);
+    final sampleCount = progress?.sampleCount;
+    final sampleIndex = progress?.sampleIndex;
+    if (sampleCount != null && sampleCount > 1 && sampleIndex != null) {
+      return 'Requesting $current/${total ?? '∞'} '
+          '(${sampleIndex + 1}/$sampleCount) ...';
+    }
     return 'Requesting $current/${total ?? '∞'} ...';
+  }
+
+  String queuedLabel(
+    Command<void, InfoCardContent> command, {
+    required int configuredTotal,
+  }) {
+    final progress = progressFor(command);
+    final current = progress?.taskNumber ?? currentGenerationCount;
+    final total = progress?.totalTaskCount ??
+        (configuredTotal != 0 && progress == null ? configuredTotal : null);
+    final sampleCount = progress?.sampleCount;
+    final sampleIndex = progress?.sampleIndex;
+    if (sampleCount != null && sampleCount > 1 && sampleIndex != null) {
+      return 'Queued $current/${total ?? '∞'} '
+          '(${sampleIndex + 1}/$sampleCount) ...';
+    }
+    return 'Queued $current/${total ?? '∞'} ...';
   }
 
   void setProgress(
     Command<void, InfoCardContent> command, {
     required int taskNumber,
     required int? totalTaskCount,
+    int? sampleIndex,
+    int? sampleCount,
   }) {
     _generationCardProgress[command] = GenerationCardProgress(
       taskNumber: taskNumber,
       totalTaskCount: totalTaskCount,
+      sampleIndex: sampleIndex,
+      sampleCount: sampleCount,
     );
   }
 
   void removeProgress(Command<void, InfoCardContent> command) {
     _generationCardProgress.remove(command);
+    _queued.remove(command);
     unbindAttempt(command);
     clearState(command);
   }
@@ -148,6 +197,7 @@ class CommandStatus extends ChangeNotifier {
       attempt.removeListener(notifyListeners);
     }
     _attempts.clear();
+    _queued.clear();
     _waiting.clear();
     for (final state in _unknown.values.toList()) {
       state.onDismiss?.call();

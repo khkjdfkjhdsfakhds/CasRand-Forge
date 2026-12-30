@@ -1332,9 +1332,7 @@ class AgentControlService {
               _isResultSettling(view),
         );
         final portProduced = _port.currentRunProducedCardCount;
-        final totalProduced = portProduced == null
-            ? run.observedIds.length
-            : max(run.observedIds.length, portProduced);
+        final totalProduced = portProduced ?? run.observedIds.length;
         run = run.freeze(
           ownedIds: ownedIds,
           totalProducedCards: totalProduced,
@@ -1527,10 +1525,8 @@ class AgentControlService {
         : max(
             retainedCount,
             latestRun.totalProducedCards ??
-                max(
-                  latestRun.observedIds.length,
-                  _port.currentRunProducedCardCount ?? 0,
-                ),
+                (_port.currentRunProducedCardCount ??
+                    latestRun.observedIds.length),
           );
     final evictedCount = max(0, totalProduced - retainedCount);
     final memoryCapacityReached = latestRun == null
@@ -3136,12 +3132,14 @@ class AgentControlService {
       AgentTool(
         name: 'start_generation',
         description: 'Press Generate. "count" sets how many generation tasks '
-            '(API request cycles) to run (0 = until stopped; omitted = the '
-            'configured count). If lock_to_all_combinations is active, passing '
-            'a conflicting count is rejected with 409 all_combinations_conflict '
-            'instead of silently overriding it. In regular generation each task '
-            'produces n_samples images (so total images = count × n_samples; '
-            'check effective_n_samples and expected_image_count in get_status '
+            '(prompt groups) to run (0 = until stopped; omitted = the '
+            'If lock_to_all_combinations is active, passing a conflicting count '
+            'is rejected with 409 all_combinations_conflict instead of silently '
+            'overriding it. In regular generation each group rolls one '
+            'prompt/seed template and dispatches n_samples independent '
+            'n_samples=1 requests with consecutive seeds (so total images = '
+            'count × n_samples; check effective_n_samples and '
+            'expected_image_count in get_status first; null means split-inpaint '
             'first; null means split-inpaint check is still pending or count is '
             'unlimited/oversized). Split-mask Inpaint pins 1 image per tile and '
             'produces 1 composite image per task; Enhance produces 1 per task; '

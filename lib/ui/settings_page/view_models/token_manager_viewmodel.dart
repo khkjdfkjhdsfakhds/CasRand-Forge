@@ -136,12 +136,10 @@ class TokenManagerViewmodel extends ChangeNotifier {
         ? trimmed.substring(0, trimmed.length - 1)
         : trimmed;
     tokens[index].apiBaseUrl = normalized;
-    // Selecting a provider gives the account a sensible concurrency default;
-    // the per-account selector remains available for an explicit override.
-    tokens[index].concurrency =
-        Uri.tryParse(normalized)?.host == 'api.takoma.app'
-            ? ApiTokenConfig.maxConcurrency
-            : 1;
+    // Always default newly switched providers to concurrency 1 so ordinary
+    // accounts without concurrent donor privileges avoid queue congestion; users
+    // with concurrency privileges can explicitly raise it in the selector.
+    tokens[index].concurrency = 1;
     _accountService.invalidate(token: tokens[index].token);
     _persist();
     refreshBalance(tokens[index].token);

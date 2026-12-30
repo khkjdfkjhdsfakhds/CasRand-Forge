@@ -257,13 +257,12 @@ void main() {
       1,
     );
 
-    // Cancel batch tool -> restores random profile nSamples=8 and multi-sample cost!
+    // Cancel batch tool -> restores random profile nSamples=8 while split-request keeps per-request n_samples=1 Opus-free.
     await vm.setBatchToolEnabled(BatchToolKind.enhance, false);
     await tester.pump();
     expect(config.paramConfig.nSamples, 8);
-    expect(vm.estimateCurrentGenerationCostForToken('free-only-token'),
-        greaterThan(0));
-    expect(vm.isTokenEligibleForCurrentGeneration('free-only-token'), isFalse);
+    expect(vm.estimateCurrentGenerationCostForToken('free-only-token'), 0);
+    expect(vm.isTokenEligibleForCurrentGeneration('free-only-token'), isTrue);
 
     // 2. Director Tools bg-removal (costs 65 Anlas) on profile with nSamples=1 (free under Opus)
     // must be rejected before launch on free-only account!

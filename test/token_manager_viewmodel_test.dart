@@ -336,7 +336,10 @@ void main() {
     expect(viewmodel.tokens[1].concurrency, 1);
 
     viewmodel.setTokenApiBaseUrl(1, 'https://api.takoma.app');
-    expect(viewmodel.tokens[1].concurrency, ApiTokenConfig.maxConcurrency);
+    expect(viewmodel.tokens[1].concurrency, 1);
+
+    viewmodel.setTokenConcurrency(1, 5);
+    expect(viewmodel.tokens[1].concurrency, 5);
 
     viewmodel.setTokenApiBaseUrl(1, 'https://image.novelai.net');
     expect(viewmodel.tokens[1].concurrency, 1);

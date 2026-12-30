@@ -1,6 +1,6 @@
 /// One NovelAI API token entry for multi-token concurrent generation.
 class ApiTokenConfig {
-  static const int maxConcurrency = 4;
+  static const int maxConcurrency = 6;
 
   String label;
   String token;
@@ -41,10 +41,6 @@ class ApiTokenConfig {
     final parsedConcurrency = storedConcurrency is int
         ? storedConcurrency
         : int.tryParse('$storedConcurrency');
-    final inferredConcurrency =
-        Uri.tryParse(apiBaseUrl as String)?.host == 'api.takoma.app'
-            ? maxConcurrency
-            : 1;
     return ApiTokenConfig(
       label: json['label'] ?? '',
       token: json['token'] ?? '',
@@ -53,7 +49,7 @@ class ApiTokenConfig {
       allowPoints: json['allow_points'] ?? true,
       allowFree: json['allow_free'] ?? true,
       apiBaseUrl: apiBaseUrl,
-      concurrency: parsedConcurrency ?? inferredConcurrency,
+      concurrency: parsedConcurrency ?? 1,
     );
   }
 

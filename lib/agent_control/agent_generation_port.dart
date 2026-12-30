@@ -174,7 +174,7 @@ class ViewmodelGenerationPort implements AgentGenerationPort {
       status = 'waiting_retry';
     } else if (unknown != null) {
       status = 'outcome_unknown';
-    } else if (_status.isExecuting(card)) {
+    } else if (_status.isQueued(card) || _status.isExecuting(card)) {
       status = 'running';
     } else if (content.hasImage) {
       status = 'succeeded';

@@ -4816,7 +4816,6 @@ void main() {
       }
 
       final singleZip = zipWithSamples(1);
-      final tripleZip = zipWithSamples(3);
       var currentZip = singleZip;
       final api = _DynamicAgentZipApiService(() => currentZip);
       final files = _RecordingAgentFileService();
@@ -4873,8 +4872,8 @@ void main() {
       expect(run1['results'] as List, hasLength(200));
       expect(files.savedNames, isEmpty);
 
-      // 2. n_samples = 3, wait = true, over-capacity (70 requests -> 198 cards)
-      currentZip = tripleZip;
+      // 2. n_samples = 3, wait = true, over-capacity (70 groups -> 198 cards)
+      currentZip = singleZip;
       config.paramConfig.nSamples = 3;
       final run2 = (await controller.service.call('start_generation', {
         'count': 70,
@@ -5456,6 +5455,155 @@ void main() {
       expect(stopResult['cancelled_pending_start'], isTrue);
       await pendingExpectation;
       expect(port.startCalls, 0);
+    });
+
+    test(
+        'queued multi-sample placeholders report running and wait_for_generation waits for all group sub-tasks',
+        () async {
+      await GetIt.I.reset();
+      addTearDown(GetIt.I.reset);
+
+      final directory =
+          await Directory.systemTemp.createTemp('casrand-queued-test-');
+      final sessionRoot =
+          await Directory.systemTemp.createTemp('casrand-queued-sessions-');
+      final outputDir =
+          await Directory.systemTemp.createTemp('casrand-queued-output-');
+      addTearDown(() async {
+        await Hive.close();
+        if (await directory.exists()) await directory.delete(recursive: true);
+        if (await sessionRoot.exists()) {
+          await sessionRoot.delete(recursive: true);
+        }
+        if (await outputDir.exists()) await outputDir.delete(recursive: true);
+      });
+      Hive.init(directory.path);
+      final box = await Hive.openBox<dynamic>('savedBox');
+      final store = ConfigService();
+      final config = PayloadConfig.fromJson(
+        await store.loadSavedConfigFromBox(box),
+      );
+      config.rootPromptConfig = PromptConfig(
+        selectionMethod: 'single_sequential',
+        strs: ['group_one', 'group_two'],
+        prompts: [],
+      );
+      config.paramConfig
+        ..model = 'nai-diffusion-5-full'
+        ..nSamples = 3
+        ..randomSeed = false
+        ..seed = 900;
+      config
+        ..generationCount = 2
+        ..generationIntervalSec = 0;
+      config.settings
+        ..debugApiEnabled = true
+        ..parallelApiEnabled = true
+        ..outputFolderPath = outputDir.path
+        ..imageSaveFormat = GeneratedImageSaveFormat.png;
+
+      final samplePng = _png(16, 16);
+      final singleZip = Uint8List.fromList(
+        ZipEncoder().encode(
+          Archive()
+            ..addFile(ArchiveFile('image_0.png', samplePng.length, samplePng)),
+        )!,
+      );
+      final api = _ControllableZipApiService(singleZip);
+      final gates = List.generate(6, (_) => api.enqueueGate());
+      final files = _RecordingAgentFileService();
+      final storage = GeneratedImageStorageService(
+        desktopJpegSupported: false,
+        fileService: files,
+        sessionRootDirectoryProvider: () async => sessionRoot,
+      );
+      final status = CommandStatus();
+      GetIt.I.registerSingleton<PayloadConfig>(config);
+      GetIt.I.registerSingleton<CommandStatus>(status);
+
+      final vm = GenerationPageViewmodel(
+        apiService: api,
+        accountService: _NoopAccountService(),
+        fileService: files,
+        generatedImageStorage: storage,
+        preparationFeedbackBarrier: () async {},
+      );
+      addTearDown(vm.dispose);
+
+      late final AgentControlController controller;
+      controller = AgentControlController(
+        preferences: HiveAgentControlPreferences(box),
+        appVersion: '1.0.7',
+        preferredPort: 0,
+        discoveryDirectory: () async => directory,
+        service: (_) => AgentControlService(
+          payloadConfig: () => config,
+          configService: () => store,
+          generation: () => ViewmodelGenerationPort(vm, status),
+          saveOutputToLocal: () => controller.saveOutputToLocal,
+          pollInterval: const Duration(milliseconds: 5),
+        ),
+      );
+      await controller.setSaveOutputToLocal(false);
+      addTearDown(controller.dispose);
+
+      final waitFuture = controller.service.call('start_generation', {
+        'count': 2,
+        'wait': true,
+        'timeout_sec': 30,
+      });
+
+      await gates[0].started.future;
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+
+      // Debug mode uses 1 worker for 1st group of 3: slot 0 executing, slots 1..2 queued.
+      final midData = (await controller.service.call('list_results', {})).data
+          as Map<String, dynamic>;
+      final midResults = midData['results'] as List;
+      expect(midResults, hasLength(3));
+      expect(
+        midResults.map((r) => (r as Map)['status']),
+        everyElement('running'),
+      );
+
+      for (final gate in gates) {
+        await gate.started.future;
+        gate.response.complete(ApiResponse(status: '200', data: singleZip));
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+
+      final summary = (await waitFuture).data as Map;
+      expect(summary['completed_count'], 2);
+      expect(summary['retained_count'], 6);
+      expect(summary['evicted_count'], 0);
+      final doneResults = summary['results'] as List;
+      expect(doneResults, hasLength(6));
+      expect(
+        doneResults.map((r) => (r as Map)['status']),
+        everyElement('succeeded'),
+      );
+
+      // Stopping mid-group removes unstarted queued slots without falsely reporting them as evicted.
+      config.paramConfig.nSamples = 4;
+      config.generationCount = 1;
+      final stopGates = List.generate(2, (_) => api.enqueueGate());
+      final run2Future = controller.service.call('start_generation', {
+        'count': 1,
+        'wait': true,
+        'timeout_sec': 30,
+      });
+      await stopGates[0].started.future;
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      final stopCall =
+          controller.service.call('stop_generation', {'wait': false});
+      stopGates[0]
+          .response
+          .complete(ApiResponse(status: '200', data: singleZip));
+      await stopCall;
+      final stopSummary = (await run2Future).data as Map;
+      expect(stopSummary['retained_count'], 1);
+      expect(stopSummary['evicted_count'], 0);
+      expect(stopSummary['results'] as List, hasLength(1));
     });
   });
 

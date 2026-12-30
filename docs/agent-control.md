@@ -50,7 +50,7 @@ curl -s -H "Authorization: Bearer <口令>" http://127.0.0.1:47823/api/v1/status
 | `list_configs` / `switch_config` / `save_config_as` / `rename_config` / `delete_config` | 管理已保存的配置 |
 | `export_config` / `import_config` | 整体导出或导入配置 |
 | `add_reference_image` / `clear_reference_images` / `set_reference_feature` / `list_reference_images` | 按文件路径加载图生图原图、Vibe Transfer 和 Precise Reference 参考图，或开关这些功能 |
-| `start_generation` / `stop_generation` / `wait_for_generation` | 开始生成（`count` 表示生成**任务次数**：普通生成预计产生 `count × n_samples` 张图片，拆分重绘/Enhance/Director Tools 遵循各自出图规则；当启用“跑完全部组合”时以组合周期为准，若传入不匹配的 `count` 会在发起前被拒绝，需改传周期值、省略 `count` 或先关闭 `lock_to_all_combinations`；在读取设备保存偏好后仍会复查并重算待解析的拆块重绘计划，若在启动前持续变动导致无法收敛则直接以 `409 start_failed` 拒绝且不发起生成；可等待结束，启动等待阶段被 `stop_generation` 取消时返回 `cancelled_pending_start: true` 且不混入历史或后续轮次结果；内存模式下会在接近生成页 200 张保留上限时自动停止，并返回 `retained_count`、`evicted_count`、`memory_capacity_reached`）、停止生成 |
+| `start_generation` / `stop_generation` / `wait_for_generation` | 开始生成（`count` 表示生成**任务组数**：普通生成每组抽取一次提示词与种子模板，并拆成 `n_samples` 次独立 `n_samples=1` 请求按连续种子出图，预计产生 `count × n_samples` 张图片，拆分重绘/Enhance/Director Tools 遵循各自出图规则；当启用“跑完全部组合”时以组合周期为准，若传入不匹配的 `count` 会在发起前被拒绝，需改传周期值、省略 `count` 或先关闭 `lock_to_all_combinations`；在读取设备保存偏好后仍会复查并重算待解析的拆块重绘计划，若在启动前持续变动导致无法收敛则直接以 `409 start_failed` 拒绝且不发起生成；可等待结束，启动等待阶段被 `stop_generation` 取消时返回 `cancelled_pending_start: true` 且不混入历史或后续轮次结果；内存模式下会在接近生成页 200 张保留上限时自动停止，并返回 `retained_count`、`evicted_count`、`memory_capacity_reached`）、停止生成 |
 | `list_results` / `get_result_image` | 结果列表（含保存路径、提示词和参数），以及结果缩略图或原图 |
 
 ### 双模式方案与独立导入固定区指针

@@ -181,17 +181,26 @@ class _GenerationPageViewState extends State<GenerationPageView> {
         ));
   }
 
+  bool _isCardPendingOrActive(Command<void, InfoCardContent> command) {
+    final status = viewmodel.commandStatus;
+    return (status.isQueued(command) ||
+            status.isExecuting(command) ||
+            status.waitingFor(command) != null ||
+            status.outcomeUnknownFor(command) != null) &&
+        command.value.imageBytes == null;
+  }
+
   /// Completed results in the same newest-first order the grid uses.
   List<Command<void, InfoCardContent>> _completedCommandsInDisplayOrder() {
     return viewmodel.commandList.reversed
-        .where((command) => !command.isExecuting.value)
+        .where((command) => !_isCardPendingOrActive(command))
         .toList(growable: false);
   }
 
   Future<void> _openResultGallery(
     Command<void, InfoCardContent> initialCommand,
   ) async {
-    if (initialCommand.isExecuting.value) return;
+    if (_isCardPendingOrActive(initialCommand)) return;
     var lastViewedCommand = initialCommand;
     await Navigator.of(context).push<void>(
       MaterialPageRoute(

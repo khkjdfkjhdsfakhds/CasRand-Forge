@@ -550,7 +550,7 @@ void main() {
             .map((c) => c.value.anlasCost),
         [65, 65]);
     expect(
-        vm.commandList
+        vm.commandList.reversed
             .map((c) => c.value.additionalInfo['background_removal_variant'])
             .toList(),
         ['Masked', 'Generated', 'Blend', 'Masked', 'Generated', 'Blend']);

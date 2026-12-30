@@ -242,6 +242,12 @@ void main() {
           'api_base_url': 'https://api.takoma.app',
         },
         {
+          'label': 'TakomaExplicit',
+          'token': 'pst-takoma-4',
+          'api_base_url': 'https://api.takoma.app',
+          'concurrency': 4,
+        },
+        {
           'label': 'Official',
           'token': 'pst-official',
           'api_base_url': 'https://image.novelai.net',
@@ -256,16 +262,35 @@ void main() {
 
     ApiTokenConfig token(String label) =>
         settings.apiTokens.firstWhere((entry) => entry.label == label);
-    expect(token('Takoma').concurrency, 4);
+    expect(ApiTokenConfig.maxConcurrency, 6);
+    expect(token('Takoma').concurrency, 1);
+    expect(token('TakomaExplicit').concurrency, 4);
     expect(token('Official').concurrency, 1);
-    expect(token('Stored').concurrency, 4);
+    expect(token('Stored').concurrency, 6);
 
     final restored = Settings.fromJson(settings.toJson());
     ApiTokenConfig restoredToken(String label) =>
         restored.apiTokens.firstWhere((entry) => entry.label == label);
-    expect(restoredToken('Takoma').concurrency, 4);
+    expect(restoredToken('Takoma').concurrency, 1);
+    expect(restoredToken('TakomaExplicit').concurrency, 4);
     expect(restoredToken('Official').concurrency, 1);
-    expect(restoredToken('Stored').concurrency, 4);
+    expect(restoredToken('Stored').concurrency, 6);
+
+    final singlePrimarySettings = Settings.fromJson({
+      'api_key': 'pst-takoma-4',
+      'parallel_api_enabled': false,
+      'api_tokens': [
+        {
+          'label': 'TKM',
+          'token': 'pst-takoma-4',
+          'is_primary': true,
+          'enabled': true,
+          'api_base_url': 'https://api.takoma.app',
+          'concurrency': 4,
+        },
+      ],
+    });
+    expect(singlePrimarySettings.effectiveApiTokens.single.concurrency, 4);
   });
 
   test('classic grid is the default for new and pre-migration configs', () {
