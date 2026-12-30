@@ -4109,6 +4109,10 @@ void main() {
         status: '200',
         data: directorResponseZip([Uint8List(0)]),
       ));
+      final accounts = _FixedPerTokenAccountService(const {
+        'pst-nofree-1': SubscriptionInfo(anlas: 100, tier: 3, active: true),
+        'pst-nofree-2': SubscriptionInfo(anlas: 100, tier: 3, active: true),
+      });
       final config = GetIt.I<PayloadConfig>();
       config.paramConfig
         ..model = 'nai-diffusion-4-5-curated'
@@ -4128,8 +4132,17 @@ void main() {
         ..generationIntervalSec = 0;
       final vm = GenerationPageViewmodel(
         apiService: api,
+        accountService: accounts,
         fileService: _RecordingFileService(),
-      );
+      )
+        ..seedSubscriptionSnapshotForTesting(
+          'pst-nofree-1',
+          const SubscriptionInfo(anlas: 100, tier: 3, active: true),
+        )
+        ..seedSubscriptionSnapshotForTesting(
+          'pst-nofree-2',
+          const SubscriptionInfo(anlas: 100, tier: 3, active: true),
+        );
       addTearDown(vm.dispose);
 
       vm.startGeneration();
@@ -5327,99 +5340,141 @@ void main() {
       ),
     );
 
-    // Subtest B: 198 fast cards + 2 parallel workers synchronized to fail Tile 1 simultaneously -> both partial cards kept, Card #1 identical.
+    // Subtest B: 198 fast cards + 2 parallel workers synchronized to fail Tile 1
+    // across simultaneous, A-first, and B-first failure completion -> both partial
+    // cards kept cleanly and Card #1 remains identical across all release orders.
     vmA.commandList.clear();
-    var planB = 0;
-    var fastCallB = 0;
-    var tile1WaiterIdx = 0;
-    final tile1Entered = [Completer<void>(), Completer<void>()];
-    final tile1Release = [Completer<void>(), Completer<void>()];
-    final apiB = _ScriptedSplitApiService((request) async {
-      final reqImage = (request.payload['parameters'] as Map?)?['image'];
-      if (reqImage == twoTileSplit.plans[1].imageB64) {
-        final idx = tile1WaiterIdx++;
-        if (idx < 2) {
-          tile1Entered[idx].complete();
-          await tile1Release[idx].future;
+    Future<void> runParallelPartialOrder(
+      List<int> releaseOrder, {
+      bool simultaneous = false,
+    }) async {
+      var planB = 0;
+      var fastCallB = 0;
+      var tile1WaiterIdx = 0;
+      final tile1Entered = [Completer<void>(), Completer<void>()];
+      final tile1Release = [Completer<void>(), Completer<void>()];
+      final apiB = _ScriptedSplitApiService((request) async {
+        final reqImage = (request.payload['parameters'] as Map?)?['image'];
+        if (reqImage == twoTileSplit.plans[1].imageB64) {
+          final idx = tile1WaiterIdx++;
+          if (idx < 2) {
+            tile1Entered[idx].complete();
+            await tile1Release[idx].future;
+          }
+          throw const NovelAiApiException(
+            'parallel partial fail',
+            statusCode: 400,
+          );
         }
-        throw const NovelAiApiException(
-          'parallel partial fail',
-          statusCode: 400,
-        );
-      }
-      if (reqImage == fastBatch.plans.first.imageB64 && ++fastCallB == 1) {
-        return ApiResponse(status: '200', data: card1Zip);
-      }
-      return okResponseForRequest(request);
-    });
-    config.settings
-      ..parallelApiEnabled = true
-      ..apiTokens = [
-        ApiTokenConfig(
-            label: 'A', token: 'tok-a', enabled: true, concurrency: 1),
-        ApiTokenConfig(
-            label: 'B', token: 'tok-b', enabled: true, concurrency: 1),
-      ];
-    final vmB = GenerationPageViewmodel(
-      apiService: apiB,
-      accountService: _FakeAccountService(),
-      fileService: files,
-      generatedImageStorage: storage,
-      prepareI2iBatch: ({
-        required config,
-        required targetWidth,
-        required targetHeight,
-        required transparentBackground,
-      }) async {
-        planB++;
-        return planB <= 198 ? fastBatch : twoTileSplit;
-      },
-      preparationFeedbackBarrier: _skipPreparationFeedbackBarrier,
-    );
-    addTearDown(vmB.dispose);
-    vmB.startGeneration(saveToLocalOutput: false);
-    Command<void, InfoCardContent>? firstSeenB;
-    for (var i = 0;
-        i < 1000 &&
-            !(tile1Entered[0].isCompleted && tile1Entered[1].isCompleted);
-        i++) {
-      if (firstSeenB == null && vmB.commandList.isNotEmpty) {
-        firstSeenB = vmB.commandList.first;
-      }
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 2)),
+        if (reqImage == fastBatch.plans.first.imageB64 && ++fastCallB == 1) {
+          return ApiResponse(status: '200', data: card1Zip);
+        }
+        return okResponseForRequest(request);
+      });
+      config.settings
+        ..parallelApiEnabled = true
+        ..apiTokens = [
+          ApiTokenConfig(
+              label: 'A', token: 'tok-a', enabled: true, concurrency: 1),
+          ApiTokenConfig(
+              label: 'B', token: 'tok-b', enabled: true, concurrency: 1),
+        ];
+      final vmB = GenerationPageViewmodel(
+        apiService: apiB,
+        accountService: _FakeAccountService(),
+        fileService: files,
+        generatedImageStorage: storage,
+        prepareI2iBatch: ({
+          required config,
+          required targetWidth,
+          required targetHeight,
+          required transparentBackground,
+        }) async {
+          planB++;
+          return planB <= 198 ? fastBatch : twoTileSplit;
+        },
+        preparationFeedbackBarrier: _skipPreparationFeedbackBarrier,
       );
-      await tester.pump(const Duration(milliseconds: 50));
-    }
-    expect(tile1Entered[0].isCompleted && tile1Entered[1].isCompleted, isTrue);
-    // Release both parallel Tile 1 failures simultaneously!
-    tile1Release[0].complete();
-    tile1Release[1].complete();
-    firstSeenB ??= await runUntilStopped(vmB);
-    await runUntilStopped(vmB);
+      addTearDown(vmB.dispose);
+      vmB.startGeneration(saveToLocalOutput: false);
+      Command<void, InfoCardContent>? firstSeenB;
+      for (var i = 0;
+          i < 1000 &&
+              !(tile1Entered[0].isCompleted && tile1Entered[1].isCompleted);
+          i++) {
+        if (firstSeenB == null && vmB.commandList.isNotEmpty) {
+          firstSeenB = vmB.commandList.first;
+        }
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 2)),
+        );
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      expect(
+          tile1Entered[0].isCompleted && tile1Entered[1].isCompleted, isTrue);
+      if (simultaneous) {
+        tile1Release[0].complete();
+        tile1Release[1].complete();
+      } else {
+        tile1Release[releaseOrder[0]].complete();
+        bool hasSinglePartialCard() =>
+            vmB.commandList.length >= 200 &&
+            vmB.commandList
+                    .sublist(198)
+                    .where((c) =>
+                        c.value.imageBytes != null &&
+                        c.value.additionalInfo['completed_tiles'] == 1)
+                    .length ==
+                1;
+        for (var i = 0; i < 200 && !hasSinglePartialCard(); i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 2)),
+          );
+          await tester.pump(const Duration(milliseconds: 10));
+        }
+        expect(
+          vmB.commandList
+              .sublist(198)
+              .where((c) =>
+                  c.value.imageBytes != null &&
+                  c.value.additionalInfo['completed_tiles'] == 1)
+              .length,
+          1,
+        );
+        tile1Release[releaseOrder[1]].complete();
+      }
+      firstSeenB ??= await runUntilStopped(vmB);
+      await runUntilStopped(vmB);
 
-    expect(vmB.commandList, hasLength(200));
-    expect(identical(vmB.commandList.first, firstSeenB), isTrue);
-    expect(
-        listEquals(vmB.commandList.first.value.imageBytes, card1Png), isTrue);
-    expect(vmB.lastRunMemoryCapacityReached, isTrue);
-    expect(vmB.lastRunProducedCardCount, 200);
-    for (final trailing in vmB.commandList.sublist(198)) {
-      expect(trailing.value.imageBytes, isNotNull);
-      expect(trailing.value.imageArtifact?.status,
-          GeneratedImageStorageStatus.notSaved);
-      expect(trailing.value.additionalInfo['completed_tiles'], 1);
+      expect(vmB.commandList, hasLength(200));
+      expect(identical(vmB.commandList.first, firstSeenB), isTrue);
+      expect(
+          listEquals(vmB.commandList.first.value.imageBytes, card1Png), isTrue);
+      expect(vmB.lastRunMemoryCapacityReached, isTrue);
+      expect(vmB.lastRunProducedCardCount, 200);
+      for (final trailing in vmB.commandList.sublist(198)) {
+        expect(trailing.value.imageBytes, isNotNull);
+        expect(trailing.value.imageArtifact?.status,
+            GeneratedImageStorageStatus.notSaved);
+        expect(trailing.value.additionalInfo['completed_tiles'], 1);
+      }
+      vmB.commandList.clear();
     }
+
+    await runParallelPartialOrder([0, 1], simultaneous: true);
+    await runParallelPartialOrder([0, 1]);
+    await runParallelPartialOrder([1, 0]);
 
     // Subtest C (L-01): 198 fast cards + Task 199 fails retryable 503 after 1/3 tiles,
-    // then updates SAME partialCardCommand instance in place to 2/3 tiles with 0 disk writes.
-    vmB.commandList.clear();
+    // capture the completed_tiles==1 Command BEFORE Attempt 2 Tile 1 succeeds,
+    // and assert the SAME instance updates in-place to completed_tiles==2 with 0 disk writes.
     var planC = 0;
     var fastCallC = 0;
     var tile0CallsC = 0;
     var tile1CallsC = 0;
     var tile2CallsC = 0;
     Command<void, InfoCardContent>? partialCardAttempt1;
+    Object? tilesAtTile1Retry;
     late final GenerationPageViewmodel vmC;
     final apiC = _ScriptedSplitApiService((request) {
       final reqImage = (request.payload['parameters'] as Map?)?['image'];
@@ -5434,13 +5489,18 @@ void main() {
             const NovelAiApiException('transient tile 1', statusCode: 503),
           );
         }
-        return Future<ApiResponse>.value(okResponseForRequest(request));
+        return () async {
+          await Future<void>.delayed(Duration.zero);
+          if (tile1CallsC == 2) {
+            partialCardAttempt1 = vmC.commandList.last;
+            tilesAtTile1Retry =
+                partialCardAttempt1!.value.additionalInfo['completed_tiles'];
+          }
+          return okResponseForRequest(request);
+        }();
       }
       if (reqImage == threeTileSplit.plans[2].imageB64) {
         tile2CallsC++;
-        if (tile2CallsC == 2) {
-          partialCardAttempt1 = vmC.commandList.last;
-        }
         return Future<ApiResponse>.error(
           NovelAiApiException(
             'tile 2 attempt $tile2CallsC',
@@ -5488,23 +5548,78 @@ void main() {
     expect(tile0CallsC, 1);
     expect(tile1CallsC, 2);
     expect(tile2CallsC, greaterThanOrEqualTo(2));
+    expect(tilesAtTile1Retry, 1);
+    expect(partialCardAttempt1, isNotNull);
     expect(identical(vmC.commandList.last, partialCardAttempt1), isTrue);
     expect(vmC.commandList.last.value.additionalInfo['completed_tiles'], 2);
     expect(files.savedNames, isEmpty);
 
-    // Extra card-cap execution guard: direct addAndRunCommand refuses execution when at 200-card memory cap.
+    // Extra card-cap execution guard: during an active memory-only run when the
+    // 200th card slot is already executing in commandList (Task 200 paused on
+    // Completer), addAndRunCommand rejects an extra command without executing its body.
+    vmC.commandList.clear();
+    config.generationCount = 201;
+    var fastCallD = 0;
+    ApiRequest? task200Req;
+    final task200PausedEntered = Completer<void>();
+    final task200PausedRelease = Completer<ApiResponse>();
+    final apiD = _ScriptedSplitApiService((request) {
+      fastCallD++;
+      if (fastCallD == 200) {
+        task200Req = request;
+        task200PausedEntered.complete();
+        return task200PausedRelease.future;
+      }
+      return Future<ApiResponse>.value(okResponseForRequest(request));
+    });
+    final vmD = GenerationPageViewmodel(
+      apiService: apiD,
+      accountService: _FakeAccountService(),
+      fileService: files,
+      generatedImageStorage: storage,
+      prepareI2iBatch: ({
+        required config,
+        required targetWidth,
+        required targetHeight,
+        required transparentBackground,
+      }) async =>
+          fastBatch,
+      preparationFeedbackBarrier: _skipPreparationFeedbackBarrier,
+    );
+    addTearDown(vmD.dispose);
+    vmD.startGeneration(saveToLocalOutput: false);
+    for (var i = 0;
+        i < 1000 &&
+            !(task200PausedEntered.isCompleted &&
+                vmD.commandList.length == 200);
+        i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 2)),
+      );
+      await tester.pump(const Duration(milliseconds: 20));
+    }
+    expect(task200PausedEntered.isCompleted, isTrue);
+    expect(vmD.commandStatus.isGenerationActive.value, isTrue);
+    expect(vmD.commandList, hasLength(200));
+
+    var extraBodyInvocations = 0;
     final refusedCmd = Command.createAsyncNoParam(
-      () async => InfoCardContent.fromEmpty(),
+      () async {
+        extraBodyInvocations++;
+        return InfoCardContent.fromEmpty();
+      },
       initialValue: InfoCardContent.fromEmpty(),
     );
-    var extraRunExecuted = false;
-    refusedCmd.listen((_, __) => extraRunExecuted = true);
-    vmC.commandStatus.isGenerationActive.value = true;
-    vmC.addAndRunCommand(refusedCmd);
+    vmD.addAndRunCommand(refusedCmd);
     await tester.pump();
-    expect(vmC.commandList, hasLength(200));
-    expect(extraRunExecuted, isFalse);
-    vmC.commandStatus.isGenerationActive.value = false;
+    expect(vmD.commandList, hasLength(200));
+    expect(extraBodyInvocations, 0);
+
+    task200PausedRelease.complete(okResponseForRequest(task200Req!));
+    await runUntilStopped(vmD);
+    expect(vmD.commandList, hasLength(200));
+    expect(vmD.lastRunMemoryCapacityReached, isTrue);
+    expect(files.savedNames, isEmpty);
     refusedCmd.dispose();
     await tester.pump(const Duration(seconds: 15));
   });
@@ -5904,7 +6019,8 @@ void main() {
       fetchedAt: DateTime.now().subtract(const Duration(minutes: 5)),
     );
 
-    // Pre-resolution: B (no snapshot) and C (expired snapshot) MUST NOT borrow A's Opus free quota!
+    // Pre-resolution: B (no snapshot) and C (expired snapshot) MUST NOT borrow A's Opus free quota
+    // on V5 OR inherit primary subscriptionTier/active on V4.5!
     config.setI2iEnabled(false);
     config.paramConfig.sizes = const [GenerationSize(width: 832, height: 1216)];
     config.paramConfig.nSamples = 1;
@@ -5914,6 +6030,15 @@ void main() {
     expect(vm.isTokenEligibleForCurrentGeneration('pst-b'), isFalse);
     expect(vm.estimateCurrentGenerationCostForToken('pst-c'), greaterThan(0));
     expect(vm.isTokenEligibleForCurrentGeneration('pst-c'), isFalse);
+
+    config.paramConfig.model = 'nai-diffusion-4-5-curated';
+    expect(vm.estimateCurrentGenerationCostForToken('pst-a'), 0);
+    expect(vm.isTokenEligibleForCurrentGeneration('pst-a'), isTrue);
+    expect(vm.estimateCurrentGenerationCostForToken('pst-b'), greaterThan(0));
+    expect(vm.isTokenEligibleForCurrentGeneration('pst-b'), isFalse);
+    expect(vm.estimateCurrentGenerationCostForToken('pst-c'), greaterThan(0));
+    expect(vm.isTokenEligibleForCurrentGeneration('pst-c'), isFalse);
+    config.paramConfig.model = 'nai-diffusion-5';
 
     // Cold-cache manual startGeneration with nSamples=8 & uncached split-inpaint:
     // Mutate mask mid-preparation -> stale splitBatchA MUST be discarded and splitBatchB used!
@@ -6016,6 +6141,119 @@ void main() {
     expect(vmFail.commandList, hasLength(1));
     expect(vmFail.commandList.single.value.info,
         contains('simulated split prep crash'));
+
+    // Cold-cache runSingleGeneration failure also aborts with 0 API calls and error card.
+    captured.clear();
+    vmFail.commandList.clear();
+    PrepareI2iRequestUseCase.clearCache();
+    config.i2iConfig.setMask(
+      Uint8List.fromList(img.encodePng(img.Image(width: 16, height: 16))),
+      [],
+    );
+    vmFail.runSingleGeneration();
+    for (var i = 0;
+        i < 100 &&
+            (vmFail.isBusyPreparingOrSingle ||
+                (vmFail.currentCommand?.isExecuting.value ?? false));
+        i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 5)),
+      );
+      await tester.pump(const Duration(milliseconds: 20));
+    }
+    expect(captured, isEmpty);
+    expect(vmFail.commandList, hasLength(1));
+    expect(vmFail.commandList.single.value.info,
+        contains('simulated split prep crash'));
+
+    // MEDIUM-NEW-02: stop A -> start B -> resolve A late -> B keeps prep lock,
+    // 3rd start is ignored, A leaks no error card, and B runs once completed.
+    vmFail.commandList.clear();
+    captured.clear();
+    PrepareI2iRequestUseCase.clearCache();
+    final prepStartedA = Completer<void>();
+    final prepGateA = Completer<I2iRequestBatch?>();
+    final prepStartedB = Completer<void>();
+    final prepGateB = Completer<I2iRequestBatch?>();
+    var racePrepCalls = 0;
+    final vmRace = GenerationPageViewmodel(
+      apiService: api,
+      accountService: _FakeAccountService(),
+      fileService: _RecordingFileService(),
+      prepareI2iBatch: ({
+        required config,
+        required targetWidth,
+        required targetHeight,
+        required transparentBackground,
+      }) {
+        racePrepCalls++;
+        if (racePrepCalls == 1) {
+          prepStartedA.complete();
+          return prepGateA.future;
+        }
+        if (racePrepCalls == 2) {
+          prepStartedB.complete();
+          return prepGateB.future;
+        }
+        return Future<I2iRequestBatch?>.value(splitBatchB);
+      },
+      preparationFeedbackBarrier: _skipPreparationFeedbackBarrier,
+    );
+    addTearDown(vmRace.dispose);
+    vmRace.seedSubscriptionSnapshotForTesting(
+      'pst-a',
+      SubscriptionInfo(
+        anlas: 500,
+        tier: 3,
+        active: true,
+        usage: OpusUsage(
+          percent: 20,
+          isNegative: false,
+          secondsPerPercent: 60,
+          observedAt: DateTime.now(),
+        ),
+      ),
+    );
+    config.i2iConfig.setMask(
+      Uint8List.fromList(img.encodePng(img.Image(width: 16, height: 16))),
+      [],
+    );
+    vmRace.startGeneration(saveToLocalOutput: false);
+    await prepStartedA.future;
+    vmRace.stopGeneration();
+    expect(vmRace.isBusyPreparingOrSingle, isFalse);
+
+    vmRace.startGeneration(saveToLocalOutput: false);
+    expect(vmRace.isBusyPreparingOrSingle, isTrue);
+    await prepStartedB.future;
+
+    // Resolve stale Run A late with an error -> MUST NOT clear Run B's lock or leak error.
+    prepGateA.completeError(StateError('stale A error'));
+    await tester.pump();
+    await tester.pump();
+    expect(vmRace.isBusyPreparingOrSingle, isTrue);
+    expect(vmRace.lastStartPreparationError, isNull);
+    expect(vmRace.commandList, isEmpty);
+    expect(captured, isEmpty);
+
+    // 3rd start attempt while Run B still owns prep lock MUST be ignored.
+    vmRace.startGeneration(saveToLocalOutput: false);
+    expect(racePrepCalls, 2);
+
+    prepGateB.complete(splitBatchB);
+    for (var i = 0;
+        i < 500 &&
+            (vmRace.isBusyPreparingOrSingle ||
+                vmRace.commandStatus.isGenerationActive.value ||
+                (vmRace.currentCommand?.isExecuting.value ?? false));
+        i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 5)),
+      );
+      await tester.pump(const Duration(milliseconds: 20));
+    }
+    expect(captured, hasLength(splitBatchB.tileCount));
+    await tester.pump(const Duration(seconds: 15));
   });
 }
 

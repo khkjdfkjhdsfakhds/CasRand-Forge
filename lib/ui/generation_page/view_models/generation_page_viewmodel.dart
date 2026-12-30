@@ -695,7 +695,9 @@ class GenerationPageViewmodel extends ChangeNotifier {
   Object? _dragStartTarget;
   int _dragSessionSeq = 0;
   int? _activeDragSessionId;
-  bool _isPreparingStart = false;
+  int _prepareStartSeq = 0;
+  int? _activePrepareStartToken;
+  bool get _isPreparingStart => _activePrepareStartToken != null;
   String? _lastStartPreparationError;
 
   bool get isSavingNSamples => _savingNSamplesCount > 0;
@@ -775,17 +777,25 @@ class GenerationPageViewmodel extends ChangeNotifier {
     return tokens.first.token == token;
   }
 
-  bool _isOpusUsageConfirmedAvailable(
-    SubscriptionInfo? snapshot, {
+  ({int tier, bool active, bool opusAvailable}) _subscriptionPricingForToken(
     String? token,
-  }) {
+  ) {
+    final snapshot = token == null ? null : _freshSubscriptionSnapshot(token);
     if (snapshot != null) {
-      return snapshot.usage != null && !snapshot.usage!.isNegative;
+      return (
+        tier: snapshot.tier,
+        active: snapshot.active,
+        opusAvailable: snapshot.usage != null && !snapshot.usage!.isNegative,
+      );
     }
     if (token == null || _isDisplaySubscriptionToken(token)) {
-      return payloadConfig.settings.opusUsageAvailable == true;
+      return (
+        tier: payloadConfig.settings.subscriptionTier,
+        active: payloadConfig.settings.subscriptionActive,
+        opusAvailable: payloadConfig.settings.opusUsageAvailable == true,
+      );
     }
-    return false;
+    return (tier: 0, active: false, opusAvailable: false);
   }
 
   @visibleForTesting
@@ -799,7 +809,10 @@ class GenerationPageViewmodel extends ChangeNotifier {
     _costEstimateKey = null;
   }
 
-  Future<bool> ensureI2iCostEstimateReady() async {
+  Future<bool> ensureI2iCostEstimateReady({int? prepareToken}) async {
+    bool isCancelledPrepareToken() =>
+        prepareToken != null && _activePrepareStartToken != prepareToken;
+    if (isCancelledPrepareToken()) return false;
     _lastStartPreparationError = null;
     for (var attempt = 0;
         attempt < 3 && isI2iInpaintPendingSplitResolution;
@@ -820,15 +833,19 @@ class GenerationPageViewmodel extends ChangeNotifier {
           transparentBackground: transparent,
         );
       } catch (error) {
-        _lastStartPreparationError = error.toString();
+        if (!isCancelledPrepareToken()) {
+          _lastStartPreparationError = error.toString();
+        }
         return false;
       }
-      if (_disposed) return false;
+      if (_disposed || isCancelledPrepareToken()) return false;
       if (!identical(payloadConfig, startConfig) ||
           !identical(payloadConfig.i2iConfig, i2i) ||
           captureNSamplesTarget() != startTarget) {
-        _lastStartPreparationError =
-            'Configuration changed while preparing split-inpaint tiles.';
+        if (!isCancelledPrepareToken()) {
+          _lastStartPreparationError =
+              'Configuration changed while preparing split-inpaint tiles.';
+        }
         return false;
       }
       final currentTransparent =
@@ -839,8 +856,10 @@ class GenerationPageViewmodel extends ChangeNotifier {
         continue;
       }
       if (batch == null) {
-        _lastStartPreparationError =
-            'Img2Img inpaint request plan could not be prepared.';
+        if (!isCancelledPrepareToken()) {
+          _lastStartPreparationError =
+              'Img2Img inpaint request plan could not be prepared.';
+        }
         return false;
       }
       _recordCostPreviewI2iBatch(
@@ -856,8 +875,10 @@ class GenerationPageViewmodel extends ChangeNotifier {
       return true;
     }
     if (isI2iInpaintPendingSplitResolution) {
-      _lastStartPreparationError ??=
-          'Img2Img inpaint plan kept changing before preparation finished.';
+      if (!isCancelledPrepareToken()) {
+        _lastStartPreparationError ??=
+            'Img2Img inpaint plan kept changing before preparation finished.';
+      }
       return false;
     }
     return true;
@@ -962,6 +983,8 @@ class GenerationPageViewmodel extends ChangeNotifier {
             ? EnhanceRequestOptions.costSize(plan.width, plan.height)
             : EnhanceRequestOptions.apiSize(plan.width, plan.height);
         final parameters = tool.parameters;
+        final primaryToken = settings.effectiveApiTokens.firstOrNull;
+        final pricing = _subscriptionPricingForToken(primaryToken?.token);
         nextCostEstimate.value = estimateAnlasCost(
           width: size.width,
           height: size.height,
@@ -970,10 +993,10 @@ class GenerationPageViewmodel extends ChangeNotifier {
           strength: plan.strength,
           sm: false,
           smDyn: false,
-          tier: settings.subscriptionTier,
-          subscriptionActive: settings.subscriptionActive,
+          tier: pricing.tier,
+          subscriptionActive: pricing.active,
           model: parameters.model,
-          opusUsageAvailable: _isOpusUsageConfirmedAvailable(null),
+          opusUsageAvailable: pricing.opusAvailable,
         );
       });
       return;
@@ -1022,16 +1045,11 @@ class GenerationPageViewmodel extends ChangeNotifier {
   Future<void> _computeCostEstimate(int epoch) async {
     final paramConfig = payloadConfig.paramConfig;
     final i2i = payloadConfig.i2iConfig;
-    final tier = payloadConfig.settings.subscriptionTier;
-    final subscriptionActive = payloadConfig.settings.subscriptionActive;
     final primaryToken = payloadConfig.settings.effectiveApiTokens.firstOrNull;
-    final snapshot = primaryToken == null
-        ? null
-        : _freshSubscriptionSnapshot(primaryToken.token);
-    final opusUsageAvailable = _isOpusUsageConfirmedAvailable(
-      snapshot,
-      token: primaryToken?.token,
-    );
+    final pricing = _subscriptionPricingForToken(primaryToken?.token);
+    final tier = pricing.tier;
+    final subscriptionActive = pricing.active;
+    final opusUsageAvailable = pricing.opusAvailable;
     final sm = _smActive && paramConfig.sm;
     final smDyn = _smActive && paramConfig.smDyn;
     final referenceUsage = payloadConfig.activeReferenceUsage;
@@ -2832,12 +2850,10 @@ class GenerationPageViewmodel extends ChangeNotifier {
           (parameters['director_reference_images'] as List?)?.length ?? 0;
       final vibeCount =
           (parameters['reference_image_multiple'] as List?)?.length ?? 0;
-      final snapshot = _freshSubscriptionSnapshot(token);
-      final tier = snapshot?.tier ?? payloadConfig.settings.subscriptionTier;
-      final subscriptionActive =
-          snapshot?.active ?? payloadConfig.settings.subscriptionActive;
-      final opusUsageAvailable =
-          _isOpusUsageConfirmedAvailable(snapshot, token: token);
+      final pricing = _subscriptionPricingForToken(token);
+      final tier = pricing.tier;
+      final subscriptionActive = pricing.active;
+      final opusUsageAvailable = pricing.opusAvailable;
       final model = payloadResult.payload['model']?.toString() ?? '';
       final sm = parameters['sm'] == true;
       final smDyn = parameters['sm_dyn'] == true;
@@ -2909,12 +2925,10 @@ class GenerationPageViewmodel extends ChangeNotifier {
         final size = tool.upscale
             ? EnhanceRequestOptions.costSize(plan.width, plan.height)
             : EnhanceRequestOptions.apiSize(plan.width, plan.height);
-        final snapshot = _freshSubscriptionSnapshot(token);
-        final tier = snapshot?.tier ?? payloadConfig.settings.subscriptionTier;
-        final active =
-            snapshot?.active ?? payloadConfig.settings.subscriptionActive;
-        final opusAvailable =
-            _isOpusUsageConfirmedAvailable(snapshot, token: token);
+        final pricing = _subscriptionPricingForToken(token);
+        final tier = pricing.tier;
+        final active = pricing.active;
+        final opusAvailable = pricing.opusAvailable;
         return estimateAnlasCost(
           width: size.width,
           height: size.height,
@@ -2940,12 +2954,10 @@ class GenerationPageViewmodel extends ChangeNotifier {
         largest = size;
       }
     }
-    final snapshot = _freshSubscriptionSnapshot(token);
-    final tier = snapshot?.tier ?? payloadConfig.settings.subscriptionTier;
-    final active =
-        snapshot?.active ?? payloadConfig.settings.subscriptionActive;
-    final opusAvailable =
-        _isOpusUsageConfirmedAvailable(snapshot, token: token);
+    final pricing = _subscriptionPricingForToken(token);
+    final tier = pricing.tier;
+    final active = pricing.active;
+    final opusAvailable = pricing.opusAvailable;
     final sm = _smActive && paramConfig.sm;
     final smDyn = _smActive && paramConfig.smDyn;
     final capabilities = ImageImportCapabilities.forModel(paramConfig.model);
@@ -4169,11 +4181,14 @@ class GenerationPageViewmodel extends ChangeNotifier {
     }
     if (currentCommand != null && currentCommand!.isExecuting.value) return;
     if (_needsPreStartSplitResolution(saveToLocalOutput: true)) {
-      _isPreparingStart = true;
+      final prepToken = ++_prepareStartSeq;
+      _activePrepareStartToken = prepToken;
+      _lastStartPreparationError = null;
       final stopRevision = _stopRevision;
       final startTarget = captureNSamplesTarget();
       notifyListeners();
       unawaited(_prepareAndRunSingleGeneration(
+        prepToken: prepToken,
         stopRevision: stopRevision,
         startTarget: startTarget,
       ));
@@ -4183,14 +4198,17 @@ class GenerationPageViewmodel extends ChangeNotifier {
   }
 
   Future<void> _prepareAndRunSingleGeneration({
+    required int prepToken,
     required int stopRevision,
     required Object startTarget,
   }) async {
-    final ready = await ensureI2iCostEstimateReady();
-    _isPreparingStart = false;
-    if (!_disposed) notifyListeners();
-    if (_disposed ||
-        stopRevision != _stopRevision ||
+    final ready = await ensureI2iCostEstimateReady(prepareToken: prepToken);
+    if (_disposed || _activePrepareStartToken != prepToken) {
+      return;
+    }
+    _activePrepareStartToken = null;
+    notifyListeners();
+    if (stopRevision != _stopRevision ||
         captureNSamplesTarget() != startTarget ||
         _isSendingToolToBatch ||
         _isPreparingEnhance ||
@@ -4533,7 +4551,10 @@ class GenerationPageViewmodel extends ChangeNotifier {
     return false;
   }
 
-  void startGeneration({bool saveToLocalOutput = true}) {
+  void startGeneration({
+    bool saveToLocalOutput = true,
+    bool allowAsyncSplitPrep = true,
+  }) {
     if (_isSendingToolToBatch ||
         _isPreparingEnhance ||
         _isPreparingDirector ||
@@ -4548,13 +4569,19 @@ class GenerationPageViewmodel extends ChangeNotifier {
         (currentCommand?.isExecuting.value ?? false)) {
       return;
     }
+    if (!allowAsyncSplitPrep && isI2iInpaintPendingSplitResolution) {
+      return;
+    }
     if (_needsPreStartSplitResolution(saveToLocalOutput: saveToLocalOutput)) {
-      _isPreparingStart = true;
+      final prepToken = ++_prepareStartSeq;
+      _activePrepareStartToken = prepToken;
+      _lastStartPreparationError = null;
       final stopRevision = _stopRevision;
       final startTarget = captureNSamplesTarget();
       notifyListeners();
       unawaited(_prepareAndStartGeneration(
         saveToLocalOutput: saveToLocalOutput,
+        prepToken: prepToken,
         stopRevision: stopRevision,
         startTarget: startTarget,
       ));
@@ -4565,14 +4592,17 @@ class GenerationPageViewmodel extends ChangeNotifier {
 
   Future<void> _prepareAndStartGeneration({
     required bool saveToLocalOutput,
+    required int prepToken,
     required int stopRevision,
     required Object startTarget,
   }) async {
-    final ready = await ensureI2iCostEstimateReady();
-    _isPreparingStart = false;
-    if (!_disposed) notifyListeners();
-    if (_disposed ||
-        stopRevision != _stopRevision ||
+    final ready = await ensureI2iCostEstimateReady(prepareToken: prepToken);
+    if (_disposed || _activePrepareStartToken != prepToken) {
+      return;
+    }
+    _activePrepareStartToken = null;
+    notifyListeners();
+    if (stopRevision != _stopRevision ||
         captureNSamplesTarget() != startTarget ||
         _isSendingToolToBatch ||
         _isPreparingEnhance ||
@@ -4755,11 +4785,11 @@ class GenerationPageViewmodel extends ChangeNotifier {
   }
 
   void stopGeneration() {
-    if (_isPreparingStart &&
+    if (_activePrepareStartToken != null &&
         !commandStatus.isGenerationActive.value &&
         _scheduler == null) {
       _stopRevision++;
-      _isPreparingStart = false;
+      _activePrepareStartToken = null;
       notifyListeners();
       return;
     }

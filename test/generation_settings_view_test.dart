@@ -2340,23 +2340,39 @@ void main() {
       );
       expect(find.textContaining('5 × 4 = 20'), findsNothing);
 
-      // M-06: position edit button near lower portion of viewport (using Generation count + Slider)
+      // M-06: shrink viewport height so editBtn sits strictly in the bottom 35% of scrollRect
       // WITHOUT calling ensureVisible beforehand -> commit increases scroll offset so notice bottom stays visible
       config.setI2iEnabled(false);
       config.paramConfig.nSamples = 1;
       config.notifyExternalChange();
-      await tester.pumpAndSettle();
-      await tester.drag(
-          find.byType(SingleChildScrollView), const Offset(0, -10));
+      await tester.binding.setSurfaceSize(const Size(420, 290));
       await tester.pumpAndSettle();
       final editBtnFinder = find.descendant(
         of: find.byKey(const Key('generation-settings-n-samples')),
         matching: find.byIcon(Icons.edit_outlined),
       );
+      final scrollable = Scrollable.of(
+        tester.element(find.byKey(const Key('generation-settings-n-samples'))),
+      ).position;
+      final btnBoxBefore = tester.getRect(editBtnFinder);
+      final viewportBoxBefore =
+          tester.getRect(find.byType(SingleChildScrollView));
+      final targetBtnCenterY =
+          viewportBoxBefore.top + viewportBoxBefore.height * 0.80;
+      final desiredDelta = btnBoxBefore.center.dy - targetBtnCenterY;
+      scrollable.jumpTo(
+        (scrollable.pixels + desiredDelta)
+            .clamp(0.0, scrollable.maxScrollExtent),
+      );
+      await tester.pumpAndSettle();
       final initialScrollRect =
           tester.getRect(find.byType(SingleChildScrollView));
       final initialBtnRect = tester.getRect(editBtnFinder);
-      expect(initialBtnRect.bottom, greaterThan(initialScrollRect.top));
+      expect(
+        initialBtnRect.top,
+        greaterThanOrEqualTo(
+            initialScrollRect.top + initialScrollRect.height * 0.65),
+      );
       expect(
           initialBtnRect.bottom, lessThanOrEqualTo(initialScrollRect.bottom));
       final scrollPosBefore = Scrollable.of(

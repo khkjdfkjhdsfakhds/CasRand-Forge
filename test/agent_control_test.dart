@@ -3205,6 +3205,447 @@ void main() {
         expect(files.savedNames, hasLength(2));
       });
     });
+
+    test(
+        'HIGH-NEW-01: re-prepares split-inpaint after resolveSave, fails after churn with 0 starts, and ViewmodelGenerationPort never fires async prep',
+        () async {
+      // 1. Mock port: mask dirties during resolveSaveOutputToLocal -> re-prep runs AFTER resolveSave and clears it.
+      final events = <String>[];
+      var saveResolveCalls = 0;
+      final highPort = port;
+      final highService = AgentControlService(
+        payloadConfig: () => config,
+        configService: () => store,
+        generation: () => highPort,
+        resolveSaveOutputToLocal: () async {
+          saveResolveCalls++;
+          events.add('resolveSave');
+          // Dirty mask during save-preference await!
+          highPort.splitInpaintPending = true;
+          return false;
+        },
+        pollInterval: const Duration(milliseconds: 5),
+      );
+      var prepAttempt = 0;
+      highPort.onPrepareForStart = () async {
+        prepAttempt++;
+        events.add('prepare#$prepAttempt');
+        highPort.splitInpaintPending = false;
+      };
+      highPort.onStart = () {
+        events.add('start');
+        scheduleMicrotask(() {
+          highPort.finishWith(_result(const ('h1', 1), bytes: _png(16, 16)));
+        });
+      };
+
+      final okRes = await highService.call('start_generation', {'count': 1});
+      expect((okRes.data as Map)['started'], isTrue);
+      expect(saveResolveCalls, 1);
+      expect(events, ['resolveSave', 'prepare#1', 'start']);
+
+      await highService.call('wait_for_generation', {'timeout_sec': 5});
+
+      // 2. If mask stays dirty across resolveSave & all prepare retries, start_generation rejects 409 with 0 starts.
+      final eventsChurn = <String>[];
+      var churnPrepCalls = 0;
+      final startCallsBefore = highPort.startCalls;
+      highPort.onPrepareForStart = () async {
+        churnPrepCalls++;
+        eventsChurn.add('prepare#$churnPrepCalls');
+        highPort.splitInpaintPending = true;
+      };
+      await expectLater(
+        () => highService.call('start_generation', {'count': 1}),
+        throwsA(isA<AgentControlException>()
+            .having((e) => e.code, 'code', 'start_failed')
+            .having((e) => e.status, 'status', 409)),
+      );
+      expect(churnPrepCalls, 3);
+      expect(eventsChurn, ['prepare#1', 'prepare#2', 'prepare#3']);
+      expect(highPort.startCalls, startCallsBefore);
+      highPort.splitInpaintPending = false;
+      highPort.onPrepareForStart = null;
+
+      // 3. Real ViewmodelGenerationPort: if split-inpaint becomes pending right before port.start(),
+      //    ViewmodelGenerationPort skips async split prep -> 0 API calls even after settling!
+      addTearDown(GetIt.I.reset);
+      await GetIt.I.reset();
+      PrepareI2iRequestUseCase.clearCache();
+      final status = CommandStatus();
+      config.settings.debugApiEnabled = true;
+      final tinyPng = _png(16, 16);
+      config.i2iConfig
+        ..setPreparedImage(tinyPng, width: 2560, height: 1600)
+        ..setMask(tinyPng, []);
+      config.setI2iEnabled(true);
+      config.paramConfig.nSamples = 4;
+      config.generationCount = 1;
+      GetIt.I.registerSingleton<PayloadConfig>(config);
+      GetIt.I.registerSingleton<ConfigService>(store);
+      GetIt.I.registerSingleton<CommandStatus>(status);
+
+      var vmApiCalls = 0;
+      var allowRealBatch = false;
+      final vmApi = _DynamicAgentZipApiService(() {
+        vmApiCalls++;
+        return Uint8List(0);
+      });
+      final vmFiles = _RecordingAgentFileService();
+      final vm = GenerationPageViewmodel(
+        apiService: vmApi,
+        accountService: _NoopAccountService(),
+        fileService: vmFiles,
+        prepareI2iBatch: ({
+          required config,
+          required targetWidth,
+          required targetHeight,
+          required transparentBackground,
+        }) async {
+          if (allowRealBatch) {
+            return const I2iRequestBatch(
+              plans: [
+                I2iRequestPlan(
+                  imageB64: 'a',
+                  maskB64: 'm1',
+                  width: 1024,
+                  height: 1024,
+                  strength: 0.7,
+                  noise: 0.0,
+                  addOriginalImage: false,
+                  composite: null,
+                  summary: 't1',
+                ),
+                I2iRequestPlan(
+                  imageB64: 'b',
+                  maskB64: 'm2',
+                  width: 1024,
+                  height: 1024,
+                  strength: 0.7,
+                  noise: 0.0,
+                  addOriginalImage: false,
+                  composite: null,
+                  summary: 't2',
+                ),
+              ],
+              serial: false,
+              summary: 'split',
+            );
+          }
+          config.setMask(tinyPng, []);
+          return null;
+        },
+        preparationFeedbackBarrier: () async {},
+      );
+      addTearDown(vm.dispose);
+
+      final vmPort = ViewmodelGenerationPort(vm, status);
+      final vmService = AgentControlService(
+        payloadConfig: () => config,
+        configService: () => store,
+        generation: () => vmPort,
+        resolveSaveOutputToLocal: () async {
+          config.i2iConfig.setMask(tinyPng, []);
+          return false;
+        },
+        pollInterval: const Duration(milliseconds: 5),
+      );
+      expect(vmPort.isSplitInpaintPending, isTrue);
+
+      await expectLater(
+        () => vmService.call('start_generation', {'count': 1}),
+        throwsA(isA<AgentControlException>()
+            .having((e) => e.code, 'code', 'start_failed')
+            .having((e) => e.status, 'status', 409)),
+      );
+      allowRealBatch = true;
+      expect(vmPort.isSplitInpaintPending, isTrue);
+      vmPort.start(saveToLocalOutput: false);
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+      expect(vm.isBusyPreparingOrSingle, isFalse);
+      expect(vmPort.isActive, isFalse);
+      expect(vmApiCalls, 0);
+      config.paramConfig.nSamples = 1;
+      config.setI2iEnabled(false);
+    });
+
+    test(
+        'MEDIUM-NEW-01: stop_generation isolates cancelled/stopped Run A from _lastCompletedRun and rapid Run B',
+        () async {
+      final saveEnteredA = Completer<void>();
+      final saveGateA = Completer<bool>();
+      var pauseNextSave = false;
+      Completer<void>? stopWaitEntered;
+      Completer<void>? stopWaitRelease;
+      final isolatedService = AgentControlService(
+        payloadConfig: () => config,
+        configService: () => store,
+        generation: () => port,
+        resolveSaveOutputToLocal: () async {
+          if (pauseNextSave) {
+            pauseNextSave = false;
+            saveEnteredA.complete();
+            return saveGateA.future;
+          }
+          return false;
+        },
+        pollInterval: const Duration(milliseconds: 5),
+        waitDelay: (duration) async {
+          final release = stopWaitRelease;
+          if (release != null) {
+            stopWaitRelease = null;
+            final entered = stopWaitEntered;
+            if (entered != null && !entered.isCompleted) {
+              entered.complete();
+            }
+            await release.future;
+            return;
+          }
+          await Future<void>.delayed(duration);
+        },
+      );
+      // Seed prior completed Run 0 with 1 card so _lastCompletedRun is non-null.
+      port.onStart = () {
+        scheduleMicrotask(() {
+          port.finishWith(_result(const ('prior-0', 1), bytes: _png(16, 16)));
+        });
+      };
+      final baselineRun = await isolatedService.call('start_generation', {
+        'count': 1,
+        'wait': true,
+        'timeout_sec': 5,
+      });
+      expect((baselineRun.data as Map)['retained_count'], 1);
+
+      // Run A pauses during resolveSaveOutputToLocal.
+      pauseNextSave = true;
+      final pendingA = isolatedService.call('start_generation', {'count': 1});
+      final expectCancelledA = expectLater(
+        pendingA,
+        throwsA(isA<AgentControlException>()
+            .having((e) => e.code, 'code', 'start_cancelled')
+            .having((e) => e.status, 'status', 409)),
+      );
+      await saveEnteredA.future;
+
+      final stopAFuture =
+          isolatedService.call('stop_generation', {'wait': true});
+      final runBStarted = Completer<void>();
+      port.onStart = () {
+        port.active = true;
+        if (!runBStarted.isCompleted) runBStarted.complete();
+      };
+      // Release Run A's save gate and IMMEDIATELY fire Run B while Run B stays active.
+      saveGateA.complete(false);
+      await expectCancelledA;
+      await isolatedService.call('start_generation', {
+        'count': 1,
+        'wait': false,
+      });
+      await runBStarted.future;
+      expect(port.active, isTrue);
+
+      // stop_generation(A) MUST settle promptly without waiting on Run B and return 0 cards!
+      final stopAResult = (await stopAFuture).data as Map;
+      expect(stopAResult['was_generating'], isTrue);
+      expect(stopAResult['cancelled_pending_start'], isTrue);
+      expect(stopAResult['retained_count'], 0);
+      expect(stopAResult['results'], isEmpty);
+      expect(port.active, isTrue);
+
+      // Finish Run B and verify Run B keeps its own isolated result.
+      port.finishWith(_result(const ('runB', 1), bytes: _png(24, 24)));
+      final runBWait = await isolatedService.call('wait_for_generation', {
+        'timeout_sec': 5,
+      });
+      final runBResults = (runBWait.data as Map)['results'] as List;
+      expect(runBResults, hasLength(1));
+
+      // Active-run stop_generation paused deterministically in _waitDelay + rapid Run B relaunch
+      // MUST return Run A summary only and leave Run B active.
+      const activeStopAId = ('active-stop-A', 1);
+      port.onStart = () {
+        port.active = true;
+        port.views.add(AgentResultView(
+          identity: activeStopAId,
+          status: 'succeeded',
+          title: 'result.png',
+          info: '',
+          imageBytes: _png(12, 12),
+          currentFilePath: '/tmp/active-stop-a.png',
+          storageStatus: 'encoding',
+        ));
+      };
+      await isolatedService.call('start_generation', {
+        'count': 1,
+        'wait': false,
+      });
+      stopWaitEntered = Completer<void>();
+      stopWaitRelease = Completer<void>();
+      final stopRelease = stopWaitRelease!;
+      final stopActiveA =
+          isolatedService.call('stop_generation', {'wait': true});
+      await stopWaitEntered.future;
+      // Finish Run A's storage encoding, then immediately launch Run B BEFORE stopActiveA resumes!
+      final aIdx = port.views.indexWhere((v) => v.identity == activeStopAId);
+      port.views[aIdx] = _result(activeStopAId, bytes: _png(12, 12));
+      port.onStart = () {
+        port.active = true;
+      };
+      await isolatedService.call('start_generation', {
+        'count': 1,
+        'wait': false,
+      });
+      expect(port.active, isTrue);
+      stopRelease.complete();
+
+      final activeStopData = (await stopActiveA).data as Map;
+      expect(activeStopData['was_generating'], isTrue);
+      expect(activeStopData['retained_count'], 1);
+      expect((activeStopData['results'] as List), hasLength(1));
+      expect(port.active, isTrue);
+      port.finishWith(_result(const ('active-next-B', 2), bytes: _png(14, 14)));
+      final runBFinal = (await isolatedService
+              .call('wait_for_generation', {'timeout_sec': 5}))
+          .data as Map;
+      expect(runBFinal['retained_count'], 1);
+      expect((runBFinal['results'] as List), hasLength(1));
+    });
+
+    test(
+        'HIGH-01, LOW-NEW-01 & MEDIUM-04: multi-waiter refcount across >8 runs & timeout, Record identity pruning, and n_samples==1 pending status',
+        () async {
+      // MEDIUM-04: n_samples == 1 with splitInpaintPending still reports null expectations.
+      config.paramConfig.nSamples = 1;
+      port.splitInpaintPending = true;
+      final pendingStatus = (await service.call('get_status', {})).data as Map;
+      expect(pendingStatus['n_samples'], 1);
+      expect(pendingStatus['split_inpaint_pending'], isTrue);
+      expect(pendingStatus['effective_n_samples'], isNull);
+      expect(pendingStatus['expected_image_count'], isNull);
+      port.splitInpaintPending = false;
+
+      // HIGH-01 deterministic concurrent two-waiter refcount test across >8 runs:
+      // Waiter A and Waiter B pause deterministically on separate Completer gates
+      // inside waitDelay while Run 1 runs and completes; Runs 2..11 complete while
+      // refcount==2 keeps Run 1 alive; Waiter A resolves (refcount 2 -> 1); Run 12
+      // completes while Waiter B is STILL active; Waiter B still receives Run 1;
+      // once Waiter B exits, stored runs prune down to <= 8!
+      final waiterAEntered = Completer<void>();
+      final waiterBEntered = Completer<void>();
+      final waiterAGate = Completer<void>();
+      final waiterBGate = Completer<void>();
+      var pauseCallIdx = 0;
+      final detService = AgentControlService(
+        payloadConfig: () => config,
+        configService: () => store,
+        generation: () => port,
+        pollInterval: const Duration(milliseconds: 5),
+        waitDelay: (duration) async {
+          final call = pauseCallIdx++;
+          if (call == 0) {
+            if (!waiterAEntered.isCompleted) waiterAEntered.complete();
+            await waiterAGate.future;
+            return;
+          }
+          if (call == 1) {
+            if (!waiterBEntered.isCompleted) waiterBEntered.complete();
+            await waiterBGate.future;
+            return;
+          }
+          await Future<void>.delayed(duration);
+        },
+      );
+
+      port.onStart = () {
+        port.active = true;
+      };
+      await detService.call('start_generation', {'count': 1, 'wait': false});
+      final waiterA =
+          detService.call('wait_for_generation', {'timeout_sec': 30});
+      final waiterB =
+          detService.call('wait_for_generation', {'timeout_sec': 30});
+      await Future.wait([waiterAEntered.future, waiterBEntered.future]);
+
+      // Complete Run 1 while both Waiter A and Waiter B are paused inside _waitUntilIdle!
+      port.finishWith(_result(const ('w-run-1', 1), bytes: _png(18, 18)));
+
+      // Execute Runs 2..11 (> 8 run retention cap) while refcount == 2 keeps Run 1 alive.
+      for (var i = 2; i <= 11; i++) {
+        port.onStart = () {
+          scheduleMicrotask(() {
+            port.finishWith(_result(('w-run-other', i), bytes: _png(10, 10)));
+          });
+        };
+        await detService.call('start_generation', {
+          'count': 1,
+          'wait': true,
+          'timeout_sec': 5,
+        });
+      }
+      expect(detService.debugStoredRunCount, 8);
+
+      // Release Waiter A (refcount decrements 2 -> 1, MUST NOT prune Run 1!).
+      waiterAGate.complete();
+      final resA = (await waiterA).data as Map;
+      expect(resA['timed_out'], isNot(true));
+      expect(resA['retained_count'], 1);
+      final run1CardId = ((resA['results'] as List).single as Map)['id'];
+
+      // Run 12 triggers _pruneStoredRunStates() while ONLY Waiter B holds Run 1 (refcount == 1).
+      port.onStart = () {
+        scheduleMicrotask(() {
+          port.finishWith(
+              _result(const ('w-run-other', 12), bytes: _png(10, 10)));
+        });
+      };
+      await detService.call('start_generation', {
+        'count': 1,
+        'wait': true,
+        'timeout_sec': 5,
+      });
+
+      // Release Waiter B: MUST STILL return Run 1's exact card, and afterward stored runs prune to <= 8!
+      waiterBGate.complete();
+      final resB = (await waiterB).data as Map;
+      expect(resB['timed_out'], isNot(true));
+      expect(resB['retained_count'], 1);
+      expect(((resB['results'] as List).single as Map)['id'], run1CardId);
+      expect(detService.debugStoredRunCount, lessThanOrEqualTo(8));
+
+      // Timeout refcount check: waiterTimeout times out (2 -> 1) without losing Run for waiterKeep.
+      port.onStart = () {
+        port.active = true;
+      };
+      await service.call('start_generation', {'count': 1, 'wait': false});
+      final waiterTimeout =
+          service.call('wait_for_generation', {'timeout_sec': 1});
+      final waiterKeep =
+          service.call('wait_for_generation', {'timeout_sec': 5});
+      final timeoutRes = (await waiterTimeout).data as Map;
+      expect(timeoutRes['timed_out'], isTrue);
+      port.finishWith(_result(const ('w-run-timeout', 1), bytes: _png(18, 18)));
+      final keepRes = (await waiterKeep).data as Map;
+      expect(keepRes['timed_out'], isNot(true));
+      expect(keepRes['retained_count'], 1);
+
+      // LOW-NEW-01: 30 runs using dart Record identities succeed without Expando
+      // ArgumentError and prune _valueResultIds in steady state as old cards leave port.results.
+      for (var i = 0; i < 30; i++) {
+        port.onStart = () {
+          port.active = true;
+        };
+        await service.call('start_generation', {'count': 1, 'wait': false});
+        final w = service.call('wait_for_generation', {'timeout_sec': 5});
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+        port.finishWith(_result(('rec', i), bytes: _png(8, 8)));
+        if (port.views.length > 5) {
+          port.views.removeRange(0, port.views.length - 5);
+        }
+        expect(((await w).data as Map)['retained_count'], 1);
+      }
+      expect(service.debugValueResultIdCount, lessThanOrEqualTo(13));
+    });
   });
 
   group('AgentControlServer', () {

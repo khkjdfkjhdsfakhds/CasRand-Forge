@@ -256,6 +256,7 @@ class AgentControlService {
     bool Function()? saveOutputToLocal,
     Future<bool> Function()? resolveSaveOutputToLocal,
     Duration pollInterval = const Duration(milliseconds: 250),
+    Future<void> Function(Duration)? waitDelay,
   })  : _payloadConfig = payloadConfig,
         _configService = configService,
         _generation = generation,
@@ -263,7 +264,8 @@ class AgentControlService {
         _onConfigReplaced = onConfigReplaced,
         _saveOutputToLocal = saveOutputToLocal ?? _defaultSaveOutputToLocal,
         _resolveSaveOutputToLocal = resolveSaveOutputToLocal,
-        _pollInterval = pollInterval;
+        _pollInterval = pollInterval,
+        _waitDelay = waitDelay ?? Future<void>.delayed;
 
   static bool _defaultSaveOutputToLocal() => false;
 
@@ -275,6 +277,7 @@ class AgentControlService {
   final bool Function() _saveOutputToLocal;
   final Future<bool> Function()? _resolveSaveOutputToLocal;
   final Duration _pollInterval;
+  final Future<void> Function(Duration) _waitDelay;
 
   final Expando<int> _resultIds = Expando('agentResultId');
   final Map<Object, int> _valueResultIds = {};
@@ -285,19 +288,24 @@ class AgentControlService {
   _AgentRunState? _activeRun;
   _AgentRunState? _lastCompletedRun;
   Listenable? _attachedStatusListenable;
-  bool _starting = false;
+  bool get _starting => _activeStartAttempt != null;
   int _startAttemptSeq = 0;
   int? _activeStartAttempt;
-  bool _cancelActiveStart = false;
+  int? _cancelledStartAttempt;
+  int? _lastStartedRunAttemptId;
+  int? _lastStartedRunId;
   int _mutatingConfigDepth = 0;
   Future<void> _mutationTail = Future<void>.value();
 
   @visibleForTesting
   int get debugValueResultIdCount => _valueResultIds.length;
 
+  @visibleForTesting
+  int get debugStoredRunCount => _runStatesById.length;
+
   void dispose() {
     _detachPortListener();
-    _cancelActiveStart = true;
+    _cancelledStartAttempt = _activeStartAttempt;
     _runStatesById.clear();
     _runWaiters.clear();
     _valueResultIds.clear();
@@ -1181,8 +1189,14 @@ class AgentControlService {
   // ---------------------------------------------------------------------------
   // Results
 
+  bool _isValueIdentity(Object identity) =>
+      identity is String ||
+      identity is num ||
+      identity is bool ||
+      identity is Record;
+
   int _resultId(Object identity) {
-    if (identity is String || identity is num || identity is bool) {
+    if (_isValueIdentity(identity)) {
       return _valueResultIds[identity] ??= _nextResultId++;
     }
     return _resultIds[identity] ??= _nextResultId++;
@@ -1243,7 +1257,7 @@ class AgentControlService {
     final retained = <int>{};
     for (final view in _port.results) {
       final identity = view.identity;
-      if (identity is String || identity is num || identity is bool) {
+      if (_isValueIdentity(identity)) {
         final id = _valueResultIds[identity];
         if (id != null) retained.add(id);
       }
@@ -1406,7 +1420,7 @@ class AgentControlService {
     if (runId == null) {
       while (_generatorOccupied) {
         if (DateTime.now().isAfter(deadline)) return null;
-        await Future<void>.delayed(_pollInterval);
+        await _waitDelay(_pollInterval);
       }
       return null;
     }
@@ -1420,7 +1434,7 @@ class AgentControlService {
               _runStatesById[runId] ??
               _frozenFallback(current);
         }
-        await Future<void>.delayed(_pollInterval);
+        await _waitDelay(_pollInterval);
         final next = _syncRunById(runId) ?? _runStatesById[runId];
         if (next == null) return _frozenFallback(current);
         current = next;
@@ -1438,7 +1452,7 @@ class AgentControlService {
               _runStatesById[runId] ??
               _frozenFallback(current);
         }
-        await Future<void>.delayed(_pollInterval);
+        await _waitDelay(_pollInterval);
         final next = _syncRunById(runId) ?? _runStatesById[runId];
         if (next == null) return _frozenFallback(current);
         current = next;
@@ -1648,7 +1662,7 @@ class AgentControlService {
   ({int nSamples, int? effectiveNSamples, int? expectedImageCount})
       _effectiveImageExpectation(PayloadConfig config) {
     final configured = config.paramConfig.nSamples;
-    if (_port.isSplitInpaintPending && configured > 1) {
+    if (_port.isSplitInpaintPending) {
       return (
         nSamples: configured,
         effectiveNSamples: null,
@@ -2364,13 +2378,15 @@ class AgentControlService {
       seconds: _optionalInt(args, 'timeout_sec', min: 1, max: 3600) ?? 300,
     );
     // Not queued with the other edits: a waiting run must not block
-    // stop_generation. [_starting] closes the gap until the port is active.
-    _starting = true;
+    // stop_generation. [_activeStartAttempt] closes the gap until the port is active.
     final attemptId = ++_startAttemptSeq;
     _activeStartAttempt = attemptId;
-    _cancelActiveStart = false;
+    if (_cancelledStartAttempt == attemptId) {
+      _cancelledStartAttempt = null;
+    }
     void checkNotCancelled() {
-      if (_cancelActiveStart || _activeStartAttempt != attemptId) {
+      if (_cancelledStartAttempt == attemptId ||
+          _activeStartAttempt != attemptId) {
         throw const AgentControlException(
           'start_cancelled',
           'Generation start was cancelled by stop_generation before launching.',
@@ -2411,24 +2427,45 @@ class AgentControlService {
         });
       }
       checkNotCancelled();
-      try {
-        await _port.prepareForStart();
-      } on AgentControlException {
-        rethrow;
-      } catch (error) {
-        throw AgentControlException(
-          'start_failed',
-          error.toString(),
-          status: 409,
-        );
-      }
-      checkNotCancelled();
       final resolveSave = _resolveSaveOutputToLocal;
       saveOutputToLocal =
           resolveSave != null ? await resolveSave() : _saveOutputToLocal();
       checkNotCancelled();
+      for (var attempt = 0; attempt < 3; attempt++) {
+        await _mutationTail;
+        checkNotCancelled();
+        _requirePortIdle();
+        if (attempt > 0 && !_port.isSplitInpaintPending) {
+          break;
+        }
+        try {
+          await _port.prepareForStart();
+        } on AgentControlException {
+          rethrow;
+        } catch (error) {
+          throw AgentControlException(
+            'start_failed',
+            error.toString(),
+            status: 409,
+          );
+        }
+        checkNotCancelled();
+        if (!_port.isSplitInpaintPending) {
+          break;
+        }
+      }
+      checkNotCancelled();
       _requirePortIdle();
-      _validateAllCombinationsCount(_config, count);
+      if (_port.isSplitInpaintPending) {
+        throw const AgentControlException(
+          'start_failed',
+          'Img2Img split-inpaint plan remained unresolved or kept changing before generation started.',
+          status: 409,
+        );
+      }
+      final liveBeforeStart = _config;
+      _requireApiToken(liveBeforeStart);
+      _validateAllCombinationsCount(liveBeforeStart, count);
       if (_syncActiveRun() != null) {
         throw const AgentControlException(
           'generation_in_progress',
@@ -2457,9 +2494,10 @@ class AgentControlService {
     } finally {
       if (_activeStartAttempt == attemptId) {
         _activeStartAttempt = null;
-        _cancelActiveStart = false;
       }
-      _starting = false;
+      if (_cancelledStartAttempt == attemptId) {
+        _cancelledStartAttempt = null;
+      }
     }
     if (!_port.isActive) {
       final failedRun = _runStatesById[run.runId] ?? run;
@@ -2476,6 +2514,8 @@ class AgentControlService {
           : '${added.last.title}\n${added.last.info}'.trim();
       throw AgentControlException('start_failed', reason, status: 409);
     }
+    _lastStartedRunAttemptId = attemptId;
+    _lastStartedRunId = run.runId;
     _lastCompletedRun = _syncRunById(run.runId) ?? run;
     _onActivity?.call('start_generation');
     final effectiveCount = _config.generationCount;
@@ -2508,11 +2548,12 @@ class AgentControlService {
   }
 
   Future<AgentToolResult> _stopGeneration(Map<String, dynamic> args) async {
-    final activeRun = _syncActiveRun();
-    final wasStarting = _starting;
+    final originalRun = _syncActiveRun();
+    final originalStartAttempt = _activeStartAttempt;
+    final wasStarting = originalStartAttempt != null;
     final wasActive = _port.isActive;
     if (wasStarting) {
-      _cancelActiveStart = true;
+      _cancelledStartAttempt = originalStartAttempt;
     }
     if (wasActive) {
       _port.stop();
@@ -2521,29 +2562,45 @@ class AgentControlService {
       _onActivity?.call('stop_generation');
     }
     final waitRequested = args['wait'] != false;
-    if (waitRequested && wasStarting) {
+    if (waitRequested && originalStartAttempt != null) {
       final deadline = DateTime.now().add(const Duration(seconds: 30));
-      while (_starting && DateTime.now().isBefore(deadline)) {
-        await Future<void>.delayed(_pollInterval);
+      while (_activeStartAttempt == originalStartAttempt &&
+          DateTime.now().isBefore(deadline)) {
+        await _waitDelay(_pollInterval);
       }
     }
-    final liveActiveRun = _syncActiveRun() ?? activeRun;
-    final activeAfterStart = _port.isActive || liveActiveRun != null;
-    if (waitRequested && (wasActive || activeAfterStart)) {
+    final startedByOriginalAttempt = originalStartAttempt != null &&
+            _lastStartedRunAttemptId == originalStartAttempt
+        ? _lastStartedRunId
+        : null;
+    final targetRunId = originalRun?.runId ?? startedByOriginalAttempt;
+    if (wasStarting && !wasActive && targetRunId == null) {
+      return AgentToolResult({
+        'was_generating': true,
+        'cancelled_pending_start': true,
+        ..._runSummary(null),
+      });
+    }
+    if (waitRequested && (wasActive || targetRunId != null)) {
       final settled = await _waitUntilIdle(
         const Duration(seconds: 120),
-        liveActiveRun?.runId,
+        targetRunId,
       );
+      final targetSummary = targetRunId != null
+          ? (_syncRunById(targetRunId) ?? settled)
+          : (settled ?? _lastCompletedRun);
       return AgentToolResult({
         'was_generating': wasActive || wasStarting,
         if (wasStarting && !wasActive) 'cancelled_pending_start': true,
-        ..._runSummary(settled ?? _lastCompletedRun),
+        ..._runSummary(targetSummary),
       });
     }
+    final targetSummary =
+        targetRunId != null ? _syncRunById(targetRunId) : _lastCompletedRun;
     return AgentToolResult({
       'was_generating': wasActive || wasStarting,
       if (wasStarting && !wasActive) 'cancelled_pending_start': true,
-      ..._runSummary(_syncRunById(liveActiveRun?.runId) ?? _lastCompletedRun),
+      ..._runSummary(targetSummary),
     });
   }
 

@@ -150,8 +150,10 @@ class ViewmodelGenerationPort implements AgentGenerationPort {
       _status.commandList.map(_view).toList(growable: false);
 
   @override
-  void start({bool saveToLocalOutput = true}) =>
-      _viewmodel.startGeneration(saveToLocalOutput: saveToLocalOutput);
+  void start({bool saveToLocalOutput = true}) => _viewmodel.startGeneration(
+        saveToLocalOutput: saveToLocalOutput,
+        allowAsyncSplitPrep: false,
+      );
 
   @override
   void stop() => _viewmodel.stopGeneration();
