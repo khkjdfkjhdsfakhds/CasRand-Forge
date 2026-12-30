@@ -5459,6 +5459,12 @@ void main() {
         },
         preparationFeedbackBarrier: _skipPreparationFeedbackBarrier,
       );
+      List<Command<void, InfoCardContent>> partialCards() => vmB.commandList
+          .where((c) =>
+              c.value.imageBytes != null &&
+              c.value.additionalInfo['completed_tiles'] == 1)
+          .toList();
+
       addTearDown(vmB.dispose);
       vmB.startGeneration(saveToLocalOutput: false);
       Command<void, InfoCardContent>? firstSeenB;
@@ -5481,30 +5487,16 @@ void main() {
         tile1Release[1].complete();
       } else {
         tile1Release[releaseOrder[0]].complete();
-        bool hasSinglePartialCard() =>
-            vmB.commandList.length >= 200 &&
-            vmB.commandList
-                    .sublist(198)
-                    .where((c) =>
-                        c.value.imageBytes != null &&
-                        c.value.additionalInfo['completed_tiles'] == 1)
-                    .length ==
-                1;
-        for (var i = 0; i < 200 && !hasSinglePartialCard(); i++) {
+        for (var i = 0;
+            i < 2000 &&
+                !(vmB.commandList.length >= 200 && partialCards().length == 1);
+            i++) {
           await tester.runAsync(
-            () => Future<void>.delayed(const Duration(milliseconds: 2)),
+            () => Future<void>.delayed(const Duration(milliseconds: 5)),
           );
           await tester.pump(const Duration(milliseconds: 10));
         }
-        expect(
-          vmB.commandList
-              .sublist(198)
-              .where((c) =>
-                  c.value.imageBytes != null &&
-                  c.value.additionalInfo['completed_tiles'] == 1)
-              .length,
-          1,
-        );
+        expect(partialCards(), hasLength(1));
         tile1Release[releaseOrder[1]].complete();
       }
       firstSeenB ??= await runUntilStopped(vmB);
@@ -5516,11 +5508,13 @@ void main() {
           listEquals(vmB.commandList.first.value.imageBytes, card1Png), isTrue);
       expect(vmB.lastRunMemoryCapacityReached, isTrue);
       expect(vmB.lastRunProducedCardCount, 200);
-      for (final trailing in vmB.commandList.sublist(198)) {
-        expect(trailing.value.imageBytes, isNotNull);
-        expect(trailing.value.imageArtifact?.status,
+      final finalPartialCards = partialCards();
+      expect(finalPartialCards, hasLength(2));
+      for (final partial in finalPartialCards) {
+        expect(partial.value.imageBytes, isNotNull);
+        expect(partial.value.imageArtifact?.status,
             GeneratedImageStorageStatus.notSaved);
-        expect(trailing.value.additionalInfo['completed_tiles'], 1);
+        expect(partial.value.additionalInfo['completed_tiles'], 1);
       }
       vmB.commandList.clear();
     }

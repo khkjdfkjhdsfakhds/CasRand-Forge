@@ -2943,7 +2943,8 @@ void main() {
         final prefs = HiveAgentControlPreferences(box);
         final sessionRoot =
             await Directory.systemTemp.createTemp('casrand-ac14-sessions-');
-        final sessionDir = Directory('${sessionRoot.path}/session-ac14-manual');
+        final sessionDir = Directory(
+            '${sessionRoot.path}${Platform.pathSeparator}session-ac14-manual');
         final outputDir =
             await Directory.systemTemp.createTemp('casrand-ac14-output-');
         addTearDown(() async {
@@ -3071,8 +3072,8 @@ void main() {
 
         final sessionRoot =
             await Directory.systemTemp.createTemp('casrand-e2e-sessions-');
-        final sessionDir =
-            Directory('${sessionRoot.path}/session-should-not-exist');
+        final sessionDir = Directory(
+            '${sessionRoot.path}${Platform.pathSeparator}session-should-not-exist');
         final outputDir =
             await Directory.systemTemp.createTemp('casrand-e2e-output-');
         addTearDown(() async {
@@ -4614,7 +4615,8 @@ void main() {
           await Directory.systemTemp.createTemp('casrand-h04-test-');
       final sessionRoot =
           await Directory.systemTemp.createTemp('casrand-h04-sessions-');
-      final sessionDir = Directory('${sessionRoot.path}/session-h04');
+      final sessionDir =
+          Directory('${sessionRoot.path}${Platform.pathSeparator}session-h04');
       final outputDir =
           await Directory.systemTemp.createTemp('casrand-h04-output-');
       addTearDown(() async {

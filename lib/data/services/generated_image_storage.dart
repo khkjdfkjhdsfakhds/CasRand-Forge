@@ -693,8 +693,10 @@ class GeneratedImageStorageService implements GeneratedImageStorage {
 
   bool _shouldScanSessionRoot(Directory root, Directory current) {
     if (_sessionRootDirectoryProvider != null) return true;
-    final rootName = root.path.split(Platform.pathSeparator).last;
-    final sessionName = current.path.split(Platform.pathSeparator).last;
+    final rootName =
+        _normalizePath(root.path).split(Platform.pathSeparator).last;
+    final sessionName =
+        _normalizePath(current.path).split(Platform.pathSeparator).last;
     return rootName == 'casrand-forge-generated-image-sessions' &&
         sessionName.startsWith('session-');
   }
@@ -1057,7 +1059,7 @@ class GeneratedImageStorageService implements GeneratedImageStorage {
   }
 
   static String _normalizePath(String path) {
-    var normalized = path;
+    var normalized = Platform.isWindows ? path.replaceAll('/', '\\') : path;
     while (normalized.length > 1 &&
         (normalized.endsWith('/') || normalized.endsWith('\\'))) {
       normalized = normalized.substring(0, normalized.length - 1);
