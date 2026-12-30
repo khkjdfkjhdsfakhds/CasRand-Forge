@@ -765,10 +765,13 @@
     "n_samples_warning_finite": "预计共生成 {count} × {n} = {total} 张图片。",
     "n_samples_warning_split_inpaint_finite": "当前启用了拆分局部重绘，每个图块请求固定为 1 张，最终共合成输出 {count} 张完整结果（原方案设置 n_samples={n} 已保留，恢复非拆分模式时继续生效）。",
     "n_samples_warning_split_inpaint_unlimited": "当前启用了拆分局部重绘，每个图块请求固定为 1 张，每次任务合成输出 1 张完整结果直至手动停止（原方案设置 n_samples={n} 已保留）。",
+    "n_samples_warning_inpaint_split_pending_finite": "正在确认当前局部重绘是否触发拆块：若不拆块预计共 {count} × {n} = {total} 张；若触发拆块则每块固定按 1 张请求并合成为 {count} 张完整结果。",
+    "n_samples_warning_inpaint_split_pending_unlimited": "正在确认当前局部重绘是否触发拆块：若不拆块每次生成 {n} 张；若触发拆块则每块固定按 1 张请求并合成为 1 张完整结果直至停止。",
     "n_samples_warning_inpaint_split_note": "若当前局部重绘触发多图块拆分，请求会固定按每次 1 张执行并在完成后合成为单张图片，不会按 n_samples 成倍出图。",
     "n_samples_warning_unlimited": "当前为持续生成模式，每次请求生成 {n} 张图片直至手动停止。",
     "n_samples_warning_oversized": "当前“跑完全部组合”的组合总数已超过任务计数器上限，无法开始生成；请减少组合数或关闭“跑完全部组合”。",
     "n_samples_warning_cost_note": "满足 Opus 免费条件时，每次请求最多仅免除第 1 张的基础生成费用，其余图片及适用的附加项目仍会消耗 Anlas。较大分辨率可能受服务端限制而下调单次上限。",
     "n_samples_restored_single_title": "已恢复单张生成（每次请求 1 张）",
-    "n_samples_restored_single_note": "每次请求是否免费，仍取决于订阅状态、模型、剩余 Opus 额度、尺寸、步数和附加功能。"
+    "n_samples_restored_single_note": "每次请求是否免费，仍取决于订阅状态、模型、剩余 Opus 额度、尺寸、步数和附加功能。",
+    "i2i_split_prepare_failed": "开始生成前准备局部重绘拆块方案失败。"
 }

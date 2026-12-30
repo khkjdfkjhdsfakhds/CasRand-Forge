@@ -52,11 +52,14 @@ class _FakeGenerationPort implements AgentGenerationPort {
   bool stopping = false;
   bool busy = false;
   bool refuseStart = false;
+  bool splitInpaintPending = false;
+  Future<void> Function()? onPrepareForStart;
   int completed = 0;
   int startCalls = 0;
   bool? lastSaveToLocalOutput;
   bool memoryCapacity = false;
   int? producedCardCount;
+  int? effectiveSamples;
   int mutationDepth = 0;
   final List<AgentResultView> views = [];
   final ChangeNotifier _notifier = ChangeNotifier();
@@ -81,13 +84,20 @@ class _FakeGenerationPort implements AgentGenerationPort {
   int? get currentRunProducedCardCount => producedCardCount;
 
   @override
-  int? get effectiveNSamples => null;
+  int? get effectiveNSamples => effectiveSamples;
 
   @override
   bool get isSplitInpaintActive => false;
 
   @override
-  Future<void> prepareForStart() async {}
+  bool get isSplitInpaintPending => splitInpaintPending;
+
+  @override
+  Future<void> prepareForStart() async {
+    if (onPrepareForStart != null) {
+      await onPrepareForStart!();
+    }
+  }
 
   @override
   Listenable? get statusListenable => _notifier;
@@ -4658,6 +4668,217 @@ void main() {
       expect(started['n_samples'], 3);
       expect(started['effective_n_samples'], 3);
       expect(started['expected_image_count'], 6);
+    });
+
+    test(
+        'HIGH-01 & LOW-01: waiter-protected run survives >8 subsequent runs without mixing results, and value-ID map prunes evicted cards',
+        () async {
+      await GetIt.I.reset();
+      addTearDown(GetIt.I.reset);
+      final directory =
+          await Directory.systemTemp.createTemp('casrand-agent-high01-');
+      addTearDown(() async {
+        await Hive.close();
+        if (await directory.exists()) await directory.delete(recursive: true);
+      });
+      Hive.init(directory.path);
+      final box = await Hive.openBox<dynamic>('savedBox');
+      final store = ConfigService();
+      final config = PayloadConfig.fromJson(
+        await store.loadSavedConfigFromBox(box),
+      );
+      config.settings
+        ..debugApiEnabled = true
+        ..updatePrimaryApiKey('pst-test');
+
+      final port = _FakeGenerationPort();
+      final service = AgentControlService(
+        payloadConfig: () => config,
+        configService: () => store,
+        generation: () => port,
+        pollInterval: const Duration(milliseconds: 50),
+      );
+      addTearDown(service.dispose);
+
+      // Start Run 1 with wait=true and let it finish inside the 50ms poll gap.
+      port.onStart = () {
+        port.views.add(_FakeGenerationPort.resultCard('run-1-only'));
+      };
+      final run1Future = service.call('start_generation', {
+        'count': 1,
+        'wait': true,
+        'timeout_sec': 10,
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      port.active = false;
+      port._notifier.notifyListeners();
+
+      // While Run 1's _waitUntilIdle waiter is still asleep, complete 10 more runs (2..11).
+      for (var i = 2; i <= 11; i++) {
+        port.onStart = () {
+          port.views.add(_FakeGenerationPort.resultCard('run-$i'));
+        };
+        final r = (await service.call('start_generation', {
+          'count': 1,
+          'wait': false,
+        }))
+            .data as Map;
+        expect(r['started'], isTrue);
+        port.active = false;
+        port._notifier.notifyListeners();
+      }
+
+      // Run 1 MUST return ONLY its own card (not pruned by the 8-run history cap).
+      final run1 = (await run1Future).data as Map;
+      expect(run1['retained_count'], 1);
+      final run1Results = run1['results'] as List;
+      expect(run1Results, hasLength(1));
+      expect((run1Results.single as Map)['title'], 'run-1-only.png');
+
+      // Evict older cards from page -> _valueResultIds prunes after runs age out.
+      final countBeforePrune = service.debugValueResultIdCount;
+      expect(countBeforePrune, 11);
+      port.views.removeRange(0, 3);
+      for (var i = 12; i <= 20; i++) {
+        port.onStart = () {
+          port.views.add(_FakeGenerationPort.resultCard('run-$i'));
+        };
+        await service.call('start_generation', {'count': 1, 'wait': false});
+        port.active = false;
+        port._notifier.notifyListeners();
+      }
+      // Runs 1..10 have aged out of 8-run retention; evicted cards run-1-only..run-3 are pruned.
+      expect(service.debugValueResultIdCount, lessThan(20));
+    });
+
+    test(
+        'HIGH-04, MEDIUM-01 & MEDIUM-04: rejects conflicting all-combinations count, handles Director/pending split status, and cancels pending start on stop_generation',
+        () async {
+      await GetIt.I.reset();
+      addTearDown(GetIt.I.reset);
+      final directory =
+          await Directory.systemTemp.createTemp('casrand-agent-high04-m01-');
+      addTearDown(() async {
+        await Hive.close();
+        if (await directory.exists()) await directory.delete(recursive: true);
+      });
+      Hive.init(directory.path);
+      final box = await Hive.openBox<dynamic>('savedBox');
+      final store = ConfigService();
+      final config = PayloadConfig.fromJson(
+        await store.loadSavedConfigFromBox(box),
+      );
+      config.settings
+        ..debugApiEnabled = true
+        ..updatePrimaryApiKey('pst-test');
+      config.rootPromptConfig = PromptConfig(
+        type: 'config',
+        selectionMethod: 'all',
+        shuffled: false,
+        strs: [],
+        prompts: [
+          PromptConfig(
+            selectionMethod: 'single_sequential',
+            shuffled: false,
+            strs: List.generate(10, (i) => 'tag-$i'),
+            prompts: [],
+          ),
+        ],
+      );
+      config.paramConfig.nSamples = 4;
+      config.generationCount = 2;
+      config.lockToAllCombinations = true;
+      expect(config.totalCombinationTaskCount, 10);
+
+      final port = _FakeGenerationPort();
+      final service = AgentControlService(
+        payloadConfig: () => config,
+        configService: () => store,
+        generation: () => port,
+        pollInterval: const Duration(milliseconds: 5),
+      );
+      addTearDown(service.dispose);
+
+      // 1. Conflicting count=1 rejected with 409 all_combinations_conflict BEFORE starting.
+      await expectLater(
+        () => service.call('start_generation', {'count': 1}),
+        throwsA(isA<AgentControlException>()
+            .having((e) => e.code, 'code', 'all_combinations_conflict')
+            .having((e) => e.status, 'status', 409)
+            .having((e) => e.message, 'message', contains('40'))),
+      );
+      expect(port.startCalls, 0);
+
+      // Director Tools overrides lock_to_all_combinations -> get_status matches VM!
+      config.activateBatchTool(BatchToolSnapshot.director(
+        payload: const {
+          'req_type': 'lineart',
+          'image': 'src',
+          'width': 1024,
+          'height': 1024,
+        },
+        label: 'Line Art',
+        outputWidth: 1024,
+        outputHeight: 1024,
+      ));
+      config.generationCount = 2;
+      port.effectiveSamples = 1;
+      final directorStatus = (await service.call('get_status', {})).data as Map;
+      expect(directorStatus['lock_to_all_combinations'], isFalse);
+      expect(directorStatus['expected_image_count'], 2);
+      config.deactivateBatchTool();
+
+      // Pending split-inpaint check returns null effective/expected image counts.
+      port.effectiveSamples = 4;
+      port.splitInpaintPending = true;
+      final pendingStatus = (await service.call('get_status', {})).data as Map;
+      expect(pendingStatus['split_inpaint_pending'], isTrue);
+      expect(pendingStatus['effective_n_samples'], isNull);
+      expect(pendingStatus['expected_image_count'], isNull);
+      port.splitInpaintPending = false;
+      config.lockToAllCombinations = false;
+
+      // 2. prepareForStart error fails cleanly with 409 start_failed and 0 starts.
+      port.onPrepareForStart = () async {
+        throw StateError('simulated split prep failure');
+      };
+      await expectLater(
+        () => service.call('start_generation', {'count': 1}),
+        throwsA(isA<AgentControlException>()
+            .having((e) => e.code, 'code', 'start_failed')
+            .having((e) => e.status, 'status', 409)),
+      );
+      expect(port.startCalls, 0);
+
+      // 3. stop_generation during _starting await cancels pending start before _port.start().
+      final prepGate = Completer<void>();
+      final prepEntered = Completer<void>();
+      port.onPrepareForStart = () async {
+        prepEntered.complete();
+        await prepGate.future;
+      };
+      final pendingStart = service.call('start_generation', {'count': 1});
+      final pendingExpectation = expectLater(
+        pendingStart,
+        throwsA(isA<AgentControlException>()
+            .having((e) => e.code, 'code', 'start_cancelled')
+            .having((e) => e.status, 'status', 409)),
+      );
+      await prepEntered.future;
+
+      final midStatus = (await service.call('get_status', {})).data as Map;
+      expect(midStatus['starting'], isTrue);
+      expect(midStatus['busy'], isTrue);
+
+      final stopFuture = service.call('stop_generation', {'wait': true});
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      prepGate.complete();
+
+      final stopResult = (await stopFuture).data as Map;
+      expect(stopResult['was_generating'], isTrue);
+      expect(stopResult['cancelled_pending_start'], isTrue);
+      await pendingExpectation;
+      expect(port.startCalls, 0);
     });
   });
 

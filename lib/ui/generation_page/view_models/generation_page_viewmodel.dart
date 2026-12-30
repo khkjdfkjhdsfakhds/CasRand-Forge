@@ -598,6 +598,7 @@ class GenerationPageViewmodel extends ChangeNotifier {
       _isSendingToolToBatch ||
       _isPreparingEnhance ||
       _isPreparingDirector ||
+      _isPreparingStart ||
       (!commandStatus.isGenerationActive.value &&
           (currentCommand?.isExecuting.value ?? false));
 
@@ -692,9 +693,14 @@ class GenerationPageViewmodel extends ChangeNotifier {
   int _savingNSamplesCount = 0;
   bool _isDraggingNSamples = false;
   Object? _dragStartTarget;
+  int _dragSessionSeq = 0;
+  int? _activeDragSessionId;
+  bool _isPreparingStart = false;
+  String? _lastStartPreparationError;
 
   bool get isSavingNSamples => _savingNSamplesCount > 0;
   bool get isDraggingNSamples => _isDraggingNSamples;
+  String? get lastStartPreparationError => _lastStartPreparationError;
 
   bool get lastRunMemoryCapacityReached => _currentRunMemoryCapacityReached;
   int get lastRunProducedCardCount => _currentRunProducedCardCount;
@@ -763,37 +769,98 @@ class GenerationPageViewmodel extends ChangeNotifier {
   int _costPreviewI2iHeight = -1;
   bool _costPreviewI2iTransparent = false;
 
-  bool _isOpusUsageConfirmedAvailable(SubscriptionInfo? snapshot) {
+  bool _isDisplaySubscriptionToken(String token) {
+    final tokens = payloadConfig.settings.effectiveApiTokens;
+    if (tokens.isEmpty) return true;
+    return tokens.first.token == token;
+  }
+
+  bool _isOpusUsageConfirmedAvailable(
+    SubscriptionInfo? snapshot, {
+    String? token,
+  }) {
     if (snapshot != null) {
       return snapshot.usage != null && !snapshot.usage!.isNegative;
     }
-    return payloadConfig.settings.opusUsageAvailable == true;
+    if (token == null || _isDisplaySubscriptionToken(token)) {
+      return payloadConfig.settings.opusUsageAvailable == true;
+    }
+    return false;
   }
 
-  Future<void> ensureI2iCostEstimateReady() async {
-    if (!isI2iInpaintPendingSplitResolution) return;
-    final i2i = payloadConfig.i2iConfig;
-    final paramConfig = payloadConfig.paramConfig;
-    final target = i2i.requestSize;
-    final transparent = _usesTransparentI2iBackground(paramConfig, i2i);
-    try {
-      final batch = await _prepareI2iBatch(
-        config: i2i,
-        targetWidth: target.width,
-        targetHeight: target.height,
-        transparentBackground: transparent,
-      );
-      if (batch != null) {
-        _recordCostPreviewI2iBatch(
-          i2i: i2i,
-          revision: i2i.planRevision,
-          width: target.width,
-          height: target.height,
-          transparent: transparent,
-          batch: batch,
+  @visibleForTesting
+  void seedSubscriptionSnapshotForTesting(
+    String token,
+    SubscriptionInfo info, {
+    DateTime? fetchedAt,
+  }) {
+    _subscriptionSnapshots[token] = info;
+    _subscriptionSnapshotTimes[token] = fetchedAt ?? DateTime.now();
+    _costEstimateKey = null;
+  }
+
+  Future<bool> ensureI2iCostEstimateReady() async {
+    _lastStartPreparationError = null;
+    for (var attempt = 0;
+        attempt < 3 && isI2iInpaintPendingSplitResolution;
+        attempt++) {
+      final startTarget = captureNSamplesTarget();
+      final startConfig = payloadConfig;
+      final i2i = startConfig.i2iConfig;
+      final paramConfig = startConfig.paramConfig;
+      final startRevision = i2i.planRevision;
+      final target = i2i.requestSize;
+      final transparent = _usesTransparentI2iBackground(paramConfig, i2i);
+      final I2iRequestBatch? batch;
+      try {
+        batch = await _prepareI2iBatch(
+          config: i2i,
+          targetWidth: target.width,
+          targetHeight: target.height,
+          transparentBackground: transparent,
         );
+      } catch (error) {
+        _lastStartPreparationError = error.toString();
+        return false;
       }
-    } catch (_) {}
+      if (_disposed) return false;
+      if (!identical(payloadConfig, startConfig) ||
+          !identical(payloadConfig.i2iConfig, i2i) ||
+          captureNSamplesTarget() != startTarget) {
+        _lastStartPreparationError =
+            'Configuration changed while preparing split-inpaint tiles.';
+        return false;
+      }
+      final currentTransparent =
+          _usesTransparentI2iBackground(payloadConfig.paramConfig, i2i);
+      if (i2i.planRevision != startRevision ||
+          i2i.requestSize != target ||
+          currentTransparent != transparent) {
+        continue;
+      }
+      if (batch == null) {
+        _lastStartPreparationError =
+            'Img2Img inpaint request plan could not be prepared.';
+        return false;
+      }
+      _recordCostPreviewI2iBatch(
+        i2i: i2i,
+        revision: startRevision,
+        width: target.width,
+        height: target.height,
+        transparent: transparent,
+        batch: batch,
+      );
+      _costEstimateKey = null;
+      refreshCostEstimate();
+      return true;
+    }
+    if (isI2iInpaintPendingSplitResolution) {
+      _lastStartPreparationError ??=
+          'Img2Img inpaint plan kept changing before preparation finished.';
+      return false;
+    }
+    return true;
   }
 
   void _recordCostPreviewI2iBatch({
@@ -961,7 +1028,10 @@ class GenerationPageViewmodel extends ChangeNotifier {
     final snapshot = primaryToken == null
         ? null
         : _freshSubscriptionSnapshot(primaryToken.token);
-    final opusUsageAvailable = _isOpusUsageConfirmedAvailable(snapshot);
+    final opusUsageAvailable = _isOpusUsageConfirmedAvailable(
+      snapshot,
+      token: primaryToken?.token,
+    );
     final sm = _smActive && paramConfig.sm;
     final smDyn = _smActive && paramConfig.smDyn;
     final referenceUsage = payloadConfig.activeReferenceUsage;
@@ -1228,10 +1298,7 @@ class GenerationPageViewmodel extends ChangeNotifier {
   int get generationIntervalSec => payloadConfig.generationIntervalSec;
 
   bool get lockToAllCombinations =>
-      payloadConfig.promptMode == PromptMode.random &&
-      payloadConfig.lockToAllCombinations &&
-      (activeBatchTool == null ||
-          activeBatchTool!.kind == BatchToolKind.enhance);
+      payloadConfig.isEffectiveLockToAllCombinations;
 
   int get totalCombinations => payloadConfig.totalCombinations;
   BigInt get totalCombinationCycle => payloadConfig.totalCombinationCycle;
@@ -1291,23 +1358,27 @@ class GenerationPageViewmodel extends ChangeNotifier {
     );
   }
 
-  void beginNSamplesDrag() {
-    if (!canEditNSamples) return;
+  int? beginNSamplesDrag() {
+    if (!canEditNSamples) return null;
     final startConfig = payloadConfig;
     final startParamConfig = startConfig.paramConfig;
     _uncommittedNSamplesOrigin[startParamConfig] ??= startParamConfig.nSamples;
     _dragStartTarget = captureNSamplesTarget();
+    final sessionId = ++_dragSessionSeq;
+    _activeDragSessionId = sessionId;
     if (!_isDraggingNSamples) {
       _isDraggingNSamples = true;
       notifyListeners();
     }
+    return sessionId;
   }
 
   void cancelNSamplesDrag({bool notify = true}) {
-    if (!_isDraggingNSamples) return;
+    if (!_isDraggingNSamples && _activeDragSessionId == null) return;
     final startTarget = _dragStartTarget;
     _isDraggingNSamples = false;
     _dragStartTarget = null;
+    _activeDragSessionId = null;
     if (startTarget is _NSamplesTargetSnapshot) {
       final startParamConfig = startTarget.paramConfig;
       final origin = _uncommittedNSamplesOrigin[startParamConfig];
@@ -1346,12 +1417,41 @@ class GenerationPageViewmodel extends ChangeNotifier {
     }
   }
 
+  bool updateNSamplesDrag(int sessionId, int value) {
+    if (_disposed ||
+        !_isDraggingNSamples ||
+        _activeDragSessionId != sessionId ||
+        _dragStartTarget == null) {
+      return false;
+    }
+    if (captureNSamplesTarget() != _dragStartTarget || !canEditNSamples) {
+      cancelNSamplesDrag();
+      return false;
+    }
+    final startConfig = payloadConfig;
+    final startParamConfig = startConfig.paramConfig;
+    final clamped =
+        value.clamp(ParamConfig.minNSamples, ParamConfig.maxNSamples);
+    _nSamplesRevisionByConfig[startParamConfig] =
+        (_nSamplesRevisionByConfig[startParamConfig] ?? 0) + 1;
+    startParamConfig.nSamples = clamped;
+    _costEstimateKey = null;
+    refreshCostEstimate();
+    startConfig.notifyExternalChange();
+    notifyListeners();
+    return true;
+  }
+
   Future<bool> commitNSamplesDrag(
     int value, {
+    int? dragSessionId,
     VoidCallback? onSaveError,
   }) async {
     if (!_isDraggingNSamples) {
-      return setNSamples(value, save: true, onSaveError: onSaveError);
+      return false;
+    }
+    if (dragSessionId != null && _activeDragSessionId != dragSessionId) {
+      return false;
     }
     final dragTarget = _dragStartTarget;
     final busyOrBlocked =
@@ -1362,6 +1462,7 @@ class GenerationPageViewmodel extends ChangeNotifier {
     if (busyOrBlocked || targetChanged) {
       _isDraggingNSamples = false;
       _dragStartTarget = null;
+      _activeDragSessionId = null;
       if (dragTarget is _NSamplesTargetSnapshot) {
         final startParamConfig = dragTarget.paramConfig;
         final origin = _uncommittedNSamplesOrigin[startParamConfig];
@@ -1388,6 +1489,7 @@ class GenerationPageViewmodel extends ChangeNotifier {
     _savingNSamplesCount++;
     _isDraggingNSamples = false;
     _dragStartTarget = null;
+    _activeDragSessionId = null;
     try {
       final startConfig = payloadConfig;
       final startParamConfig = startConfig.paramConfig;
@@ -1571,10 +1673,41 @@ class GenerationPageViewmodel extends ChangeNotifier {
   }
 
   void addAndRunCommand(Command<void, InfoCardContent> command) {
-    if (_appendCardCommand(command)) {
-      notifyListeners();
+    if (!_appendCardCommand(command)) {
+      return;
     }
+    notifyListeners();
     command();
+  }
+
+  void _discardRejectedScheduledCommand({
+    required Command<void, InfoCardContent> command,
+    required GenerationLease? lease,
+    required int workerIndex,
+  }) {
+    commandStatus.removeProgress(command);
+    if (lease != null) {
+      final task = _logicalTasks[lease.taskNumber];
+      if (task != null && identical(task.cardCommand, command)) {
+        task.cardCommand = null;
+      }
+      _scheduler?.cancel(lease);
+      _trimMemoryRunBudgetOnAbort(
+        lease: lease,
+        schedulerContext: _scheduler,
+        logicalTask: task,
+      );
+    }
+    if (workerIndex == 0) {
+      if (identical(currentCommand, command)) currentCommand = null;
+    } else {
+      final state = _extraWorkers[workerIndex];
+      if (state != null && identical(state.command, command)) {
+        state.command = null;
+      }
+    }
+    if (!_disposed) notifyListeners();
+    _finishScheduledBatchIfNeeded();
   }
 
   void addLoremInfoCardContent() async {
@@ -2703,7 +2836,8 @@ class GenerationPageViewmodel extends ChangeNotifier {
       final tier = snapshot?.tier ?? payloadConfig.settings.subscriptionTier;
       final subscriptionActive =
           snapshot?.active ?? payloadConfig.settings.subscriptionActive;
-      final opusUsageAvailable = _isOpusUsageConfirmedAvailable(snapshot);
+      final opusUsageAvailable =
+          _isOpusUsageConfirmedAvailable(snapshot, token: token);
       final model = payloadResult.payload['model']?.toString() ?? '';
       final sm = parameters['sm'] == true;
       final smDyn = parameters['sm_dyn'] == true;
@@ -2779,7 +2913,8 @@ class GenerationPageViewmodel extends ChangeNotifier {
         final tier = snapshot?.tier ?? payloadConfig.settings.subscriptionTier;
         final active =
             snapshot?.active ?? payloadConfig.settings.subscriptionActive;
-        final opusAvailable = _isOpusUsageConfirmedAvailable(snapshot);
+        final opusAvailable =
+            _isOpusUsageConfirmedAvailable(snapshot, token: token);
         return estimateAnlasCost(
           width: size.width,
           height: size.height,
@@ -2809,7 +2944,8 @@ class GenerationPageViewmodel extends ChangeNotifier {
     final tier = snapshot?.tier ?? payloadConfig.settings.subscriptionTier;
     final active =
         snapshot?.active ?? payloadConfig.settings.subscriptionActive;
-    final opusAvailable = _isOpusUsageConfirmedAvailable(snapshot);
+    final opusAvailable =
+        _isOpusUsageConfirmedAvailable(snapshot, token: token);
     final sm = _smActive && paramConfig.sm;
     final smDyn = _smActive && paramConfig.smDyn;
     final capabilities = ImageImportCapabilities.forModel(paramConfig.model);
@@ -3746,6 +3882,13 @@ class GenerationPageViewmodel extends ChangeNotifier {
     currentCommand = command;
     if (addTaskCard) {
       addAndRunCommand(command);
+      if (!commandList.contains(command)) {
+        _discardRejectedScheduledCommand(
+          command: command,
+          lease: lease,
+          workerIndex: 0,
+        );
+      }
     } else {
       command();
     }
@@ -4014,6 +4157,7 @@ class GenerationPageViewmodel extends ChangeNotifier {
     if (_isSendingToolToBatch ||
         _isPreparingEnhance ||
         _isPreparingDirector ||
+        _isPreparingStart ||
         isDraggingNSamples ||
         isSavingNSamples) {
       return;
@@ -4024,6 +4168,59 @@ class GenerationPageViewmodel extends ChangeNotifier {
       return;
     }
     if (currentCommand != null && currentCommand!.isExecuting.value) return;
+    if (_needsPreStartSplitResolution(saveToLocalOutput: true)) {
+      _isPreparingStart = true;
+      final stopRevision = _stopRevision;
+      final startTarget = captureNSamplesTarget();
+      notifyListeners();
+      unawaited(_prepareAndRunSingleGeneration(
+        stopRevision: stopRevision,
+        startTarget: startTarget,
+      ));
+      return;
+    }
+    _runSingleGenerationNow();
+  }
+
+  Future<void> _prepareAndRunSingleGeneration({
+    required int stopRevision,
+    required Object startTarget,
+  }) async {
+    final ready = await ensureI2iCostEstimateReady();
+    _isPreparingStart = false;
+    if (!_disposed) notifyListeners();
+    if (_disposed ||
+        stopRevision != _stopRevision ||
+        captureNSamplesTarget() != startTarget ||
+        _isSendingToolToBatch ||
+        _isPreparingEnhance ||
+        _isPreparingDirector ||
+        isDraggingNSamples ||
+        isSavingNSamples ||
+        commandStatus.isGenerationActive.value ||
+        commandStatus.isStopping.value ||
+        commandStatus.isMutatingConfig.value ||
+        (currentCommand?.isExecuting.value ?? false)) {
+      return;
+    }
+    if (!ready) {
+      final errorContent = InfoCardContent(
+        title: 'Error occurred in generation process.',
+        info: _lastStartPreparationError ?? tr('i2i_split_prepare_failed'),
+        additionalInfo: const {},
+      );
+      final command = Command.createAsyncNoParam(
+        () async => errorContent,
+        initialValue: errorContent,
+      );
+      currentCommand = command;
+      addAndRunCommand(command);
+      return;
+    }
+    _runSingleGenerationNow();
+  }
+
+  void _runSingleGenerationNow() {
     final cycleCount =
         lockToAllCombinations ? payloadConfig.totalCombinationTaskCount : null;
     if (lockToAllCombinations && cycleCount == null) {
@@ -4229,6 +4426,13 @@ class GenerationPageViewmodel extends ChangeNotifier {
     state.command = command;
     if (addTaskCard) {
       addAndRunCommand(command);
+      if (!commandList.contains(command)) {
+        _discardRejectedScheduledCommand(
+          command: command,
+          lease: lease,
+          workerIndex: workerIndex,
+        );
+      }
     } else {
       command();
     }
@@ -4315,10 +4519,25 @@ class GenerationPageViewmodel extends ChangeNotifier {
     }
   }
 
+  bool _needsPreStartSplitResolution({required bool saveToLocalOutput}) {
+    if (!isI2iInpaintPendingSplitResolution) return false;
+    if (!saveToLocalOutput && payloadConfig.paramConfig.nSamples > 1) {
+      return true;
+    }
+    if (!payloadConfig.settings.debugApiEnabled) {
+      final tokens = payloadConfig.settings.effectiveApiTokens;
+      if (tokens.any((entry) => !entry.allowFree || !entry.allowPoints)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   void startGeneration({bool saveToLocalOutput = true}) {
     if (_isSendingToolToBatch ||
         _isPreparingEnhance ||
         _isPreparingDirector ||
+        _isPreparingStart ||
         isDraggingNSamples ||
         isSavingNSamples) {
       return;
@@ -4329,6 +4548,61 @@ class GenerationPageViewmodel extends ChangeNotifier {
         (currentCommand?.isExecuting.value ?? false)) {
       return;
     }
+    if (_needsPreStartSplitResolution(saveToLocalOutput: saveToLocalOutput)) {
+      _isPreparingStart = true;
+      final stopRevision = _stopRevision;
+      final startTarget = captureNSamplesTarget();
+      notifyListeners();
+      unawaited(_prepareAndStartGeneration(
+        saveToLocalOutput: saveToLocalOutput,
+        stopRevision: stopRevision,
+        startTarget: startTarget,
+      ));
+      return;
+    }
+    _startGenerationNow(saveToLocalOutput: saveToLocalOutput);
+  }
+
+  Future<void> _prepareAndStartGeneration({
+    required bool saveToLocalOutput,
+    required int stopRevision,
+    required Object startTarget,
+  }) async {
+    final ready = await ensureI2iCostEstimateReady();
+    _isPreparingStart = false;
+    if (!_disposed) notifyListeners();
+    if (_disposed ||
+        stopRevision != _stopRevision ||
+        captureNSamplesTarget() != startTarget ||
+        _isSendingToolToBatch ||
+        _isPreparingEnhance ||
+        _isPreparingDirector ||
+        isDraggingNSamples ||
+        isSavingNSamples ||
+        commandStatus.isGenerationActive.value ||
+        commandStatus.isStopping.value ||
+        commandStatus.isMutatingConfig.value ||
+        (currentCommand?.isExecuting.value ?? false)) {
+      return;
+    }
+    if (!ready) {
+      final errorContent = InfoCardContent(
+        title: 'Error occurred in generation process.',
+        info: _lastStartPreparationError ?? tr('i2i_split_prepare_failed'),
+        additionalInfo: const {},
+      );
+      final command = Command.createAsyncNoParam(
+        () async => errorContent,
+        initialValue: errorContent,
+      );
+      currentCommand = command;
+      addAndRunCommand(command);
+      return;
+    }
+    _startGenerationNow(saveToLocalOutput: saveToLocalOutput);
+  }
+
+  void _startGenerationNow({bool saveToLocalOutput = true}) {
     final cycleCount =
         lockToAllCombinations ? payloadConfig.totalCombinationTaskCount : null;
     if (lockToAllCombinations && cycleCount == null) {
@@ -4481,6 +4755,14 @@ class GenerationPageViewmodel extends ChangeNotifier {
   }
 
   void stopGeneration() {
+    if (_isPreparingStart &&
+        !commandStatus.isGenerationActive.value &&
+        _scheduler == null) {
+      _stopRevision++;
+      _isPreparingStart = false;
+      notifyListeners();
+      return;
+    }
     final scheduler = _scheduler;
     if (!commandStatus.isStopping.value) {
       _stopRevision++;

@@ -1,6 +1,7 @@
 import 'package:nai_casrand/data/models/batch_tool_snapshot.dart';
 import 'package:nai_casrand/data/services/config_service.dart';
 import 'package:nai_casrand/data/use_cases/prepare_i2i_request_use_case.dart';
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 
@@ -2301,24 +2302,37 @@ void main() {
       );
       config.setI2iEnabled(true);
 
+      final splitCompleter = Completer<I2iRequestBatch?>();
       final vm = GenerationPageViewmodel(
         prepareI2iBatch: ({
           required config,
           required targetWidth,
           required targetHeight,
           required transparentBackground,
-        }) async =>
-            splitBatch,
+        }) =>
+            splitCompleter.future,
       );
       addTearDown(vm.dispose);
 
-      // M-04: shows composite count (5), NOT 5 × 4 = 20
-      await vm.ensureI2iCostEstimateReady();
+      // M-04: pending split-inpaint check shows honest uncertainty instead of definitive multiplication
+      config.paramConfig.nSamples = 4;
+      config.notifyExternalChange();
       await tester.pumpWidget(
         localizedWithConfig(
           home: Scaffold(body: GenerationSettingsView(viewmodel: vm)),
         ),
       );
+      await tester.pump();
+      expect(
+        find.textContaining(
+            'Checking whether this Inpaint mask splits into tiles'),
+        findsOneWidget,
+      );
+      expect(find.text('Generates 5 × 4 = 20 images total.'), findsNothing);
+
+      // M-04: once resolved, shows composite count (5), NOT 5 × 4 = 20
+      splitCompleter.complete(splitBatch);
+      await vm.ensureI2iCostEstimateReady();
       await tester.pumpAndSettle();
       expect(
         find.textContaining('produces 5 composite image(s) total'),
@@ -2326,18 +2340,37 @@ void main() {
       );
       expect(find.textContaining('5 × 4 = 20'), findsNothing);
 
-      // M-06: scroll settings slightly down so n_samples sits near bottom, then commit -> keeps card visible in scrollRect
+      // M-06: position edit button near lower portion of viewport (using Generation count + Slider)
+      // WITHOUT calling ensureVisible beforehand -> commit increases scroll offset so notice bottom stays visible
       config.setI2iEnabled(false);
       config.paramConfig.nSamples = 1;
       config.notifyExternalChange();
       await tester.pumpAndSettle();
       await tester.drag(
-          find.byType(SingleChildScrollView), const Offset(0, -140));
+          find.byType(SingleChildScrollView), const Offset(0, -10));
       await tester.pumpAndSettle();
-      await openInputDialog(tester);
+      final editBtnFinder = find.descendant(
+        of: find.byKey(const Key('generation-settings-n-samples')),
+        matching: find.byIcon(Icons.edit_outlined),
+      );
+      final initialScrollRect =
+          tester.getRect(find.byType(SingleChildScrollView));
+      final initialBtnRect = tester.getRect(editBtnFinder);
+      expect(initialBtnRect.bottom, greaterThan(initialScrollRect.top));
+      expect(
+          initialBtnRect.bottom, lessThanOrEqualTo(initialScrollRect.bottom));
+      final scrollPosBefore = Scrollable.of(
+        tester.element(find.byKey(const Key('generation-settings-n-samples'))),
+      ).position.pixels;
+      await tester.tap(editBtnFinder);
+      await tester.pumpAndSettle();
       await tester.enterText(find.byKey(const Key('n-samples-input')), '4');
       await tester.tap(find.text('Confirm').last);
       await tester.pumpAndSettle();
+      final scrollPosAfter = Scrollable.of(
+        tester.element(find.byKey(const Key('generation-settings-n-samples'))),
+      ).position.pixels;
+      expect(scrollPosAfter, greaterThan(scrollPosBefore));
       final scrollRect = tester.getRect(find.byType(SingleChildScrollView));
       final noticeRect = tester.getRect(
           find.byKey(const Key('generation-settings-n-samples-notice')));
@@ -2362,6 +2395,85 @@ void main() {
       await tester.pump();
       expect(vm.isDraggingNSamples, isFalse);
       expect(vm.nSamples, 4);
+    });
+
+    testWidgets(
+        'HIGH-02: mid-drag config switch and VM replacement cancel stale gesture so moving/releasing pointer never mutates or saves new target',
+        (tester) async {
+      await tester.binding.setSurfaceSize(const Size(600, 600));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final store = _TestRecordingSaveConfigService()..currentUuid = 'uuid-a';
+      GetIt.I.registerSingleton<ConfigService>(store);
+      final config = GetIt.I<PayloadConfig>();
+      config.paramConfig.nSamples = 2;
+      config.createPromptSchemeFromCurrent('B', activate: false);
+      config.selectPromptScheme(1);
+      config.paramConfig.nSamples = 1;
+      config.selectPromptScheme(0);
+      expect(config.paramConfig.nSamples, 2);
+
+      final vm = _NoNetworkGenerationPageViewmodel();
+      addTearDown(vm.dispose);
+      await tester.pumpWidget(
+        localizedWithConfig(
+          home: Scaffold(body: GenerationSettingsView(viewmodel: vm)),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final sliderFinder = find.descendant(
+        of: find.byKey(const Key('generation-settings-n-samples')),
+        matching: find.byType(Slider),
+      );
+      final sliderBox = tester.getRect(sliderFinder);
+      final gesture = await tester.startGesture(sliderBox.center);
+      await gesture.moveTo(Offset(sliderBox.right - 12, sliderBox.center.dy));
+      await tester.pump();
+      expect(vm.isDraggingNSamples, isTrue);
+      expect(config.paramConfig.nSamples, 8);
+
+      // Switch to scheme B mid-drag!
+      config.selectPromptScheme(1);
+      await tester.pump();
+      expect(vm.isDraggingNSamples, isFalse);
+      expect(config.promptSchemes[0].profile.paramConfig.nSamples, 2);
+      expect(config.paramConfig.nSamples, 1);
+
+      // Continue moving pointer AND lift finger -> scheme B MUST stay 1 and ZERO saves!
+      await gesture.moveTo(Offset(sliderBox.right - 20, sliderBox.center.dy));
+      await tester.pump();
+      await gesture.up();
+      await tester.pumpAndSettle();
+      expect(config.promptSchemes[0].profile.paramConfig.nSamples, 2);
+      expect(config.paramConfig.nSamples, 1);
+      expect(store.saves, isEmpty);
+      expect(vm.isDraggingNSamples, isFalse);
+      expect(vm.isSavingNSamples, isFalse);
+
+      // Also verify didUpdateWidget replacing VM mid-drag cancels oldVm drag cleanly.
+      final vm2 = _NoNetworkGenerationPageViewmodel();
+      addTearDown(vm2.dispose);
+      final drag2 = await tester.startGesture(sliderBox.center);
+      await drag2.moveTo(Offset(sliderBox.right - 12, sliderBox.center.dy));
+      await tester.pump();
+      expect(vm.isDraggingNSamples, isTrue);
+      await tester.pumpWidget(
+        localizedWithConfig(
+          home: Scaffold(body: GenerationSettingsView(viewmodel: vm2)),
+        ),
+      );
+      await tester.pump();
+      expect(vm.isDraggingNSamples, isFalse);
+      expect(config.paramConfig.nSamples, 1);
+      await drag2.moveTo(Offset(sliderBox.right - 20, sliderBox.center.dy));
+      await tester.pump();
+      await drag2.up();
+      await tester.pumpAndSettle();
+      expect(vm2.isDraggingNSamples, isFalse);
+      expect(vm2.isSavingNSamples, isFalse);
+      expect(config.paramConfig.nSamples, 1);
+      expect(store.saves, isEmpty);
     });
   });
 }

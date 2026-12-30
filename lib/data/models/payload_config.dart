@@ -380,6 +380,11 @@ class PayloadConfig extends ChangeNotifier {
   bool get lockToAllCombinations => promptMode == PromptMode.fixed
       ? false
       : activeProfile.lockToAllCombinations;
+  bool get isEffectiveLockToAllCombinations =>
+      promptMode == PromptMode.random &&
+      activeProfile.lockToAllCombinations &&
+      (activeBatchTool == null ||
+          activeBatchTool!.kind == BatchToolKind.enhance);
   set lockToAllCombinations(bool value) {
     final effective = promptMode == PromptMode.fixed ? false : value;
     activeProfile.lockToAllCombinations = effective;

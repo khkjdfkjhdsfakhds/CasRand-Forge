@@ -80,6 +80,7 @@ abstract class AgentGenerationPort {
   int? get currentRunProducedCardCount => null;
   int? get effectiveNSamples => null;
   bool get isSplitInpaintActive => false;
+  bool get isSplitInpaintPending => false;
   Future<void> prepareForStart() async {}
   void start({bool saveToLocalOutput = true});
   void stop();
@@ -121,7 +122,19 @@ class ViewmodelGenerationPort implements AgentGenerationPort {
   bool get isSplitInpaintActive => _viewmodel.isSplitInpaintActive;
 
   @override
-  Future<void> prepareForStart() => _viewmodel.ensureI2iCostEstimateReady();
+  bool get isSplitInpaintPending =>
+      _viewmodel.isI2iInpaintPendingSplitResolution;
+
+  @override
+  Future<void> prepareForStart() async {
+    final ready = await _viewmodel.ensureI2iCostEstimateReady();
+    if (!ready) {
+      throw StateError(
+        _viewmodel.lastStartPreparationError ??
+            'Failed to prepare img2img inpaint request plan.',
+      );
+    }
+  }
 
   Listenable? _statusListenable;
 

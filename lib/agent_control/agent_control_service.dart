@@ -281,15 +281,26 @@ class AgentControlService {
   int _nextResultId = 1;
   int _nextRunId = 1;
   final Map<int, _AgentRunState> _runStatesById = {};
+  final Map<int, int> _runWaiters = {};
   _AgentRunState? _activeRun;
   _AgentRunState? _lastCompletedRun;
   Listenable? _attachedStatusListenable;
   bool _starting = false;
+  int _startAttemptSeq = 0;
+  int? _activeStartAttempt;
+  bool _cancelActiveStart = false;
   int _mutatingConfigDepth = 0;
   Future<void> _mutationTail = Future<void>.value();
 
+  @visibleForTesting
+  int get debugValueResultIdCount => _valueResultIds.length;
+
   void dispose() {
     _detachPortListener();
+    _cancelActiveStart = true;
+    _runStatesById.clear();
+    _runWaiters.clear();
+    _valueResultIds.clear();
   }
 
   void _attachPortListener() {
@@ -1171,10 +1182,7 @@ class AgentControlService {
   // Results
 
   int _resultId(Object identity) {
-    if (identity is String ||
-        identity is num ||
-        identity is bool ||
-        identity is Record) {
+    if (identity is String || identity is num || identity is bool) {
       return _valueResultIds[identity] ??= _nextResultId++;
     }
     return _resultIds[identity] ??= _nextResultId++;
@@ -1230,16 +1238,41 @@ class AgentControlService {
         .toList();
   }
 
+  void _pruneValueResultIds() {
+    if (_valueResultIds.isEmpty) return;
+    final retained = <int>{};
+    for (final view in _port.results) {
+      final identity = view.identity;
+      if (identity is String || identity is num || identity is bool) {
+        final id = _valueResultIds[identity];
+        if (id != null) retained.add(id);
+      }
+    }
+    for (final run in _runStatesById.values) {
+      retained
+        ..addAll(run.baselineIds)
+        ..addAll(run.observedIds);
+      if (run.ownedIds != null) {
+        retained.addAll(run.ownedIds!);
+      }
+    }
+    _valueResultIds.removeWhere((_, id) => !retained.contains(id));
+  }
+
   void _pruneStoredRunStates() {
-    if (_runStatesById.length <= 8) return;
     final activeId = _activeRun?.runId;
     final completedId = _lastCompletedRun?.runId;
-    final sortedIds = _runStatesById.keys.toList()..sort();
-    for (final id in sortedIds) {
-      if (_runStatesById.length <= 8) break;
-      if (id == activeId || id == completedId) continue;
-      _runStatesById.remove(id);
+    if (_runStatesById.length > 8) {
+      final sortedIds = _runStatesById.keys.toList()..sort();
+      for (final id in sortedIds) {
+        if (_runStatesById.length <= 8) break;
+        if (id == activeId || id == completedId || (_runWaiters[id] ?? 0) > 0) {
+          continue;
+        }
+        _runStatesById.remove(id);
+      }
     }
+    _pruneValueResultIds();
   }
 
   _AgentRunState _recordRunTransition(
@@ -1354,6 +1387,17 @@ class AgentControlService {
     return view.isStorageSettling;
   }
 
+  _AgentRunState _frozenFallback(_AgentRunState state) {
+    if (state.isFrozen) return state;
+    return state.freeze(
+      ownedIds: const {},
+      totalProducedCards: 0,
+      completedCount: 0,
+      settling: false,
+      memoryCapacityReached: false,
+    );
+  }
+
   Future<_AgentRunState?> _waitUntilIdle(
     Duration timeout,
     int? runId,
@@ -1366,28 +1410,51 @@ class AgentControlService {
       }
       return null;
     }
-    var current = _syncRunById(runId) ?? _runStatesById[runId];
-    if (current == null) return null;
-    while (!current!.isFrozen && _generatorOccupied) {
-      if (DateTime.now().isAfter(deadline)) {
-        return _syncRunById(runId) ?? current;
+    _runWaiters[runId] = (_runWaiters[runId] ?? 0) + 1;
+    try {
+      var current = _syncRunById(runId) ?? _runStatesById[runId];
+      if (current == null) return null;
+      while (!current!.isFrozen && _generatorOccupied) {
+        if (DateTime.now().isAfter(deadline)) {
+          return _syncRunById(runId) ??
+              _runStatesById[runId] ??
+              _frozenFallback(current);
+        }
+        await Future<void>.delayed(_pollInterval);
+        final next = _syncRunById(runId) ?? _runStatesById[runId];
+        if (next == null) return _frozenFallback(current);
+        current = next;
       }
-      await Future<void>.delayed(_pollInterval);
-      current = _syncRunById(runId) ?? current;
-    }
-    current = _syncRunById(runId) ?? current;
-    // Let the run's result cards finish saving (e.g. JPG conversion) so the
-    // returned file paths are the final ones.
-    final settleDeadline = DateTime.now().add(const Duration(seconds: 30));
-    while (current!.settling || _runResults(current).any(_isResultSettling)) {
-      if (DateTime.now().isAfter(settleDeadline) ||
-          DateTime.now().isAfter(deadline)) {
-        return _syncRunById(runId) ?? current;
+      current = _syncRunById(runId) ??
+          _runStatesById[runId] ??
+          _frozenFallback(current);
+      // Let the run's result cards finish saving (e.g. JPG conversion) so the
+      // returned file paths are the final ones.
+      final settleDeadline = DateTime.now().add(const Duration(seconds: 30));
+      while (current!.settling || _runResults(current).any(_isResultSettling)) {
+        if (DateTime.now().isAfter(settleDeadline) ||
+            DateTime.now().isAfter(deadline)) {
+          return _syncRunById(runId) ??
+              _runStatesById[runId] ??
+              _frozenFallback(current);
+        }
+        await Future<void>.delayed(_pollInterval);
+        final next = _syncRunById(runId) ?? _runStatesById[runId];
+        if (next == null) return _frozenFallback(current);
+        current = next;
       }
-      await Future<void>.delayed(_pollInterval);
-      current = _syncRunById(runId) ?? current;
+      return _syncRunById(runId) ??
+          _runStatesById[runId] ??
+          _frozenFallback(current);
+    } finally {
+      final remaining = (_runWaiters[runId] ?? 0) - 1;
+      if (remaining <= 0) {
+        _runWaiters.remove(runId);
+      } else {
+        _runWaiters[runId] = remaining;
+      }
+      _pruneStoredRunStates();
     }
-    return _syncRunById(runId) ?? current;
   }
 
   Map<String, dynamic> _runSummary(
@@ -1578,11 +1645,18 @@ class AgentControlService {
     return matches.single;
   }
 
-  ({int nSamples, int effectiveNSamples, int? expectedImageCount})
+  ({int nSamples, int? effectiveNSamples, int? expectedImageCount})
       _effectiveImageExpectation(PayloadConfig config) {
     final configured = config.paramConfig.nSamples;
+    if (_port.isSplitInpaintPending && configured > 1) {
+      return (
+        nSamples: configured,
+        effectiveNSamples: null,
+        expectedImageCount: null,
+      );
+    }
     final effective = max(1, _port.effectiveNSamples ?? configured);
-    final int? taskCount = config.lockToAllCombinations
+    final int? taskCount = config.isEffectiveLockToAllCombinations
         ? config.totalCombinationTaskCount
         : (config.generationCount == 0 ? null : config.generationCount);
     int? expectedImages;
@@ -1615,14 +1689,16 @@ class AgentControlService {
     final results = _port.results;
     return AgentToolResult({
       'generating': _port.isActive,
+      'starting': _starting,
       'stopping': _port.isStopping,
-      'busy': _port.isBusy,
+      'busy': _port.isBusy || _starting,
+      'split_inpaint_pending': _port.isSplitInpaintPending,
       'completed_count': _port.completedCount,
       'generation_count': config.generationCount,
       'n_samples': imageExpectation.nSamples,
       'effective_n_samples': imageExpectation.effectiveNSamples,
       'expected_image_count': imageExpectation.expectedImageCount,
-      'lock_to_all_combinations': config.lockToAllCombinations,
+      'lock_to_all_combinations': config.isEffectiveLockToAllCombinations,
       if (combinations != null) 'total_combinations': combinations,
       'prompt_mode': config.promptMode.name,
       'using_imported_fixed': config.usingImportedFixedProfile,
@@ -2248,6 +2324,31 @@ class AgentControlService {
     }
   }
 
+  void _validateAllCombinationsCount(PayloadConfig config, int? count) {
+    if (!config.isEffectiveLockToAllCombinations) return;
+    final cycleCount = config.totalCombinationTaskCount;
+    if (cycleCount == null) {
+      throw const AgentControlException(
+        'start_failed',
+        'The prompt combination cycle is too large for "lock to all combinations".',
+        status: 409,
+      );
+    }
+    if (count != null && count != cycleCount) {
+      final imageExpectation = _effectiveImageExpectation(config);
+      throw AgentControlException(
+        'all_combinations_conflict',
+        'Cannot start with count=$count while lock_to_all_combinations is enabled '
+            '(combination cycle is $cycleCount task(s), '
+            'effective_n_samples=${imageExpectation.effectiveNSamples}, '
+            'expected_image_count=${imageExpectation.expectedImageCount}). '
+            'Pass count=$cycleCount, omit count, or disable '
+            'lock_to_all_combinations via update_config first.',
+        status: 409,
+      );
+    }
+  }
+
   Future<AgentToolResult> _startGeneration(Map<String, dynamic> args) async {
     final existingRun = _syncActiveRun();
     if (_generatorOccupied || _mutatingConfig || existingRun != null) {
@@ -2265,18 +2366,35 @@ class AgentControlService {
     // Not queued with the other edits: a waiting run must not block
     // stop_generation. [_starting] closes the gap until the port is active.
     _starting = true;
+    final attemptId = ++_startAttemptSeq;
+    _activeStartAttempt = attemptId;
+    _cancelActiveStart = false;
+    void checkNotCancelled() {
+      if (_cancelActiveStart || _activeStartAttempt != attemptId) {
+        throw const AgentControlException(
+          'start_cancelled',
+          'Generation start was cancelled by stop_generation before launching.',
+          status: 409,
+        );
+      }
+    }
+
     var saveOutputToLocal = false;
     late final _AgentRunState run;
     try {
       // Let earlier accepted edits finish before the run reads the config.
       await _mutationTail;
+      checkNotCancelled();
       _requirePortIdle();
       final liveBeforeCount = _config;
       _requireApiToken(liveBeforeCount);
+      _validateAllCombinationsCount(liveBeforeCount, count);
       if (count != null && count != liveBeforeCount.generationCount) {
         await _withConfigMutationLock(() async {
+          checkNotCancelled();
           _requirePortIdle();
           final startConfig = _config;
+          _validateAllCombinationsCount(startConfig, count);
           final startUuid = _store.currentUuid;
           final startSnapshot = jsonEncode(startConfig.toJson());
           final candidate = PayloadConfig.fromJson(startConfig.toJson())
@@ -2292,11 +2410,25 @@ class AgentControlService {
           );
         });
       }
-      await _port.prepareForStart();
+      checkNotCancelled();
+      try {
+        await _port.prepareForStart();
+      } on AgentControlException {
+        rethrow;
+      } catch (error) {
+        throw AgentControlException(
+          'start_failed',
+          error.toString(),
+          status: 409,
+        );
+      }
+      checkNotCancelled();
       final resolveSave = _resolveSaveOutputToLocal;
       saveOutputToLocal =
           resolveSave != null ? await resolveSave() : _saveOutputToLocal();
+      checkNotCancelled();
       _requirePortIdle();
+      _validateAllCombinationsCount(_config, count);
       if (_syncActiveRun() != null) {
         throw const AgentControlException(
           'generation_in_progress',
@@ -2323,6 +2455,10 @@ class AgentControlService {
       }
       rethrow;
     } finally {
+      if (_activeStartAttempt == attemptId) {
+        _activeStartAttempt = null;
+        _cancelActiveStart = false;
+      }
       _starting = false;
     }
     if (!_port.isActive) {
@@ -2373,24 +2509,41 @@ class AgentControlService {
 
   Future<AgentToolResult> _stopGeneration(Map<String, dynamic> args) async {
     final activeRun = _syncActiveRun();
+    final wasStarting = _starting;
     final wasActive = _port.isActive;
+    if (wasStarting) {
+      _cancelActiveStart = true;
+    }
     if (wasActive) {
       _port.stop();
+    }
+    if (wasActive || wasStarting) {
       _onActivity?.call('stop_generation');
     }
-    if (args['wait'] != false && wasActive) {
+    final waitRequested = args['wait'] != false;
+    if (waitRequested && wasStarting) {
+      final deadline = DateTime.now().add(const Duration(seconds: 30));
+      while (_starting && DateTime.now().isBefore(deadline)) {
+        await Future<void>.delayed(_pollInterval);
+      }
+    }
+    final liveActiveRun = _syncActiveRun() ?? activeRun;
+    final activeAfterStart = _port.isActive || liveActiveRun != null;
+    if (waitRequested && (wasActive || activeAfterStart)) {
       final settled = await _waitUntilIdle(
         const Duration(seconds: 120),
-        activeRun?.runId,
+        liveActiveRun?.runId,
       );
       return AgentToolResult({
-        'was_generating': wasActive,
+        'was_generating': wasActive || wasStarting,
+        if (wasStarting && !wasActive) 'cancelled_pending_start': true,
         ..._runSummary(settled ?? _lastCompletedRun),
       });
     }
     return AgentToolResult({
-      'was_generating': wasActive,
-      ..._runSummary(_syncRunById(activeRun?.runId) ?? _lastCompletedRun),
+      'was_generating': wasActive || wasStarting,
+      if (wasStarting && !wasActive) 'cancelled_pending_start': true,
+      ..._runSummary(_syncRunById(liveActiveRun?.runId) ?? _lastCompletedRun),
     });
   }
 
@@ -2845,23 +2998,27 @@ class AgentControlService {
         name: 'start_generation',
         description: 'Press Generate. "count" sets how many generation tasks '
             '(API request cycles) to run (0 = until stopped; omitted = the '
-            'configured count). In regular generation each task produces '
-            'n_samples images (so total images = count × n_samples; check '
-            'effective_n_samples and expected_image_count in get_status first). '
-            'Split-mask Inpaint pins 1 image per tile and produces 1 composite '
-            'image per task; Enhance produces 1 per task; Director Tools '
-            'bg-removal returns 3 variant images per task. With wait=true the '
-            'call returns when the run ends (timeout_sec, default 300) together '
-            'with its results. Writing results to the local output folder '
-            'follows the app\'s Agent control setting (save_output_to_local, '
-            'off by default, captured at run start; changes take effect from '
-            'the next run). Memory-only runs retain up to 200 cards on the '
-            'generation page (lost on app exit or clearing), stop '
-            'automatically before exceeding the 200-card limit, and report '
-            'retained_count, evicted_count, and memory_capacity_reached; images '
-            'remain readable via get_result_image. Otherwise poll get_status or '
-            'call wait_for_generation. This spends the user\'s NovelAI Anlas '
-            'exactly like the app\'s button.',
+            'configured count). If lock_to_all_combinations is active, passing '
+            'a conflicting count is rejected with 409 all_combinations_conflict '
+            'instead of silently overriding it. In regular generation each task '
+            'produces n_samples images (so total images = count × n_samples; '
+            'check effective_n_samples and expected_image_count in get_status '
+            'first; null means split-inpaint check is still pending or count is '
+            'unlimited/oversized). Split-mask Inpaint pins 1 image per tile and '
+            'produces 1 composite image per task; Enhance produces 1 per task; '
+            'Director Tools bg-removal returns 3 variant images per task. With '
+            'wait=true the call returns when the run ends (timeout_sec, default '
+            '300) together with its results. Writing results to the local output '
+            'folder follows the app\'s Agent control setting '
+            '(save_output_to_local, off by default, captured at run start; '
+            'changes take effect from the next run). Memory-only runs retain '
+            'up to 200 cards on the generation page (lost on app exit or '
+            'clearing), stop automatically before exceeding the 200-card limit, '
+            'and report retained_count, evicted_count, and '
+            'memory_capacity_reached; images remain readable via '
+            'get_result_image. Otherwise poll get_status or call '
+            'wait_for_generation. This spends the user\'s NovelAI Anlas exactly '
+            'like the app\'s button.',
         inputSchema: schema({
           'count': {'type': 'integer', 'minimum': 0},
           'wait': {'type': 'boolean'},

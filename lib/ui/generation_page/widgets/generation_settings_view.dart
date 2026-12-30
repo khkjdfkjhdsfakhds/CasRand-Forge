@@ -30,6 +30,8 @@ class _GenerationSettingsViewState extends State<GenerationSettingsView> {
   bool _restoredSingleBanner = false;
   bool _applyingLocalEdit = false;
   Object? _dialogTargetIdentity;
+  int? _activeSliderDragSession;
+  bool _sliderDragInvalidated = false;
 
   GenerationPageViewmodel get viewmodel => widget.viewmodel;
 
@@ -50,6 +52,11 @@ class _GenerationSettingsViewState extends State<GenerationSettingsView> {
     super.didUpdateWidget(oldWidget);
     if (!identical(oldWidget.viewmodel, widget.viewmodel)) {
       _mergedListenable.removeListener(_handleEnvironmentChanged);
+      if (_activeSliderDragSession != null) {
+        _sliderDragInvalidated = true;
+        _activeSliderDragSession = null;
+      }
+      oldWidget.viewmodel.cancelNSamplesDrag(notify: false);
       _lastTarget = viewmodel.captureNSamplesTarget();
       _lastObservedNSamples = viewmodel.payloadConfig.paramConfig.nSamples;
       _restoredSingleBanner = false;
@@ -79,6 +86,10 @@ class _GenerationSettingsViewState extends State<GenerationSettingsView> {
     final toolActive = viewmodel.activeBatchTool != null;
 
     if (currentTarget != _lastTarget) {
+      if (_activeSliderDragSession != null) {
+        _sliderDragInvalidated = true;
+        _activeSliderDragSession = null;
+      }
       viewmodel.cancelNSamplesDrag();
       _lastTarget = currentTarget;
       _lastObservedNSamples = currentN;
@@ -87,6 +98,10 @@ class _GenerationSettingsViewState extends State<GenerationSettingsView> {
     }
 
     if (toolActive) {
+      if (_activeSliderDragSession != null) {
+        _sliderDragInvalidated = true;
+        _activeSliderDragSession = null;
+      }
       viewmodel.cancelNSamplesDrag();
       _lastObservedNSamples = currentN;
       _restoredSingleBanner = false;
@@ -133,11 +148,74 @@ class _GenerationSettingsViewState extends State<GenerationSettingsView> {
     return true;
   }
 
+  void _handleSliderDragStart() {
+    _sliderDragInvalidated = false;
+    final session = viewmodel.beginNSamplesDrag();
+    _activeSliderDragSession = session;
+    if (session == null) {
+      _sliderDragInvalidated = true;
+    }
+  }
+
+  void _handleSliderDragChanged(int nextValue) {
+    if (_sliderDragInvalidated) return;
+    final session = _activeSliderDragSession;
+    if (session == null) return;
+    final previous = _lastObservedNSamples;
+    final clamped =
+        nextValue.clamp(ParamConfig.minNSamples, ParamConfig.maxNSamples);
+    _applyingLocalEdit = true;
+    try {
+      final applied = viewmodel.updateNSamplesDrag(session, clamped);
+      if (!applied) {
+        _sliderDragInvalidated = true;
+        _activeSliderDragSession = null;
+        return;
+      }
+      if (clamped > 1) {
+        _restoredSingleBanner = false;
+      } else if (previous > 1) {
+        _restoredSingleBanner = true;
+      }
+      _lastObservedNSamples = viewmodel.payloadConfig.paramConfig.nSamples;
+      setState(() {});
+    } finally {
+      _applyingLocalEdit = false;
+    }
+  }
+
+  void _handleSliderDragEnd(int nextValue) {
+    final invalidated = _sliderDragInvalidated;
+    final session = _activeSliderDragSession;
+    _sliderDragInvalidated = false;
+    _activeSliderDragSession = null;
+    if (invalidated || session == null) return;
+    final previous = _lastObservedNSamples;
+    final clamped =
+        nextValue.clamp(ParamConfig.minNSamples, ParamConfig.maxNSamples);
+    _applyingLocalEdit = true;
+    try {
+      if (clamped > 1) {
+        _restoredSingleBanner = false;
+      } else if (previous > 1) {
+        _restoredSingleBanner = true;
+      }
+      setState(() {});
+      unawaited(viewmodel.commitNSamplesDrag(
+        clamped,
+        dragSessionId: session,
+        onSaveError: _showSaveError,
+      ));
+      _lastObservedNSamples = viewmodel.payloadConfig.paramConfig.nSamples;
+    } finally {
+      _applyingLocalEdit = false;
+    }
+  }
+
   void _applyNSamplesEdit(
     int nextValue, {
     required bool save,
     required bool fromDialog,
-    bool fromDragEnd = false,
   }) {
     if (!viewmodel.canEditNSamples) return;
     final previous = _lastObservedNSamples;
@@ -152,16 +230,11 @@ class _GenerationSettingsViewState extends State<GenerationSettingsView> {
     try {
       setState(() {});
       unawaited(
-        fromDragEnd
-            ? viewmodel.commitNSamplesDrag(
-                clamped,
-                onSaveError: _showSaveError,
-              )
-            : viewmodel.setNSamples(
-                clamped,
-                save: save,
-                onSaveError: save ? _showSaveError : null,
-              ),
+        viewmodel.setNSamples(
+          clamped,
+          save: save,
+          onSaveError: save ? _showSaveError : null,
+        ),
       );
       _lastObservedNSamples = viewmodel.payloadConfig.paramConfig.nSamples;
     } finally {
@@ -242,6 +315,16 @@ class _GenerationSettingsViewState extends State<GenerationSettingsView> {
               'n': nSamples.toString(),
             },
           );
+        } else if (pendingSplitCheck) {
+          final total = cycle * BigInt.from(nSamples);
+          detailText = context.tr(
+            'n_samples_warning_inpaint_split_pending_finite',
+            namedArgs: {
+              'count': cycle.toString(),
+              'n': nSamples.toString(),
+              'total': total.toString(),
+            },
+          );
         } else {
           final total = cycle * BigInt.from(nSamples);
           detailText = context.tr(
@@ -266,6 +349,23 @@ class _GenerationSettingsViewState extends State<GenerationSettingsView> {
                 'n_samples_warning_split_inpaint_unlimited',
                 namedArgs: {'n': nSamples.toString()},
               );
+      } else if (pendingSplitCheck) {
+        if (count > 0) {
+          final total = BigInt.from(count) * BigInt.from(nSamples);
+          detailText = context.tr(
+            'n_samples_warning_inpaint_split_pending_finite',
+            namedArgs: {
+              'count': count.toString(),
+              'n': nSamples.toString(),
+              'total': total.toString(),
+            },
+          );
+        } else {
+          detailText = context.tr(
+            'n_samples_warning_inpaint_split_pending_unlimited',
+            namedArgs: {'n': nSamples.toString()},
+          );
+        }
       } else if (count > 0) {
         final total = BigInt.from(count) * BigInt.from(nSamples);
         detailText = context.tr(
@@ -319,7 +419,7 @@ class _GenerationSettingsViewState extends State<GenerationSettingsView> {
                 ),
                 const SizedBox(height: 4),
                 Text(detailText, style: theme.textTheme.bodySmall),
-                if (pendingSplitCheck) ...[
+                if (pendingSplitCheck && !splitInpaint) ...[
                   const SizedBox(height: 4),
                   Text(
                     context.tr('n_samples_warning_inpaint_split_note'),
@@ -488,23 +588,13 @@ class _GenerationSettingsViewState extends State<GenerationSettingsView> {
                     'max': '${ParamConfig.maxNSamples}',
                   },
                 ),
-                onChangeStart: canEditNSamples
-                    ? (_) => viewmodel.beginNSamplesDrag()
-                    : null,
+                onChangeStart:
+                    canEditNSamples ? (_) => _handleSliderDragStart() : null,
                 onChanged: canEditNSamples
-                    ? (value) => _applyNSamplesEdit(
-                          value.round(),
-                          save: false,
-                          fromDialog: false,
-                        )
+                    ? (value) => _handleSliderDragChanged(value.round())
                     : null,
                 onChangeEnd: canEditNSamples
-                    ? (value) => _applyNSamplesEdit(
-                          value.round(),
-                          save: true,
-                          fromDialog: false,
-                          fromDragEnd: true,
-                        )
+                    ? (value) => _handleSliderDragEnd(value.round())
                     : null,
                 onInputSubmitted: canEditNSamples
                     ? (value) => _applyNSamplesEdit(

@@ -765,10 +765,13 @@
     "n_samples_warning_finite": "Estimated total: {count} × {n} = {total} images.",
     "n_samples_warning_split_inpaint_finite": "Split-mask Inpaint pins each tile request to 1 image and produces {count} composite image(s) total (your profile setting n_samples={n} is preserved for non-split generation).",
     "n_samples_warning_split_inpaint_unlimited": "Split-mask Inpaint pins each tile request to 1 image and produces 1 composite image per task continuously (your profile setting n_samples={n} is preserved).",
+    "n_samples_warning_inpaint_split_pending_finite": "Checking whether this Inpaint mask splits into tiles: if unsplit it produces {count} × {n} = {total} image(s); if split, each tile request is pinned to 1 and outputs {count} composite image(s).",
+    "n_samples_warning_inpaint_split_pending_unlimited": "Checking whether this Inpaint mask splits into tiles: if unsplit it requests {n} image(s) per cycle; if split, each tile is pinned to 1 and outputs 1 composite per task until stopped.",
     "n_samples_warning_inpaint_split_note": "If the current Inpaint mask triggers multi-tile splitting, each tile is pinned to 1 image and each task outputs 1 composite image instead of expanding by n_samples.",
     "n_samples_warning_unlimited": "Generates {n} images per request continuously until stopped.",
     "n_samples_warning_oversized": "The locked combination cycle is above the supported task counter limit, so generation cannot start. Reduce the cycle or turn off Run all combinations.",
     "n_samples_warning_cost_note": "When Opus free conditions apply, at most the 1st base image per request is waived; remaining images and applicable add-ons still cost Anlas. Larger resolutions may cap the maximum images per request on the server.",
     "n_samples_restored_single_title": "Single-image request restored (1 per request)",
-    "n_samples_restored_single_note": "Whether a request is free still depends on your subscription, model, remaining Opus quota, dimensions, steps, and add-ons."
+    "n_samples_restored_single_note": "Whether a request is free still depends on your subscription, model, remaining Opus quota, dimensions, steps, and add-ons.",
+    "i2i_split_prepare_failed": "Failed to prepare img2img inpaint tiles before starting generation."
 }
