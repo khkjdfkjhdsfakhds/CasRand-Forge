@@ -566,10 +566,13 @@ class _GenerationPageViewState extends State<GenerationPageView> {
               title: Text(dialogContext.tr('generation_settings')),
               content: ConstrainedBox(
                 constraints: BoxConstraints(
-                  maxWidth: 560,
+                  maxWidth: 412,
                   maxHeight: MediaQuery.sizeOf(dialogContext).height * 0.72,
                 ),
-                child: GenerationSettingsView(viewmodel: viewmodel),
+                child: SizedBox(
+                  width: 412,
+                  child: GenerationSettingsView(viewmodel: viewmodel),
+                ),
               ),
               actions: [
                 TextButton(

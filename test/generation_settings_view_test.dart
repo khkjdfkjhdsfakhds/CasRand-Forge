@@ -2491,6 +2491,98 @@ void main() {
       expect(config.paramConfig.nSamples, 1);
       expect(store.saves, isEmpty);
     });
+
+    testWidgets(
+        'GenerationSettingsView dialog keeps stable width across n_samples 1 -> 2 -> 1 on desktop and 360px mobile without overflow',
+        (tester) async {
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final store = _TestRecordingSaveConfigService()..currentUuid = 'uuid-dlg';
+      GetIt.I.registerSingleton<ConfigService>(store);
+      final config = GetIt.I<PayloadConfig>()..generationCount = 12;
+      config.paramConfig.nSamples = 1;
+      final vm = _NoNetworkGenerationPageViewmodel();
+      addTearDown(vm.dispose);
+
+      double settingsDialogWidth() => tester
+          .getSize(
+            find
+                .ancestor(
+                  of: find.byType(GenerationSettingsView),
+                  matching: find.byType(Material),
+                )
+                .first,
+          )
+          .width;
+
+      Future<void> setNSamplesViaDialog(String value) async {
+        await openInputDialog(tester);
+        await tester.enterText(
+          find.byKey(const Key('n-samples-input')),
+          value,
+        );
+        await tester.testTextInput.receiveAction(TextInputAction.done);
+        await tester.pumpAndSettle();
+      }
+
+      Future<void> verifyForSize(Size size, {required bool desktop}) async {
+        await tester.binding.setSurfaceSize(size);
+        await tester.pumpWidget(
+          localizedWithConfig(
+            locale: const Locale('zh', 'CN'),
+            translations: zhTestTranslations,
+            home: GenerationPageView(viewmodel: vm),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(const Key('generation-settings-fab')));
+        await tester.pumpAndSettle();
+
+        final widthAt1 = settingsDialogWidth();
+        expect(
+          find.byKey(const Key('generation-settings-n-samples-notice')),
+          findsNothing,
+        );
+        if (desktop) {
+          expect(widthAt1, inInclusiveRange(440.0, 480.0));
+          expect(find.textContaining('(n_samples)'), findsOneWidget);
+        } else {
+          expect(widthAt1, lessThanOrEqualTo(size.width));
+        }
+
+        await setNSamplesViaDialog('2');
+        expect(config.paramConfig.nSamples, 2);
+        expect(
+          find.byKey(const Key('generation-settings-n-samples-notice')),
+          findsOneWidget,
+        );
+        expect(settingsDialogWidth(), widthAt1);
+
+        await setNSamplesViaDialog('1');
+        expect(config.paramConfig.nSamples, 1);
+        expect(
+          find.byKey(const Key('generation-settings-n-samples-notice')),
+          findsOneWidget,
+        );
+        expect(
+          find.text(
+            zhTestTranslations['n_samples_restored_single_title'] as String,
+          ),
+          findsOneWidget,
+        );
+        expect(settingsDialogWidth(), widthAt1);
+        expect(tester.takeException(), isNull);
+
+        Navigator.of(
+          tester.element(find.byType(GenerationSettingsView)),
+        ).pop();
+        await tester.pumpAndSettle();
+      }
+
+      await verifyForSize(const Size(1280, 900), desktop: true);
+      await verifyForSize(const Size(360, 800), desktop: false);
+    });
   });
 }
 
