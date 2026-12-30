@@ -806,4 +806,42 @@ void main() {
     );
     expect(freshCalls, greaterThanOrEqualTo(1));
   });
+
+  test(
+      'AC-07: local Hive recovery clamps out-of-range n_samples and repairs invalid types with backup',
+      () async {
+    final defaultJson = json.decode(await configService.loadDefaultConfig())
+        as Map<String, dynamic>;
+    final damaged = PayloadConfig.fromJson(defaultJson).toJson();
+    (damaged['param_config'] as Map<String, dynamic>)['n_samples'] = 9;
+    (damaged['imported_fixed_profile'] as Map<String, dynamic>)['param_config']
+        ['n_samples'] = 'corrupted';
+    final schemes = damaged['prompt_schemes'] as List<dynamic>;
+    ((schemes.first as Map<String, dynamic>)['fixed_profile']
+        as Map<String, dynamic>)['param_config']['n_samples'] = 0;
+
+    final rawStored = json.encode(damaged);
+    await saveBox.putAll({
+      'savedUuid': 'bad-nsamples-uuid',
+      'savedConfig-bad-nsamples-uuid': rawStored,
+      'configIndex': json.encode({
+        'bad-nsamples-uuid': SavedConfigInfo(
+          title: 'Bad nSamples',
+          lastModified: DateTime(2026, 3, 1),
+        ).toJson(),
+      }),
+    });
+
+    final restartingService = ConfigService();
+    final restored = await restartingService.loadSavedConfigFromBox(saveBox);
+
+    expect(restartingService.currentUuid, 'bad-nsamples-uuid');
+    expect(restartingService.damagedConfigUuids, isEmpty);
+    expect(saveBox.get('savedConfigBackup-bad-nsamples-uuid'), rawStored);
+    restartingService.validateConfigJson(restored);
+    final payload = PayloadConfig.fromJson(restored);
+    expect(payload.randomProfile.paramConfig.nSamples, 8);
+    expect(payload.fixedProfile.paramConfig.nSamples, 1);
+    expect(payload.promptSchemes.first.fixedProfile.paramConfig.nSamples, 1);
+  });
 }

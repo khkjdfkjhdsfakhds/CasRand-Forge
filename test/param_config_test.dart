@@ -340,4 +340,56 @@ void main() {
 
     expect(payload.containsKey('tag_hint_transparent_background'), isFalse);
   });
+
+  test(
+      'nSamples enforces 1..8 invariant across constructor, setter, fromJson, loadJson, and getPayload',
+      () {
+    expect(ParamConfig.minNSamples, 1);
+    expect(ParamConfig.maxNSamples, 8);
+
+    final low = ParamConfig(nSamples: 0);
+    final negative = ParamConfig(nSamples: -5);
+    final high = ParamConfig(nSamples: 9);
+    expect(low.nSamples, 1);
+    expect(negative.nSamples, 1);
+    expect(high.nSamples, 8);
+
+    final mutated = ParamConfig(nSamples: 3);
+    mutated.nSamples = 9;
+    expect(mutated.nSamples, 8);
+    mutated.nSamples = 0;
+    expect(mutated.nSamples, 1);
+    mutated.nSamples = 5;
+    expect(mutated.nSamples, 5);
+    expect(mutated.getPayload()['n_samples'], 5);
+
+    // Tolerant fromJson ignores non-numeric/non-finite and clamps finite numbers.
+    expect(ParamConfig.fromJson({'n_samples': 0}).nSamples, 1);
+    expect(ParamConfig.fromJson({'n_samples': 9}).nSamples, 8);
+    expect(ParamConfig.fromJson({'n_samples': 2.0}).nSamples, 2);
+    expect(ParamConfig.fromJson({'n_samples': 1e308}).nSamples, 8);
+    expect(ParamConfig.fromJson({'n_samples': -1e308}).nSamples, 1);
+    expect(ParamConfig.fromJson({'n_samples': double.nan}).nSamples, 1);
+    expect(ParamConfig.fromJson({'n_samples': double.infinity}).nSamples, 1);
+    expect(ParamConfig.fromJson({'n_samples': '3'}).nSamples, 1);
+    expect(ParamConfig.fromJson({'n_samples': null}).nSamples, 1);
+
+    // loadJson ignores non-numeric/non-finite without incrementing loadCount.
+    final loaded = ParamConfig(nSamples: 4);
+    expect(loaded.loadJson({'n_samples': 'bad'}), 0);
+    expect(loaded.nSamples, 4);
+    expect(loaded.loadJson({'n_samples': double.nan}), 0);
+    expect(loaded.nSamples, 4);
+    expect(loaded.loadJson({'n_samples': double.infinity}), 0);
+    expect(loaded.nSamples, 4);
+    expect(loaded.loadJson({'n_samples': null}), 0);
+    expect(loaded.nSamples, 4);
+
+    // Finite numeric values in loadJson clamp to 1..8 and increment loadCount.
+    expect(loaded.loadJson({'n_samples': 9}), 1);
+    expect(loaded.nSamples, 8);
+    expect(loaded.loadJson({'n_samples': 0}), 1);
+    expect(loaded.nSamples, 1);
+    expect(loaded.getPayload()['n_samples'], 1);
+  });
 }

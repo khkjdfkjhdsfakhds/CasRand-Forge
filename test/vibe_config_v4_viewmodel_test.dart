@@ -2,11 +2,13 @@ import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:get_it/get_it.dart';
+import 'package:nai_casrand/data/models/command_status.dart';
 import 'package:nai_casrand/data/models/param_config.dart';
 import 'package:nai_casrand/data/models/payload_config.dart';
 import 'package:nai_casrand/data/models/prompt_config.dart';
 import 'package:nai_casrand/data/models/settings.dart';
 import 'package:nai_casrand/data/models/vibe_config_v4.dart';
+import 'package:nai_casrand/ui/generation_page/view_models/generation_page_viewmodel.dart';
 import 'package:nai_casrand/ui/vibe_config_v4/viewmodels/vibe_config_v4_list_viewmodel.dart';
 
 import 'vibe_test_utils.dart';
@@ -129,5 +131,36 @@ void main() {
     payloadConfig.vibeConfigListV4.add(vibe(1));
     payloadConfig.noteVibeImported(wasEmpty: true);
     expect(payloadConfig.vibeEnabled, isTrue);
+  });
+
+  test(
+      'L-05: setNSamples updates Vibe cost estimate immediately on 1 -> 3 -> 1',
+      () async {
+    final payloadConfig = GetIt.I<PayloadConfig>();
+    payloadConfig.paramConfig.nSamples = 1;
+    payloadConfig.vibeConfigListV4.addAll(List.generate(5, vibe));
+    payloadConfig.setVibeEnabled(true);
+    GetIt.I.registerSingleton(CommandStatus());
+
+    final genVm = GenerationPageViewmodel();
+    final vibeVm = VibeConfigV4ListViewmodel();
+    addTearDown(() {
+      genVm.dispose();
+      vibeVm.dispose();
+    });
+
+    var payloadChanges = 0;
+    payloadConfig.addListener(() => payloadChanges++);
+
+    expect(vibeVm.estimatedExtraAnlas, 2);
+
+    await genVm.setNSamples(3, save: false);
+    expect(vibeVm.nSamples, 3);
+    expect(vibeVm.estimatedExtraAnlas, 6);
+    expect(payloadChanges, greaterThan(0));
+
+    await genVm.setNSamples(1, save: false);
+    expect(vibeVm.nSamples, 1);
+    expect(vibeVm.estimatedExtraAnlas, 2);
   });
 }

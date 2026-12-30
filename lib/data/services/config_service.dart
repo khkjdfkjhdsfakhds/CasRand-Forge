@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:hive/hive.dart';
 import 'package:nai_casrand/data/models/character_config.dart';
 import 'package:nai_casrand/data/models/generation_profile.dart';
+import 'package:nai_casrand/data/models/param_config.dart';
 import 'package:nai_casrand/data/models/payload_config.dart';
 import 'package:nai_casrand/data/models/prompt_config.dart';
 import 'package:nai_casrand/data/models/settings.dart';
@@ -687,7 +688,12 @@ class ConfigService {
       'negative_prompt_config',
       _joinPath(prefix, 'negative_prompt_config'),
     );
-    _requireMap(obj, 'param_config', _joinPath(prefix, 'param_config'));
+    final paramPath = _joinPath(prefix, 'param_config');
+    _requireMap(obj, 'param_config', paramPath);
+    final rawParam = obj['param_config'];
+    if (rawParam is Map<String, dynamic>) {
+      _validateParamConfigMap(rawParam, paramPath);
+    }
     final charPath = _joinPath(prefix, 'character_config');
     _requireList(obj, 'character_config', charPath);
     final chars = obj['character_config'];
@@ -729,6 +735,19 @@ class ConfigService {
           prefix.isEmpty ? '$error' : '$prefix: $error',
         );
       }
+    }
+  }
+
+  void _validateParamConfigMap(Map<String, dynamic> obj, String path) {
+    if (!obj.containsKey('n_samples')) return;
+    final value = obj['n_samples'];
+    if (value is! int ||
+        value < ParamConfig.minNSamples ||
+        value > ParamConfig.maxNSamples) {
+      throw ConfigValidationException(
+        '$path/n_samples must be an integer between '
+        '${ParamConfig.minNSamples} and ${ParamConfig.maxNSamples}.',
+      );
     }
   }
 

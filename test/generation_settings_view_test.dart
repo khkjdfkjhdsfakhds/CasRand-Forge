@@ -1,5 +1,7 @@
 import 'package:nai_casrand/data/models/batch_tool_snapshot.dart';
+import 'package:nai_casrand/data/services/config_service.dart';
 import 'package:nai_casrand/data/use_cases/prepare_i2i_request_use_case.dart';
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 
@@ -9,6 +11,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:get_it/get_it.dart';
+import 'package:image/image.dart' as img;
 import 'package:nai_casrand/data/models/character_config.dart';
 import 'package:nai_casrand/data/models/command_status.dart';
 import 'package:nai_casrand/data/models/navigation_request.dart';
@@ -22,16 +25,22 @@ import 'package:nai_casrand/data/models/settings.dart';
 import 'package:nai_casrand/data/use_cases/autocrop_planner.dart';
 import 'package:nai_casrand/ui/config_page/view_models/config_page_viewmodel.dart';
 import 'package:nai_casrand/ui/config_page/widgets/config_page_view.dart';
+import 'package:nai_casrand/ui/core/utils/flushbar.dart';
 import 'package:nai_casrand/ui/core/widgets/prompt_mode_switch_button.dart';
+import 'package:nai_casrand/ui/core/widgets/slider_list_tile.dart';
 import 'package:nai_casrand/ui/generation_page/view_models/generation_page_viewmodel.dart';
 import 'package:nai_casrand/ui/generation_page/widgets/generation_page_view.dart';
 import 'package:nai_casrand/ui/generation_page/widgets/generation_settings_view.dart';
 import 'package:nai_casrand/ui/parameters_config/view_models/parameters_config_viewmodel.dart';
 import 'package:nai_casrand/ui/parameters_config/widgets/parameters_conifg_view.dart';
+import 'package:nai_casrand/ui/precise_reference/view_models/precise_reference_list_viewmodel.dart';
+import 'package:nai_casrand/ui/precise_reference/widgets/precise_reference_list_view.dart';
 import 'package:nai_casrand/ui/prompt_config/widgets/prompt_config_edit_view.dart';
 import 'package:nai_casrand/ui/prompt_tab/view_models/prompt_tab_viewmodel.dart';
 import 'package:nai_casrand/ui/prompt_tab/widgets/prompt_tab_view.dart';
 import 'package:nai_casrand/ui/settings_page/widgets/settings_page_view.dart';
+import 'package:nai_casrand/ui/vibe_config_v4/viewmodels/vibe_config_v4_list_viewmodel.dart';
+import 'package:nai_casrand/ui/vibe_config_v4/widgets/vibe_config_v4_list_view.dart';
 
 class _TestAssetLoader extends AssetLoader {
   final Map<String, dynamic> translations;
@@ -50,6 +59,7 @@ class _NoNetworkGenerationPageViewmodel extends GenerationPageViewmodel {
 }
 
 late Map<String, dynamic> testTranslations;
+late Map<String, dynamic> zhTestTranslations;
 
 void main() {
   setUpAll(() async {
@@ -62,6 +72,8 @@ void main() {
     await EasyLocalization.ensureInitialized();
     final source = await rootBundle.loadString('assets/l10n/en.json');
     testTranslations = jsonDecode(source) as Map<String, dynamic>;
+    final zhSource = await rootBundle.loadString('assets/l10n/zh-CN.json');
+    zhTestTranslations = jsonDecode(zhSource) as Map<String, dynamic>;
   });
 
   setUp(() async {
@@ -336,6 +348,8 @@ void main() {
 
     final orderedSettings = [
       find.text('Generation count'),
+      find.byKey(const Key('generation-settings-lock-all-combinations')),
+      find.byKey(const Key('generation-settings-n-samples')),
       find.text('Generation interval (seconds; at least 2 recommended)'),
       find.text('Image size (multiple selections)'),
       find.text('Use Random Seed'),
@@ -1489,4 +1503,761 @@ void main() {
       findsOneWidget,
     );
   });
+
+  group(
+      'n_samples control, reminder state machine, guards, and responsive AlertDialog',
+      () {
+    Widget localizedWithConfig({
+      required Widget home,
+      Locale locale = const Locale('en'),
+      Map<String, dynamic>? translations,
+      ThemeMode themeMode = ThemeMode.light,
+      double textScale = 1.0,
+    }) {
+      return EasyLocalization(
+        key: UniqueKey(),
+        supportedLocales: [locale],
+        path: 'test',
+        assetLoader: _TestAssetLoader(translations ?? testTranslations),
+        fallbackLocale: locale,
+        startLocale: locale,
+        saveLocale: false,
+        child: Builder(
+          builder: (context) => MaterialApp(
+            localizationsDelegates: context.localizationDelegates,
+            supportedLocales: context.supportedLocales,
+            locale: context.locale,
+            theme: ThemeData.light(),
+            darkTheme: ThemeData.dark(),
+            themeMode: themeMode,
+            builder: (context, child) => MediaQuery(
+              data: MediaQuery.of(context).copyWith(
+                textScaler: TextScaler.linear(textScale),
+              ),
+              child: child!,
+            ),
+            home: home,
+          ),
+        ),
+      );
+    }
+
+    Future<void> openInputDialog(WidgetTester tester) async {
+      final editBtn = find.descendant(
+        of: find.byKey(const Key('generation-settings-n-samples')),
+        matching: find.byIcon(Icons.edit_outlined),
+      );
+      await tester.ensureVisible(editBtn);
+      await tester.tap(editBtn);
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets(
+        'M-01 & flushbar: SliderListTile strictIntegerInput rejects invalid input and showWarningBar wraps cleanly at 360px',
+        (tester) async {
+      await tester.binding.setSurfaceSize(const Size(360, 640));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      var current = 2.0;
+      var changeEndCount = 0;
+      await tester.pumpWidget(
+        localizedWithConfig(
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => Column(
+                children: [
+                  StatefulBuilder(
+                    builder: (context, setState) => SliderListTile(
+                      key: const Key('strict-tile'),
+                      inputKey: const Key('strict-input'),
+                      title: 'Strict: ${current.round()}',
+                      sliderValue: current,
+                      min: 1,
+                      max: 8,
+                      divisions: 7,
+                      inputDecimalPlaces: 0,
+                      strictIntegerInput: true,
+                      onChanged: (v) => setState(() => current = v),
+                      onChangeEnd: (_) => changeEndCount++,
+                    ),
+                  ),
+                  ElevatedButton(
+                    onPressed: () => showWarningBar(
+                      context,
+                      'This is a deliberately very long warning bar message that must wrap cleanly across multiple lines on narrow 360px mobile screens without overflowing.',
+                    ),
+                    child: const Text('Warn'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Warn'));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      ScaffoldMessenger.of(tester.element(find.byKey(const Key('strict-tile'))))
+          .clearSnackBars();
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.descendant(
+        of: find.byKey(const Key('strict-tile')),
+        matching: find.byIcon(Icons.edit_outlined),
+      ));
+      await tester.pumpAndSettle();
+
+      for (final invalid in [
+        '0',
+        '9',
+        '-1',
+        '1.5',
+        '1,5',
+        '1e0',
+        '1E0',
+        '',
+        'abc',
+        '9999999999999999999999',
+      ]) {
+        await tester.enterText(find.byKey(const Key('strict-input')), invalid);
+        await tester.tap(find.text('Confirm'));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('strict-input')), findsOneWidget,
+            reason: 'Dialog stays open on invalid "$invalid"');
+        expect(current, 2.0, reason: 'Unchanged on invalid "$invalid"');
+      }
+
+      // Cancel preserves existing value
+      await tester.enterText(find.byKey(const Key('strict-input')), '5');
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('strict-input')), findsNothing);
+      expect(current, 2.0);
+
+      // Reopen and submit valid '8' via Enter (onSubmitted)
+      await tester.tap(find.descendant(
+        of: find.byKey(const Key('strict-tile')),
+        matching: find.byIcon(Icons.edit_outlined),
+      ));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byKey(const Key('strict-input')), '8');
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('strict-input')), findsNothing);
+      expect(current, 8.0);
+      expect(changeEndCount, 0);
+    });
+
+    testWidgets(
+        'M-03, M-04, AC-02, AC-06: 12-case notice state machine, scheme isolation, BigInt math, and oversized cycle',
+        (tester) async {
+      final config = GetIt.I<PayloadConfig>();
+      config.createPromptSchemeFromCurrent('B', activate: false);
+      config.promptSchemes[0].profile.generationCount = 12;
+      config.promptSchemes[0].profile.paramConfig.nSamples = 1;
+      config.promptSchemes[1].profile.generationCount = 4;
+      config.promptSchemes[1].profile.paramConfig.nSamples = 1;
+
+      final vm = _NoNetworkGenerationPageViewmodel();
+      addTearDown(vm.dispose);
+
+      await tester.pumpWidget(
+        localizedWithConfig(
+          home: Scaffold(body: GenerationSettingsView(viewmodel: vm)),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Case 1: Initial open with nSamples=1 -> no notice
+      expect(find.byKey(const Key('generation-settings-n-samples-notice')),
+          findsNothing);
+
+      // Case 6: Re-submit 1 -> 1 does NOT create restored-single banner
+      await openInputDialog(tester);
+      await tester.enterText(find.byKey(const Key('n-samples-input')), '1');
+      await tester.tap(find.text('Confirm'));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('generation-settings-n-samples-notice')),
+          findsNothing);
+
+      // Case 7: Invalid input or cancel leaves state untouched
+      await openInputDialog(tester);
+      await tester.enterText(find.byKey(const Key('n-samples-input')), '1.5');
+      await tester.tap(find.text('Confirm'));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('n-samples-input')), findsOneWidget);
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+      expect(vm.nSamples, 1);
+      expect(find.byKey(const Key('generation-settings-n-samples-notice')),
+          findsNothing);
+
+      // Case 3: User input 1 -> 3 shows multi-image warning with 12 × 3 = 36
+      await openInputDialog(tester);
+      await tester.enterText(find.byKey(const Key('n-samples-input')), '3');
+      await tester.tap(find.text('Confirm'));
+      await tester.pumpAndSettle();
+      expect(vm.nSamples, 3);
+      expect(find.byKey(const Key('generation-settings-n-samples-notice')),
+          findsOneWidget);
+      expect(find.textContaining('12 × 3 = 36'), findsOneWidget);
+      expect(find.textContaining('at most the 1st base image'), findsOneWidget);
+      expect(find.textContaining('Larger resolutions may cap'), findsOneWidget);
+
+      // Case 4: User input 3 -> 4 updates notice count without stacking
+      await openInputDialog(tester);
+      await tester.enterText(find.byKey(const Key('n-samples-input')), '4');
+      await tester.tap(find.text('Confirm'));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('generation-settings-n-samples-notice')),
+          findsOneWidget);
+      expect(find.textContaining('12 × 4 = 48'), findsOneWidget);
+
+      // Case 5: User actively switches 4 -> 1 -> restored-to-1 confirmation with conditional Opus wording
+      await openInputDialog(tester);
+      await tester.enterText(find.byKey(const Key('n-samples-input')), '1');
+      await tester.tap(find.text('Confirm'));
+      await tester.pumpAndSettle();
+      expect(vm.nSamples, 1);
+      expect(find.byKey(const Key('generation-settings-n-samples-notice')),
+          findsOneWidget);
+      expect(
+          find.textContaining('Single-image request restored (1 per request)'),
+          findsOneWidget);
+      expect(
+          find.textContaining(
+              'subscription, model, remaining Opus quota, dimensions, steps, and add-ons'),
+          findsOneWidget);
+
+      // Case 9 & AC-02: Switching to Scheme B (which has nSamples=1) clears Scheme A's restored banner
+      config.selectPromptScheme(1);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('generation-settings-n-samples-notice')),
+          findsNothing);
+      await openInputDialog(tester);
+      await tester.enterText(find.byKey(const Key('n-samples-input')), '2');
+      await tester.tap(find.text('Confirm'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('4 × 2 = 8'), findsOneWidget);
+
+      // Switching back to Scheme A preserves Scheme A's nSamples=1 without stale confirmation
+      config.selectPromptScheme(0);
+      await tester.pumpAndSettle();
+      expect(vm.nSamples, 1);
+      expect(find.byKey(const Key('generation-settings-n-samples-notice')),
+          findsNothing);
+      // Switching back to Scheme B preserves Scheme B's nSamples=2 and shows warning
+      config.selectPromptScheme(1);
+      await tester.pumpAndSettle();
+      expect(vm.nSamples, 2);
+      expect(find.byKey(const Key('generation-settings-n-samples-notice')),
+          findsOneWidget);
+      expect(find.textContaining('4 × 2 = 8'), findsOneWidget);
+
+      // Case 8: External / Agent change 2 -> 1 clears warning without fabricating restored-to-1 banner
+      config.paramConfig.nSamples = 1;
+      config.notifyExternalChange();
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('generation-settings-n-samples-notice')),
+          findsNothing);
+
+      // Case 2 & Case 12: Close & reopen with nSamples=5 -> warning shows immediately;
+      // close & reopen after 5 -> 1 -> restored banner is NOT retained across reopen.
+      config.paramConfig.nSamples = 5;
+      await tester.pumpWidget(
+        localizedWithConfig(
+          home: Scaffold(
+            key: UniqueKey(),
+            body: GenerationSettingsView(viewmodel: vm),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('generation-settings-n-samples-notice')),
+          findsOneWidget);
+      expect(find.textContaining('4 × 5 = 20'), findsOneWidget);
+
+      await openInputDialog(tester);
+      await tester.enterText(find.byKey(const Key('n-samples-input')), '1');
+      await tester.tap(find.text('Confirm'));
+      await tester.pumpAndSettle();
+      expect(
+          find.textContaining('Single-image request restored (1 per request)'),
+          findsOneWidget);
+
+      await tester.pumpWidget(
+        localizedWithConfig(
+          home: Scaffold(
+            key: UniqueKey(),
+            body: GenerationSettingsView(viewmodel: vm),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('generation-settings-n-samples-notice')),
+          findsNothing);
+
+      // Unlimited count (0 -> ∞)
+      config.generationCount = 0;
+      config.paramConfig.nSamples = 3;
+      config.notifyExternalChange();
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Generates 3 images per request continuously'),
+          findsOneWidget);
+
+      // AC-06: Oversized cycle with finite leftover generationCount=12 shows cannot-start, NOT 12 × 3 = 36
+      config.generationCount = 12;
+      config.rootPromptConfig = PromptConfig(
+        type: 'config',
+        selectionMethod: 'all',
+        strs: [],
+        prompts: [
+          PromptConfig(
+            selectionMethod: 'single_sequential',
+            num: 4000000000,
+            strs: ['A1', 'A2'],
+            prompts: [],
+          ),
+          PromptConfig(
+            selectionMethod: 'single_sequential',
+            num: 4000000001,
+            strs: ['B1', 'B2'],
+            prompts: [],
+          ),
+        ],
+      );
+      config.lockToAllCombinations = true;
+      config.notifyExternalChange();
+      await tester.pumpAndSettle();
+      expect(
+          find.textContaining(
+              'locked combination cycle is above the supported task counter limit'),
+          findsOneWidget);
+      expect(find.textContaining('12 × 3 = 36'), findsNothing);
+
+      // Unlocking returns to finite 12 × 3 = 36
+      config.lockToAllCombinations = false;
+      config.notifyExternalChange();
+      await tester.pumpAndSettle();
+      expect(find.textContaining('12 × 3 = 36'), findsOneWidget);
+
+      // Large finite BigInt cycle (2 * 2147483647 = 4294967294; 4294967294 × 8 = 34359738352)
+      config.rootPromptConfig = PromptConfig(
+        selectionMethod: 'single_sequential',
+        num: 2147483647,
+        strs: ['A', 'B'],
+        prompts: [],
+      );
+      config.lockToAllCombinations = true;
+      config.paramConfig.nSamples = 8;
+      config.notifyExternalChange();
+      await tester.pumpAndSettle();
+      expect(
+          find.textContaining('4294967294 × 8 = 34359738352'), findsOneWidget);
+    });
+
+    testWidgets(
+        'M-09 & Case 10-11: batch tools lock UI n_samples to 1 with explicit Enhance/Director/bg-removal subtitles and restore profile nSamples',
+        (tester) async {
+      final config = GetIt.I<PayloadConfig>();
+      config.randomProfile.paramConfig.nSamples = 6;
+      final vm = _NoNetworkGenerationPageViewmodel();
+      addTearDown(vm.dispose);
+
+      await tester.pumpWidget(
+        localizedWithConfig(
+          home: Scaffold(body: GenerationSettingsView(viewmodel: vm)),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Images per request (n_samples): 6'), findsOneWidget);
+      expect(find.byKey(const Key('generation-settings-n-samples-notice')),
+          findsOneWidget);
+
+      // Enhance active
+      const enhancePlan = I2iRequestPlan(
+        imageB64: 'aW1hZ2U=',
+        maskB64: null,
+        width: 832,
+        height: 1216,
+        strength: 0.5,
+        noise: 0,
+        addOriginalImage: false,
+        composite: null,
+        summary: 'Enhance',
+      );
+      config.activateBatchTool(BatchToolSnapshot.enhance(
+        enhanceBatch: const I2iRequestBatch(
+          plans: [enhancePlan],
+          serial: true,
+          summary: 'Enhance',
+        ),
+        parameters: config.randomProfile.paramConfig,
+        upscale: false,
+        outputWidth: 832,
+        outputHeight: 1216,
+      ));
+      await tester.pumpAndSettle();
+      expect(find.text('Images per request (n_samples): 1'), findsOneWidget);
+      expect(
+          find.textContaining('Fixed to 1 image per request in Enhance mode'),
+          findsOneWidget);
+      expect(find.byKey(const Key('generation-settings-n-samples-notice')),
+          findsNothing);
+      final enhanceSlider = tester.widget<Slider>(find.descendant(
+        of: find.byKey(const Key('generation-settings-n-samples')),
+        matching: find.byType(Slider),
+      ));
+      expect(enhanceSlider.onChanged, isNull);
+
+      // Director Tools Remove Background active
+      config.activateBatchTool(BatchToolSnapshot.director(
+        payload: const {
+          'req_type': 'bg-removal',
+          'image': 'img',
+          'width': 512,
+          'height': 512,
+        },
+        label: 'Remove Background',
+        outputWidth: 512,
+        outputHeight: 512,
+      ));
+      await tester.pumpAndSettle();
+      expect(find.text('Images per request (n_samples): 1'), findsOneWidget);
+      expect(find.textContaining('Remove Background returns 3 variant images'),
+          findsOneWidget);
+
+      // Deactivate batch tool -> restores profile's 6 and warning notice
+      config.deactivateBatchTool();
+      await tester.pumpAndSettle();
+      expect(config.paramConfig.nSamples, 6);
+      expect(find.text('Images per request (n_samples): 6'), findsOneWidget);
+      expect(find.byKey(const Key('generation-settings-n-samples-notice')),
+          findsOneWidget);
+    });
+
+    testWidgets(
+        'AC-03 & AC-04: dialog commit guard blocks same-name scheme, UUID reload, random->schemeFixed, schemeFixed->importedFixed, and busy transition',
+        (tester) async {
+      final store = _TestRecordingSaveConfigService()..currentUuid = 'uuid-1';
+      GetIt.I.registerSingleton<ConfigService>(store);
+      final config = GetIt.I<PayloadConfig>();
+      config.createPromptSchemeFromCurrent('B', activate: false);
+      final vm = _NoNetworkGenerationPageViewmodel();
+      addTearDown(vm.dispose);
+
+      await tester.pumpWidget(
+        localizedWithConfig(
+          home: Scaffold(body: GenerationSettingsView(viewmodel: vm)),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // 1. Same-name scheme replacement while dialog is open
+      await openInputDialog(tester);
+      await tester.enterText(find.byKey(const Key('n-samples-input')), '5');
+      final firstName = config.promptSchemes[0].name;
+      config.createPromptSchemeFromCurrent('Temp', activate: false);
+      config.selectPromptScheme(2);
+      config.deletePromptScheme(0);
+      config.renamePromptScheme(1, firstName);
+      await tester.tap(find.text('Confirm'));
+      await tester.pumpAndSettle();
+      expect(config.paramConfig.nSamples, 1);
+      expect(find.textContaining('changed before confirming'), findsOneWidget);
+      ScaffoldMessenger.of(tester.element(find.byType(GenerationSettingsView)))
+          .clearSnackBars();
+      await tester.pumpAndSettle();
+
+      // 2. Same-UUID loadJson reload while dialog is open
+      await openInputDialog(tester);
+      await tester.enterText(find.byKey(const Key('n-samples-input')), '6');
+      config.loadJson(config.toJson());
+      await tester.tap(find.text('Confirm'));
+      await tester.pumpAndSettle();
+      expect(config.paramConfig.nSamples, 1);
+
+      // 3. random -> schemeFixed while dialog is open
+      await openInputDialog(tester);
+      await tester.enterText(find.byKey(const Key('n-samples-input')), '6');
+      config.setPromptSchemeMode(
+          config.currentPromptSchemeIndex, PromptMode.fixed);
+      await tester.tap(find.text('Confirm'));
+      await tester.pumpAndSettle();
+      expect(config.paramConfig.nSamples, 1);
+
+      // 4. schemeFixed -> importedFixed while dialog is open
+      await openInputDialog(tester);
+      await tester.enterText(find.byKey(const Key('n-samples-input')), '7');
+      config.activateImportedFixedProfile();
+      await tester.tap(find.text('Confirm'));
+      await tester.pumpAndSettle();
+      expect(config.paramConfig.nSamples, 1);
+
+      // 5. UUID switch while dialog is open
+      await openInputDialog(tester);
+      await tester.enterText(find.byKey(const Key('n-samples-input')), '7');
+      store.currentUuid = 'uuid-2';
+      await tester.tap(find.text('Confirm'));
+      await tester.pumpAndSettle();
+      expect(config.paramConfig.nSamples, 1);
+
+      // 6. Generation becomes busy while dialog is open + slider disables live
+      final status = GetIt.I<CommandStatus>();
+      await openInputDialog(tester);
+      await tester.enterText(find.byKey(const Key('n-samples-input')), '7');
+      status.isGenerationActive.value = true;
+      await tester.pump();
+      await tester.tap(find.text('Confirm'));
+      await tester.pumpAndSettle();
+      expect(config.paramConfig.nSamples, 1);
+      final sliderWhenBusy = tester.widget<Slider>(find.descendant(
+        of: find.byKey(const Key('generation-settings-n-samples')),
+        matching: find.byType(Slider),
+      ));
+      expect(sliderWhenBusy.onChanged, isNull);
+      status.isGenerationActive.value = false;
+      await tester.pump();
+    });
+
+    testWidgets(
+        'AC-05 & L-05: slider drag saves once on onChangeEnd, surfaces save failure, and updates Generate FAB + Vibe + Precise Reference live',
+        (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1200, 1200));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final store = _TestRecordingSaveConfigService()..currentUuid = 'uuid-a';
+      GetIt.I.registerSingleton<ConfigService>(store);
+      final config = GetIt.I<PayloadConfig>();
+      config.paramConfig
+        ..model = 'nai-diffusion-4-5-full'
+        ..sizes = const [GenerationSize(width: 832, height: 1216)]
+        ..steps = 28;
+      config.settings
+        ..subscriptionStatusKnown = true
+        ..subscriptionActive = true
+        ..subscriptionTier = 3;
+      config.vibeConfigListV4.addAll(List.generate(
+        5,
+        (i) => VibeConfigV4(
+          fileName: 'v$i.naiv4vibe',
+          vibeB64: 'b$i',
+          referenceStrength: 0.5,
+        ),
+      ));
+      config.setVibeEnabled(true);
+      final dummyPng =
+          Uint8List.fromList(img.encodePng(img.Image(width: 16, height: 16)));
+      config.preciseReferenceConfigList.add(
+        PreciseReferenceConfig(
+            imageB64: base64Encode(dummyPng), fileName: 'r.png'),
+      );
+
+      final genVm = _NoNetworkGenerationPageViewmodel();
+      final vibeVm = VibeConfigV4ListViewmodel();
+      final prVm = PreciseReferenceListViewmodel();
+      addTearDown(() {
+        genVm.dispose();
+        vibeVm.dispose();
+        prVm.dispose();
+      });
+
+      await tester.pumpWidget(
+        localizedWithConfig(
+          home: Scaffold(
+            body: Row(
+              children: [
+                Expanded(child: GenerationPageView(viewmodel: genVm)),
+                Expanded(child: VibeConfigV4ListView(viewmodel: vibeVm)),
+                Expanded(
+                  child: SingleChildScrollView(
+                    child: PreciseReferenceListView(viewmodel: prVm),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Open real settings dialog
+      await tester.tap(find.byKey(const Key('generation-settings-fab')));
+      await tester.pumpAndSettle();
+
+      final sliderFinder = find.descendant(
+        of: find.byKey(const Key('generation-settings-n-samples')),
+        matching: find.byType(Slider),
+      );
+      final sliderBox = tester.getRect(sliderFinder);
+      final gesture = await tester.startGesture(
+        Offset(sliderBox.left + 20, sliderBox.center.dy),
+      );
+      // Drag all the way right (8) then back toward 3 without releasing -> 0 saves so far!
+      await gesture.moveTo(Offset(sliderBox.right - 20, sliderBox.center.dy));
+      await tester.pump();
+      expect(genVm.nSamples, 8);
+      expect(store.saves, isEmpty);
+      expect(find.textContaining('2 extra Anlas'), findsNothing);
+      expect(find.textContaining('16 extra Anlas'), findsOneWidget);
+
+      await gesture.moveTo(Offset(
+        sliderBox.left + 24.0 + (sliderBox.width - 48.0) * (2.0 / 7.0),
+        sliderBox.center.dy,
+      ));
+      await tester.pump();
+      expect(store.saves, isEmpty);
+
+      // Release -> saves ONCE!
+      await gesture.up();
+      await tester.pumpAndSettle();
+      expect(store.saves, hasLength(1));
+      final persistedNSamples = genVm.nSamples;
+      expect(persistedNSamples, 3);
+      expect(
+        (store.saves.single['param_config'] as Map)['n_samples'],
+        persistedNSamples,
+      );
+
+      // Verify Vibe + Precise Reference + Generate FAB all reflect the updated nSamples
+      expect(
+        find.textContaining(
+            '5 Vibes × $persistedNSamples image(s): ${2 * persistedNSamples} extra Anlas'),
+        findsOneWidget,
+      );
+      // Switch to PR enabled -> PR cost notice updates too
+      prVm.setFeatureEnabled(true);
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining(
+            '1 reference(s) × $persistedNSamples image(s): ${5 * persistedNSamples} extra Anlas'),
+        findsOneWidget,
+      );
+      expect(
+        tester
+            .widget<FloatingActionButton>(
+                find.byKey(const Key('generation-toggle-fab')))
+            .tooltip,
+        'Estimated cost: ${genVm.nextCostEstimate.value!.anlas} Anlas',
+      );
+
+      // Save error surfaces snackbar feedback
+      store.failNext = true;
+      await openInputDialog(tester);
+      await tester.enterText(find.byKey(const Key('n-samples-input')), '2');
+      await tester.tap(find.text('Confirm').last);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Could not save images per request'),
+          findsOneWidget);
+    });
+
+    testWidgets(
+        'AC-17 & L-01: real AlertDialog renders with zero overflow across 360px, landscape, desktop, 1.25x scale, zh-CN/en, light/dark, and auto-scrolls notice on dialog commit',
+        (tester) async {
+      final scenarios = <({
+        String name,
+        Size size,
+        Locale locale,
+        Map<String, dynamic> translations,
+        ThemeMode themeMode,
+        double textScale,
+      })>[
+        (
+          name: 'mobile-360-en-light-1.25x',
+          size: const Size(360, 640),
+          locale: const Locale('en'),
+          translations: testTranslations,
+          themeMode: ThemeMode.light,
+          textScale: 1.25,
+        ),
+        (
+          name: 'landscape-zh-dark-1.25x',
+          size: const Size(640, 360),
+          locale: const Locale('zh', 'CN'),
+          translations: zhTestTranslations,
+          themeMode: ThemeMode.dark,
+          textScale: 1.25,
+        ),
+        (
+          name: 'desktop-en-dark',
+          size: const Size(1280, 800),
+          locale: const Locale('en'),
+          translations: testTranslations,
+          themeMode: ThemeMode.dark,
+          textScale: 1.0,
+        ),
+      ];
+
+      for (final s in scenarios) {
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+        await tester.binding.setSurfaceSize(s.size);
+        final config = GetIt.I<PayloadConfig>();
+        config.paramConfig.nSamples = 1;
+        config.generationCount = 5;
+        final vm = _NoNetworkGenerationPageViewmodel();
+
+        await tester.pumpWidget(
+          localizedWithConfig(
+            locale: s.locale,
+            translations: s.translations,
+            themeMode: s.themeMode,
+            textScale: s.textScale,
+            home: GenerationPageView(viewmodel: vm),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(const Key('generation-settings-fab')));
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull, reason: '${s.name} open');
+
+        await openInputDialog(tester);
+        await tester.enterText(find.byKey(const Key('n-samples-input')), '4');
+        await tester.tap(find.text(s.translations['confirm'] as String).last);
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull, reason: '${s.name} commit');
+
+        final noticeFinder =
+            find.byKey(const Key('generation-settings-n-samples-notice'));
+        expect(noticeFinder, findsOneWidget, reason: s.name);
+
+        // Verify the notice card is scrolled into the AlertDialog scrollable viewport.
+        final dialogRect = tester.getRect(find.byType(AlertDialog));
+        final scrollRect = tester.getRect(find.descendant(
+          of: find.byType(GenerationSettingsView),
+          matching: find.byType(SingleChildScrollView),
+        ));
+        final noticeRect = tester.getRect(noticeFinder);
+        expect(noticeRect.top, greaterThanOrEqualTo(scrollRect.top - 1.0),
+            reason: '${s.name} notice top visible inside AlertDialog');
+        expect(noticeRect.top, lessThan(scrollRect.bottom),
+            reason: '${s.name} notice starts inside AlertDialog viewport');
+        if (noticeRect.height <= scrollRect.height) {
+          expect(noticeRect.bottom, lessThanOrEqualTo(dialogRect.bottom + 1.0),
+              reason: '${s.name} notice bottom visible inside AlertDialog');
+        }
+
+        await tester.tap(find.text(s.translations['confirm'] as String).last);
+        await tester.pumpAndSettle();
+        vm.dispose();
+      }
+    });
+  });
+}
+
+class _TestRecordingSaveConfigService extends ConfigService {
+  final List<Map<String, dynamic>> saves = [];
+  bool failNext = false;
+
+  @override
+  Future<void> saveConfig(Map<String, dynamic> jsonData) async {
+    await Future<void>.delayed(Duration.zero);
+    if (failNext) {
+      failNext = false;
+      throw StateError('simulated write failure');
+    }
+    saves.add(jsonData);
+  }
 }

@@ -1247,6 +1247,10 @@ class PayloadConfig extends ChangeNotifier {
         paramJson['model'] = validModel;
       }
     }
+    if (paramJson.containsKey('n_samples') &&
+        !_isValidMetadataSetting('n_samples', paramJson['n_samples'])) {
+      paramJson.remove('n_samples');
+    }
     final v4Prompt = json['v4_prompt'];
     if (!paramJson.containsKey('use_coords') &&
         v4Prompt is Map &&
@@ -2025,6 +2029,13 @@ class PayloadConfig extends ChangeNotifier {
 
   static bool _isValidMetadataSetting(String key, Object? value) {
     if (value == null) return false;
+    if (key == 'n_samples') {
+      return value is num &&
+          value.isFinite &&
+          value == value.roundToDouble() &&
+          value >= ParamConfig.minNSamples &&
+          value <= ParamConfig.maxNSamples;
+    }
     if (const {'sampler', 'noise_schedule'}.contains(key)) {
       return value is String && value.isNotEmpty;
     }
@@ -2033,7 +2044,6 @@ class PayloadConfig extends ChangeNotifier {
       'height',
       'scale',
       'steps',
-      'n_samples',
       'ucPreset',
       'controlnet_strength',
       'uncond_scale',

@@ -1241,4 +1241,129 @@ void main() {
     );
     expect(explicitClear.fixedProfile.characterConfigList, isEmpty);
   });
+
+  test(
+      'AC-08: invalid n_samples is ignored across single-field, selective, full, and availability imports while valid 1..8 imports',
+      () {
+    final invalidValues = <dynamic>[
+      0,
+      9,
+      -1,
+      1.5,
+      double.nan,
+      double.infinity,
+      '3',
+      null,
+    ];
+
+    for (final invalid in invalidValues) {
+      final config = _config();
+      config.fixedProfile.paramConfig.nSamples = 4;
+      final revBefore = config.importedFixedRevision;
+
+      // 1. Single-field metadata import (loadParamJson)
+      expect(
+        config.loadParamJson({'n_samples': invalid}),
+        0,
+        reason: 'single-field invalid n_samples=$invalid',
+      );
+      expect(config.fixedProfile.paramConfig.nSamples, 4);
+      expect(config.generationTarget, GenerationTarget.schemeRandom);
+      expect(config.importedFixedRevision, revBefore);
+
+      // 2. Partial metadata with valid steps + invalid n_samples
+      final mixedLoaded = config.loadParamJson({
+        'steps': 27,
+        'n_samples': invalid,
+      });
+      expect(mixedLoaded, 1, reason: 'mixed single-field n_samples=$invalid');
+      expect(config.fixedProfile.paramConfig.steps, 27);
+      expect(config.fixedProfile.paramConfig.nSamples, 4);
+
+      // 3. Availability, selective import, and full import when only n_samples is invalid
+      final onlyInvalid = _config();
+      onlyInvalid.fixedProfile.paramConfig.nSamples = 4;
+      final metaOnlyInvalid = <String, dynamic>{'n_samples': invalid};
+      expect(
+        onlyInvalid.metadataImportAvailability(metaOnlyInvalid).settings,
+        isFalse,
+        reason: 'availability invalid n_samples=$invalid',
+      );
+      expect(
+        onlyInvalid.importMetadataSelectively(
+          metaOnlyInvalid,
+          options: const MetadataImportOptions(
+            prompt: false,
+            undesiredContent: false,
+            characters: false,
+            settings: true,
+            seed: false,
+          ),
+        ),
+        0,
+      );
+      expect(onlyInvalid.importMetadataToFixedProfile(metaOnlyInvalid), 0);
+      expect(onlyInvalid.fixedProfile.paramConfig.nSamples, 4);
+
+      // 4. Selective & full import with valid steps + invalid n_samples skips n_samples
+      final withSteps = <String, dynamic>{
+        'steps': 25,
+        'n_samples': invalid,
+      };
+      final selective = _config();
+      final selectiveCount = selective.importMetadataSelectively(
+        withSteps,
+        options: const MetadataImportOptions(
+          prompt: false,
+          undesiredContent: false,
+          characters: false,
+          settings: true,
+          seed: false,
+        ),
+      );
+      final baseline = _config();
+      final baselineCount = baseline.importMetadataSelectively(
+        const {'steps': 25},
+        options: const MetadataImportOptions(
+          prompt: false,
+          undesiredContent: false,
+          characters: false,
+          settings: true,
+          seed: false,
+        ),
+      );
+      expect(selectiveCount, baselineCount);
+      expect(selective.fixedProfile.paramConfig.nSamples, 1);
+
+      final full = _config();
+      final fullCount = full.importMetadataToFixedProfile(withSteps);
+      final fullBaseline = _config();
+      final fullBaselineCount =
+          fullBaseline.importMetadataToFixedProfile(const {'steps': 25});
+      expect(fullCount, fullBaselineCount);
+      expect(full.fixedProfile.paramConfig.nSamples, 1);
+    }
+
+    // Valid integer values (1..8, including whole double like 2.0) import accurately into importedFixed.
+    final validTarget = _config();
+    expect(validTarget.loadParamJson({'n_samples': 6}), 1);
+    expect(validTarget.generationTarget, GenerationTarget.importedFixed);
+    expect(validTarget.fixedProfile.paramConfig.nSamples, 6);
+
+    final wholeDoubleTarget = _config();
+    expect(
+      wholeDoubleTarget.importMetadataSelectively(
+        const {'n_samples': 3.0},
+        options: const MetadataImportOptions(
+          prompt: false,
+          undesiredContent: false,
+          characters: false,
+          settings: true,
+          seed: false,
+        ),
+      ),
+      greaterThan(0),
+    );
+    expect(wholeDoubleTarget.fixedProfile.paramConfig.nSamples, 3);
+  });
 }
