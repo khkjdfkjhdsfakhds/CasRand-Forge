@@ -540,6 +540,29 @@ class PrepareI2iRequestUseCase {
     );
   }
 
+  /// Returns a cached batch synchronously if one is already prepared for the
+  /// exact [config] revision, target size, and background transparency.
+  static I2iRequestBatch? peekCachedBatch({
+    required I2IConfig config,
+    required int targetWidth,
+    required int targetHeight,
+    bool transparentBackground = false,
+  }) {
+    if (!config.hasImage) return null;
+    final configId = identityHashCode(config);
+    final revision = config.planRevision;
+    for (final entry in _batchCache) {
+      if (entry.configId == configId &&
+          entry.revision == revision &&
+          entry.targetWidth == targetWidth &&
+          entry.targetHeight == targetHeight &&
+          entry.transparentBackground == transparentBackground) {
+        return entry.batch;
+      }
+    }
+    return null;
+  }
+
   /// Builds the full request batch for one generation: a single img2img /
   /// inpaint request, or several focus tiles when the mask needs splitting.
   Future<I2iRequestBatch?> planBatch({

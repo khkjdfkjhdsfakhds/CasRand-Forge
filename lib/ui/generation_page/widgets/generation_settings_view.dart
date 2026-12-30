@@ -40,6 +40,9 @@ class _GenerationSettingsViewState extends State<GenerationSettingsView> {
     _lastObservedNSamples = viewmodel.payloadConfig.paramConfig.nSamples;
     _mergedListenable = _buildListenable();
     _mergedListenable.addListener(_handleEnvironmentChanged);
+    if (viewmodel.isI2iInpaintPendingSplitResolution) {
+      viewmodel.refreshCostEstimate();
+    }
   }
 
   @override
@@ -59,6 +62,7 @@ class _GenerationSettingsViewState extends State<GenerationSettingsView> {
   @override
   void dispose() {
     _mergedListenable.removeListener(_handleEnvironmentChanged);
+    viewmodel.cancelNSamplesDrag(notify: false);
     super.dispose();
   }
 
@@ -75,6 +79,7 @@ class _GenerationSettingsViewState extends State<GenerationSettingsView> {
     final toolActive = viewmodel.activeBatchTool != null;
 
     if (currentTarget != _lastTarget) {
+      viewmodel.cancelNSamplesDrag();
       _lastTarget = currentTarget;
       _lastObservedNSamples = currentN;
       _restoredSingleBanner = false;
@@ -82,6 +87,7 @@ class _GenerationSettingsViewState extends State<GenerationSettingsView> {
     }
 
     if (toolActive) {
+      viewmodel.cancelNSamplesDrag();
       _lastObservedNSamples = currentN;
       _restoredSingleBanner = false;
       return;
@@ -131,6 +137,7 @@ class _GenerationSettingsViewState extends State<GenerationSettingsView> {
     int nextValue, {
     required bool save,
     required bool fromDialog,
+    bool fromDragEnd = false,
   }) {
     if (!viewmodel.canEditNSamples) return;
     final previous = _lastObservedNSamples;
@@ -144,11 +151,18 @@ class _GenerationSettingsViewState extends State<GenerationSettingsView> {
     _applyingLocalEdit = true;
     try {
       setState(() {});
-      unawaited(viewmodel.setNSamples(
-        clamped,
-        save: save,
-        onSaveError: save ? _showSaveError : null,
-      ));
+      unawaited(
+        fromDragEnd
+            ? viewmodel.commitNSamplesDrag(
+                clamped,
+                onSaveError: _showSaveError,
+              )
+            : viewmodel.setNSamples(
+                clamped,
+                save: save,
+                onSaveError: save ? _showSaveError : null,
+              ),
+      );
       _lastObservedNSamples = viewmodel.payloadConfig.paramConfig.nSamples;
     } finally {
       _applyingLocalEdit = false;
@@ -159,10 +173,22 @@ class _GenerationSettingsViewState extends State<GenerationSettingsView> {
         if (!mounted || noticeContext == null || !noticeContext.mounted) {
           return;
         }
+        final renderObject = noticeContext.findRenderObject();
+        final scrollable = Scrollable.maybeOf(noticeContext);
+        var fitsInViewport = true;
+        if (renderObject is RenderBox &&
+            renderObject.hasSize &&
+            scrollable != null &&
+            scrollable.position.hasViewportDimension) {
+          fitsInViewport =
+              renderObject.size.height <= scrollable.position.viewportDimension;
+        }
         Scrollable.ensureVisible(
           noticeContext,
-          alignment: 0.0,
-          alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtStart,
+          alignment: fitsInViewport ? 1.0 : 0.0,
+          alignmentPolicy: fitsInViewport
+              ? ScrollPositionAlignmentPolicy.keepVisibleAtEnd
+              : ScrollPositionAlignmentPolicy.explicit,
           duration: const Duration(milliseconds: 200),
           curve: Curves.easeOut,
         );
@@ -202,10 +228,20 @@ class _GenerationSettingsViewState extends State<GenerationSettingsView> {
   }) {
     if (tool != null) return null;
     if (nSamples > 1) {
+      final splitInpaint = viewmodel.isSplitInpaintActive;
+      final pendingSplitCheck = viewmodel.isI2iInpaintPendingSplitResolution;
       final String detailText;
       if (isRandomMode && viewmodel.lockToAllCombinations) {
         if (oversized) {
           detailText = context.tr('n_samples_warning_oversized');
+        } else if (splitInpaint) {
+          detailText = context.tr(
+            'n_samples_warning_split_inpaint_finite',
+            namedArgs: {
+              'count': cycle.toString(),
+              'n': nSamples.toString(),
+            },
+          );
         } else {
           final total = cycle * BigInt.from(nSamples);
           detailText = context.tr(
@@ -217,6 +253,19 @@ class _GenerationSettingsViewState extends State<GenerationSettingsView> {
             },
           );
         }
+      } else if (splitInpaint) {
+        detailText = count > 0
+            ? context.tr(
+                'n_samples_warning_split_inpaint_finite',
+                namedArgs: {
+                  'count': count.toString(),
+                  'n': nSamples.toString(),
+                },
+              )
+            : context.tr(
+                'n_samples_warning_split_inpaint_unlimited',
+                namedArgs: {'n': nSamples.toString()},
+              );
       } else if (count > 0) {
         final total = BigInt.from(count) * BigInt.from(nSamples);
         detailText = context.tr(
@@ -270,6 +319,13 @@ class _GenerationSettingsViewState extends State<GenerationSettingsView> {
                 ),
                 const SizedBox(height: 4),
                 Text(detailText, style: theme.textTheme.bodySmall),
+                if (pendingSplitCheck) ...[
+                  const SizedBox(height: 4),
+                  Text(
+                    context.tr('n_samples_warning_inpaint_split_note'),
+                    style: theme.textTheme.bodySmall,
+                  ),
+                ],
                 const SizedBox(height: 4),
                 Text(
                   context.tr('n_samples_warning_cost_note'),
@@ -432,6 +488,9 @@ class _GenerationSettingsViewState extends State<GenerationSettingsView> {
                     'max': '${ParamConfig.maxNSamples}',
                   },
                 ),
+                onChangeStart: canEditNSamples
+                    ? (_) => viewmodel.beginNSamplesDrag()
+                    : null,
                 onChanged: canEditNSamples
                     ? (value) => _applyNSamplesEdit(
                           value.round(),
@@ -444,6 +503,7 @@ class _GenerationSettingsViewState extends State<GenerationSettingsView> {
                           value.round(),
                           save: true,
                           fromDialog: false,
+                          fromDragEnd: true,
                         )
                     : null,
                 onInputSubmitted: canEditNSamples

@@ -146,6 +146,15 @@ class AgentControlController extends ChangeNotifier {
     return Future<void>.sync(() => prefs.saveOutputToLocal = value);
   }
 
+  /// Awaits any in-flight save-output toggle write and returns the authoritative
+  /// persisted value so an agent run never locks onto an unpersisted toggle.
+  Future<bool> resolveSaveOutputToLocal() async {
+    while (_saveOutputWrite != null) {
+      await _saveOutputWrite;
+    }
+    return _persistedSaveOutputToLocal;
+  }
+
   Future<void> setSaveOutputToLocal(bool value) async {
     if (_desiredSaveOutputToLocal == value && _saveOutputError == null) {
       final pending = _saveOutputWrite;

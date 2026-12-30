@@ -9,6 +9,7 @@ import 'package:nai_casrand/data/models/api_request.dart';
 import 'package:nai_casrand/data/models/api_token_config.dart';
 import 'package:nai_casrand/data/models/batch_tool_snapshot.dart';
 import 'package:nai_casrand/data/models/command_status.dart';
+import 'package:nai_casrand/data/models/opus_usage.dart';
 import 'package:nai_casrand/data/models/payload_config.dart';
 import 'package:nai_casrand/data/services/account_service.dart';
 import 'package:nai_casrand/data/services/api_service.dart';
@@ -46,7 +47,17 @@ class _StubAccountService extends AccountService {
     required String proxy,
     bool forceRefresh = false,
   }) async =>
-      const SubscriptionInfo(anlas: 500, tier: 3, active: true);
+      SubscriptionInfo(
+        anlas: 500,
+        tier: 3,
+        active: true,
+        usage: OpusUsage(
+          percent: 10,
+          isNegative: false,
+          secondsPerPercent: 60,
+          observedAt: DateTime.now(),
+        ),
+      );
 }
 
 class _CapturingApiService extends ApiService {

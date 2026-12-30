@@ -37,6 +37,17 @@ import 'package:nai_casrand/ui/generation_page/view_models/generation_page_viewm
 import 'package:get_it/get_it.dart';
 
 class _FakeGenerationPort implements AgentGenerationPort {
+  static AgentResultView resultCard(String id) => AgentResultView(
+        identity: id,
+        status: 'succeeded',
+        title: '$id.png',
+        info: id,
+        imageBytes: Uint8List.fromList([1, 2, 3, 4]),
+        storageStatus: 'notSaved',
+        isStorageTerminal: true,
+        storagePhase: AgentResultStoragePhase.terminal,
+      );
+
   bool active = false;
   bool stopping = false;
   bool busy = false;
@@ -68,6 +79,15 @@ class _FakeGenerationPort implements AgentGenerationPort {
 
   @override
   int? get currentRunProducedCardCount => producedCardCount;
+
+  @override
+  int? get effectiveNSamples => null;
+
+  @override
+  bool get isSplitInpaintActive => false;
+
+  @override
+  Future<void> prepareForStart() async {}
 
   @override
   Listenable? get statusListenable => _notifier;
@@ -3744,28 +3764,48 @@ void main() {
       // Attempt tampering via update_config, import_config, and switch_config
       // while setting is true -> toggle false -> try tampering back to true.
       await controller.setSaveOutputToLocal(false);
-      await controller.service.call('update_config', {
-        'patch': {
-          'settings': {
+      await expectLater(
+        () => controller.service.call('update_config', {
+          'patch': {
+            'settings': {
+              'save_output_to_local': true,
+              'agentControlSaveOutputToLocal': true,
+              'agent_control_save_output_to_local': true,
+            },
             'save_output_to_local': true,
-            'agentControlSaveOutputToLocal': true,
-            'agent_control_save_output_to_local': true,
           },
-          'save_output_to_local': true,
-        },
-        'operations': [
-          {
-            'op': 'set',
-            'path': '/settings/save_output_to_local',
-            'value': true,
-          },
-          {
-            'op': 'set',
-            'path': '/settings/agentControlSaveOutputToLocal',
-            'value': true,
-          },
-        ],
-      });
+        }),
+        throwsA(isA<AgentControlException>()
+            .having((e) => e.code, 'code', 'protected_setting')
+            .having((e) => e.status, 'status', 403)),
+      );
+      await expectLater(
+        () => controller.service.call('update_config', {
+          'operations': [
+            {
+              'op': 'set',
+              'path': '/settings/save_output_to_local',
+              'value': true,
+            },
+          ],
+        }),
+        throwsA(isA<AgentControlException>()
+            .having((e) => e.code, 'code', 'protected_setting')
+            .having((e) => e.status, 'status', 403)),
+      );
+      await expectLater(
+        () => controller.service.call('update_config', {
+          'operations': [
+            {
+              'op': 'remove',
+              'path': '/settings/agentControlSaveOutputToLocal',
+            },
+          ],
+        }),
+        throwsA(isA<AgentControlException>()
+            .having((e) => e.code, 'code', 'protected_setting')
+            .having((e) => e.status, 'status', 403)),
+      );
       expect(controller.saveOutputToLocal, isFalse);
       expect(
         ((await controller.service.call('get_status', {})).data
@@ -3776,13 +3816,37 @@ void main() {
       final exported = Map<String, dynamic>.from(
         (await controller.service.call('export_config', {})).data as Map,
       );
+      expect(exported.containsKey('save_output_to_local'), isFalse);
+      expect(
+        (exported['settings'] as Map).containsKey('save_output_to_local'),
+        isFalse,
+      );
       exported['save_output_to_local'] = true;
-      (exported['settings'] as Map)['save_output_to_local'] = true;
-      (exported['settings'] as Map)['agentControlSaveOutputToLocal'] = true;
-      await controller.service.call('import_config', {
-        'config': exported,
-        'mode': 'replace_current',
-      });
+      await expectLater(
+        () => controller.service.call('import_config', {
+          'config': exported,
+          'mode': 'replace_current',
+        }),
+        throwsA(isA<AgentControlException>()
+            .having((e) => e.code, 'code', 'protected_setting')
+            .having((e) => e.status, 'status', 403)),
+      );
+      final exportedSettingsTamper = Map<String, dynamic>.from(
+        (await controller.service.call('export_config', {})).data as Map,
+      );
+      (exportedSettingsTamper['settings'] as Map)['save_output_to_local'] =
+          true;
+      (exportedSettingsTamper['settings']
+          as Map)['agentControlSaveOutputToLocal'] = true;
+      await expectLater(
+        () => controller.service.call('import_config', {
+          'config': exportedSettingsTamper,
+          'mode': 'save_as_new',
+        }),
+        throwsA(isA<AgentControlException>()
+            .having((e) => e.code, 'code', 'protected_setting')
+            .having((e) => e.status, 'status', 403)),
+      );
       expect(controller.saveOutputToLocal, isFalse);
 
       await controller.service.call('switch_config', {'uuid': secondUuid});
@@ -4275,6 +4339,326 @@ void main() {
       expect(savedRun['memory_capacity_reached'], isFalse);
       expect(files.savedNames, hasLength(205));
     });
+
+    test(
+        'H-01 & M-01: wait=true run A stays frozen across poll gap when run B starts and never detaches B listener',
+        () async {
+      final directory =
+          await Directory.systemTemp.createTemp('casrand-agent-h01-poll-gap-');
+      addTearDown(() async {
+        await Hive.close();
+        if (await directory.exists()) await directory.delete(recursive: true);
+      });
+      Hive.init(directory.path);
+      final box = await Hive.openBox<dynamic>('savedBox');
+      final store = ConfigService();
+      final config = PayloadConfig.fromJson(
+        await store.loadSavedConfigFromBox(box),
+      );
+      config.settings.debugApiEnabled = true;
+
+      final port = _FakeGenerationPort();
+      final service = AgentControlService(
+        payloadConfig: () => config,
+        configService: () => store,
+        generation: () => port,
+        saveOutputToLocal: () => false,
+        pollInterval: const Duration(milliseconds: 80),
+      );
+      addTearDown(service.dispose);
+
+      // Start Run A with wait=true and a 80ms poll gap.
+      final resultA = _FakeGenerationPort.resultCard('cmd-a');
+      port.onStart = () {
+        if (port.startCalls == 1) {
+          port.views.add(resultA);
+        }
+      };
+      final runAFuture = service.call('start_generation', {
+        'count': 1,
+        'wait': true,
+        'timeout_sec': 5,
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      // Finish Run A during poll gap -> listener freezes Run A!
+      port.active = false;
+      port._notifier.notifyListeners();
+
+      // Still inside poll gap: immediately check status (M-01: not active / not 409)
+      // and start Run B with a new card.
+      final statusBetween = (await service.call('get_status', {})).data as Map;
+      expect(statusBetween['generating'], isFalse);
+      expect(statusBetween['active_run_save_output_to_local'], isNull);
+
+      const resultB = AgentResultView(
+        identity: 'cmd-b',
+        status: 'running',
+        title: 'B.png',
+        info: 'B',
+        storagePhase: AgentResultStoragePhase.none,
+      );
+      port.onStart = () {
+        port.views.add(resultB);
+      };
+      final runBStart = (await service.call('start_generation', {
+        'count': 1,
+        'wait': false,
+      }))
+          .data as Map;
+      expect(runBStart['started'], isTrue);
+
+      // Wait for Run A's wait=true call to wake up cleanly.
+      final runA = (await runAFuture).data as Map;
+      expect(runA['generating'], isFalse);
+      expect(runA['retained_count'], 1);
+      final runAResults = runA['results'] as List;
+      expect(runAResults, hasLength(1));
+      expect((runAResults.single as Map)['title'], 'cmd-a.png');
+
+      // Run B's listener MUST STILL BE ATTACHED (A must not have detached it).
+      port.views[1] = _FakeGenerationPort.resultCard('cmd-b');
+      port.active = false;
+      port._notifier.notifyListeners();
+      final statusAfterB = (await service.call('get_status', {})).data as Map;
+      expect(statusAfterB['generating'], isFalse);
+      expect(statusAfterB['active_run_save_output_to_local'], isNull);
+
+      // M-01: Run C starts immediately without spurious 409.
+      port.onStart = () {};
+      final runC = (await service.call('start_generation', {
+        'count': 1,
+        'wait': false,
+      }))
+          .data as Map;
+      expect(runC['started'], isTrue);
+      port.active = false;
+      port._notifier.notifyListeners();
+    });
+
+    test(
+        'M-02: start_generation awaits in-flight saveOutputToLocal write and uses persisted rollback policy when write fails',
+        () async {
+      final directory =
+          await Directory.systemTemp.createTemp('casrand-agent-m02-save-race-');
+      final outputDir = Directory('${directory.path}/out')..createSync();
+      addTearDown(() async {
+        await Hive.close();
+        if (await directory.exists()) await directory.delete(recursive: true);
+      });
+      Hive.init(directory.path);
+      final realBox = await Hive.openBox<dynamic>('savedBox');
+      final putBox = _ControllablePutBox(realBox);
+      final store = ConfigService();
+      final config = PayloadConfig.fromJson(
+        await store.loadSavedConfigFromBox(realBox),
+      );
+      await GetIt.I.reset();
+      addTearDown(GetIt.I.reset);
+      final status = CommandStatus();
+      GetIt.I.registerSingleton(status);
+      GetIt.I.registerSingleton(config);
+      final png =
+          Uint8List.fromList(img.encodePng(img.Image(width: 8, height: 8)));
+      final files = _RecordingAgentFileService();
+      final storage = GeneratedImageStorageService(
+        desktopJpegSupported: false,
+        fileService: files,
+      );
+      addTearDown(() => storage.close(abandon: true));
+      final singleZip = Uint8List.fromList(
+        ZipEncoder().encode(
+          Archive()..addFile(ArchiveFile('image_0.png', png.length, png)),
+        )!,
+      );
+      final genVm = GenerationPageViewmodel(
+        apiService: _StubZipApiService(singleZip),
+        accountService: _NoopAccountService(),
+        fileService: files,
+        generatedImageStorage: storage,
+        preparationFeedbackBarrier: () async {},
+      );
+      addTearDown(genVm.dispose);
+      config.generationIntervalSec = 0;
+      config.settings
+        ..debugApiEnabled = true
+        ..outputFolderPath = outputDir.path
+        ..imageSaveFormat = GeneratedImageSaveFormat.png;
+
+      late final AgentControlController controller;
+      controller = AgentControlController(
+        preferences: HiveAgentControlPreferences(putBox),
+        appVersion: '1.0.7',
+        preferredPort: 0,
+        discoveryDirectory: () async => directory,
+        service: (_) => AgentControlService(
+          payloadConfig: () => config,
+          configService: () => store,
+          generation: () => ViewmodelGenerationPort(genVm, status),
+          saveOutputToLocal: () => controller.saveOutputToLocal,
+          resolveSaveOutputToLocal: controller.resolveSaveOutputToLocal,
+          pollInterval: const Duration(milliseconds: 5),
+        ),
+      );
+      addTearDown(controller.dispose);
+
+      // Start optimistic toggle to true while Hive write is paused and will fail.
+      final writeGate = Completer<void>();
+      putBox
+        ..putGate = writeGate
+        ..failAsync = true;
+      final toggleFuture = controller.setSaveOutputToLocal(true);
+      expect(controller.saveOutputToLocal, isTrue);
+
+      final genFuture = controller.service.call('start_generation', {
+        'count': 1,
+        'wait': true,
+        'timeout_sec': 10,
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      // Must NOT have started before preference write settles.
+      expect(status.isGenerationActive.value, isFalse);
+
+      writeGate.complete();
+      await toggleFuture;
+      final summary = (await genFuture).data as Map;
+      expect(controller.saveOutputToLocal, isFalse);
+      expect(summary['save_output_to_local'], isFalse);
+      expect(files.savedNames, isEmpty);
+    });
+
+    test(
+        'H-03, H-05, M-03 & L-02: rejects Agent mutations mid-drag/save, exposes effective counts and task docs, avoids Command refs, and uses storagePhase',
+        () async {
+      // L-02: storagePhase is authoritative over legacy status strings
+      expect(
+        const AgentResultView(
+          identity: 'x',
+          status: 'succeeded',
+          title: 'x.png',
+          info: 'x',
+          storageStatus: 'futurePendingPhase',
+          storagePhase: AgentResultStoragePhase.settling,
+        ).isStorageSettling,
+        isTrue,
+      );
+      expect(
+        const AgentResultView(
+          identity: 'y',
+          status: 'succeeded',
+          title: 'y.png',
+          info: 'y',
+          storageStatus: 'customTerminal',
+          storagePhase: AgentResultStoragePhase.terminal,
+        ).isStorageSettling,
+        isFalse,
+      );
+
+      final directory =
+          await Directory.systemTemp.createTemp('casrand-agent-h03-h05-');
+      addTearDown(() async {
+        await Hive.close();
+        if (await directory.exists()) await directory.delete(recursive: true);
+      });
+      Hive.init(directory.path);
+      final box = await Hive.openBox<dynamic>('savedBox');
+      final store = _PausingConfigService();
+      final config = PayloadConfig.fromJson(
+        await store.loadSavedConfigFromBox(box),
+      );
+      await GetIt.I.reset();
+      addTearDown(GetIt.I.reset);
+      final status = CommandStatus();
+      GetIt.I.registerSingleton(status);
+      GetIt.I.registerSingleton(config);
+      GetIt.I.registerSingleton<ConfigService>(store);
+      config.settings.debugApiEnabled = true;
+      config.paramConfig.nSamples = 3;
+      config.generationCount = 4;
+      config.generationIntervalSec = 0;
+
+      final png =
+          Uint8List.fromList(img.encodePng(img.Image(width: 8, height: 8)));
+      final tripleArchive = Archive();
+      for (var i = 0; i < 3; i++) {
+        tripleArchive.addFile(ArchiveFile('image_$i.png', png.length, png));
+      }
+      final tripleZip = Uint8List.fromList(ZipEncoder().encode(tripleArchive)!);
+      final genVm = GenerationPageViewmodel(
+        apiService: _StubZipApiService(tripleZip),
+        accountService: _NoopAccountService(),
+        fileService: _RecordingAgentFileService(),
+        preparationFeedbackBarrier: () async {},
+      );
+      addTearDown(genVm.dispose);
+
+      final service = AgentControlService(
+        payloadConfig: () => config,
+        configService: () => store,
+        generation: () => ViewmodelGenerationPort(genVm, status),
+        pollInterval: const Duration(milliseconds: 5),
+      );
+      addTearDown(service.dispose);
+
+      // H-05 tool schema + status fields
+      final startTool =
+          service.tools.firstWhere((t) => t.name == 'start_generation');
+      expect(startTool.description, contains('generation tasks'));
+      expect(startTool.description, contains('count × n_samples'));
+      expect(File('docs/agent-control.md').readAsStringSync(),
+          contains('count × n_samples'));
+
+      final st = (await service.call('get_status', {})).data as Map;
+      expect(st['generation_count'], 4);
+      expect(st['n_samples'], 3);
+      expect(st['effective_n_samples'], 3);
+      expect(st['expected_image_count'], 12);
+
+      // H-03 mid-drag blocks Agent start_generation & update_config
+      genVm.beginNSamplesDrag();
+      await genVm.setNSamples(8, save: false);
+      await expectLater(
+        () => service.call('start_generation', {'count': 1}),
+        throwsA(isA<AgentControlException>()
+            .having((e) => e.code, 'code', 'generation_in_progress')
+            .having((e) => e.status, 'status', 409)),
+      );
+      await expectLater(
+        () => service.call('update_config', {
+          'patch': {'generation_count': 2},
+        }),
+        throwsA(isA<AgentControlException>()
+            .having((e) => e.code, 'code', 'generation_in_progress')
+            .having((e) => e.status, 'status', 409)),
+      );
+
+      // Transition into paused save -> still blocks Agent, then failure rolls back cleanly
+      final saveGate = Completer<void>();
+      store
+        ..saveGate = saveGate
+        ..failNextSave = true;
+      final commitFuture = genVm.commitNSamplesDrag(6);
+      await Future<void>.delayed(Duration.zero);
+      expect(genVm.isSavingNSamples, isTrue);
+      await expectLater(
+        () => service.call('start_generation', {'count': 1}),
+        throwsA(isA<AgentControlException>()
+            .having((e) => e.code, 'code', 'generation_in_progress')),
+      );
+      saveGate.complete();
+      expect(await commitFuture, isFalse);
+      expect(config.paramConfig.nSamples, 3);
+
+      // Now Agent can start cleanly with persisted nSamples=3
+      final started = (await service.call('start_generation', {
+        'count': 2,
+        'wait': true,
+        'timeout_sec': 5,
+      }))
+          .data as Map;
+      expect(started['n_samples'], 3);
+      expect(started['effective_n_samples'], 3);
+      expect(started['expected_image_count'], 6);
+    });
   });
 
   group('AgentControlSettingsTiles', () {
@@ -4646,6 +5030,7 @@ class _ControllablePutBox implements Box<dynamic> {
   final Box<dynamic> delegate;
   bool failSync = false;
   bool failAsync = false;
+  Completer<void>? putGate;
 
   @override
   dynamic get(dynamic key, {dynamic defaultValue}) =>
@@ -4656,15 +5041,43 @@ class _ControllablePutBox implements Box<dynamic> {
     if (failSync) {
       throw StateError('simulated sync Hive put failure');
     }
-    if (failAsync) {
-      return Future<void>.error(StateError('simulated async Hive put failure'));
+    return _putAsync(key, value);
+  }
+
+  Future<void> _putAsync(dynamic key, dynamic value) async {
+    final gate = putGate;
+    if (gate != null) {
+      putGate = null;
+      await gate.future;
     }
-    return delegate.put(key, value);
+    if (failAsync) {
+      throw StateError('simulated async Hive put failure');
+    }
+    await delegate.put(key, value);
   }
 
   @override
   dynamic noSuchMethod(Invocation invocation) =>
       throw UnsupportedError('Unexpected Box call: $invocation');
+}
+
+class _PausingConfigService extends ConfigService {
+  Completer<void>? saveGate;
+  bool failNextSave = false;
+
+  @override
+  Future<void> saveConfig(Map<String, dynamic> jsonData) async {
+    final gate = saveGate;
+    if (gate != null) {
+      saveGate = null;
+      await gate.future;
+    }
+    if (failNextSave) {
+      failNextSave = false;
+      throw StateError('simulated save error');
+    }
+    await super.saveConfig(jsonData);
+  }
 }
 
 class _ControllableJpegEncoder implements GeneratedImageJpegEncoder {

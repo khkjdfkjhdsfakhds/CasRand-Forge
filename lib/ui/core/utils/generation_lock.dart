@@ -27,7 +27,8 @@ bool isGenerationBusy({
           status.isMutatingConfig.value)) {
     return true;
   }
-  if (vm != null && status != null && vm.isBusyPreparingOrSingle) {
+  if (vm != null &&
+      ((status != null && vm.isBusyPreparingOrSingle) || vm.isSavingNSamples)) {
     return true;
   }
   return false;

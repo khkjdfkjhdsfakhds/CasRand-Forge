@@ -375,6 +375,7 @@ class SliderListTile extends StatelessWidget {
   final double max;
   final int divisions;
   final ValueChanged<double>? onChanged;
+  final ValueChanged<double>? onChangeStart;
   final ValueChanged<double>? onChangeEnd;
   final ValueChanged<double>? onInputSubmitted;
   final Widget? leading;
@@ -397,6 +398,7 @@ class SliderListTile extends StatelessWidget {
     required this.max,
     required this.divisions,
     required this.onChanged,
+    this.onChangeStart,
     this.onChangeEnd,
     this.onInputSubmitted,
     this.leading,
@@ -461,6 +463,7 @@ class SliderListTile extends StatelessWidget {
               max: max,
               divisions: divisions,
               onChanged: onChanged,
+              onChangeStart: onChanged == null ? null : onChangeStart,
               onChangeEnd: onChanged == null ? null : onChangeEnd,
             ),
           ),

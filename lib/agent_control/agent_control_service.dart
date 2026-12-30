@@ -80,6 +80,14 @@ const protectedSettingKeys = <String>{
   'proxy',
 };
 
+/// Device-local agent control preferences that never live in saved configs
+/// and must be rejected explicitly if an agent attempts to write them.
+const _deviceOnlyAgentSettingKeys = <String>{
+  'save_output_to_local',
+  'agentControlSaveOutputToLocal',
+  'agent_control_save_output_to_local',
+};
+
 String sniffImageMimeType(Uint8List bytes) {
   bool startsWith(List<int> magic, [int offset = 0]) {
     if (bytes.length < offset + magic.length) return false;
@@ -160,10 +168,10 @@ typedef _UpdateTouches = ({
 class _AgentRunState {
   const _AgentRunState({
     required this.runId,
-    required this.baseline,
+    required this.baselineIds,
     required this.saveOutputToLocal,
-    this.ownedIdentities,
-    this.observedIdentities = const {},
+    this.ownedIds,
+    this.observedIds = const {},
     this.totalProducedCards,
     this.completedCount,
     this.settling = false,
@@ -171,27 +179,27 @@ class _AgentRunState {
   });
 
   final int runId;
-  final Set<Object> baseline;
+  final Set<int> baselineIds;
   final bool saveOutputToLocal;
-  final Set<Object>? ownedIdentities;
-  final Set<Object> observedIdentities;
+  final Set<int>? ownedIds;
+  final Set<int> observedIds;
   final int? totalProducedCards;
   final int? completedCount;
   final bool settling;
   final bool memoryCapacityReached;
 
-  bool get isFrozen => ownedIdentities != null;
+  bool get isFrozen => ownedIds != null;
 
-  _AgentRunState withObserved(Iterable<Object> nonBaselineIdentities) {
+  _AgentRunState withObserved(Iterable<int> nonBaselineIds) {
     if (isFrozen) return this;
-    final merged = {...observedIdentities, ...nonBaselineIdentities};
-    if (merged.length == observedIdentities.length) return this;
+    final merged = {...observedIds, ...nonBaselineIds};
+    if (merged.length == observedIds.length) return this;
     return _AgentRunState(
       runId: runId,
-      baseline: baseline,
+      baselineIds: baselineIds,
       saveOutputToLocal: saveOutputToLocal,
-      ownedIdentities: null,
-      observedIdentities: Set<Object>.unmodifiable(merged),
+      ownedIds: null,
+      observedIds: Set<int>.unmodifiable(merged),
       totalProducedCards: totalProducedCards,
       completedCount: completedCount,
       settling: settling,
@@ -200,7 +208,7 @@ class _AgentRunState {
   }
 
   _AgentRunState freeze({
-    required Set<Object> ownedIdentities,
+    required Set<int> ownedIds,
     required int totalProducedCards,
     required int completedCount,
     required bool settling,
@@ -208,13 +216,10 @@ class _AgentRunState {
   }) {
     return _AgentRunState(
       runId: runId,
-      baseline: baseline,
+      baselineIds: baselineIds,
       saveOutputToLocal: saveOutputToLocal,
-      ownedIdentities: Set<Object>.unmodifiable(ownedIdentities),
-      observedIdentities: Set<Object>.unmodifiable({
-        ...observedIdentities,
-        ...ownedIdentities,
-      }),
+      ownedIds: Set<int>.unmodifiable(ownedIds),
+      observedIds: const {},
       totalProducedCards: totalProducedCards,
       completedCount: completedCount,
       settling: settling,
@@ -226,10 +231,10 @@ class _AgentRunState {
     if (settling == nextSettling) return this;
     return _AgentRunState(
       runId: runId,
-      baseline: baseline,
+      baselineIds: baselineIds,
       saveOutputToLocal: saveOutputToLocal,
-      ownedIdentities: ownedIdentities,
-      observedIdentities: observedIdentities,
+      ownedIds: ownedIds,
+      observedIds: observedIds,
       totalProducedCards: totalProducedCards,
       completedCount: completedCount,
       settling: nextSettling,
@@ -249,6 +254,7 @@ class AgentControlService {
     void Function(String action)? onActivity,
     VoidCallback? onConfigReplaced,
     bool Function()? saveOutputToLocal,
+    Future<bool> Function()? resolveSaveOutputToLocal,
     Duration pollInterval = const Duration(milliseconds: 250),
   })  : _payloadConfig = payloadConfig,
         _configService = configService,
@@ -256,6 +262,7 @@ class AgentControlService {
         _onActivity = onActivity,
         _onConfigReplaced = onConfigReplaced,
         _saveOutputToLocal = saveOutputToLocal ?? _defaultSaveOutputToLocal,
+        _resolveSaveOutputToLocal = resolveSaveOutputToLocal,
         _pollInterval = pollInterval;
 
   static bool _defaultSaveOutputToLocal() => false;
@@ -266,11 +273,14 @@ class AgentControlService {
   final void Function(String action)? _onActivity;
   final VoidCallback? _onConfigReplaced;
   final bool Function() _saveOutputToLocal;
+  final Future<bool> Function()? _resolveSaveOutputToLocal;
   final Duration _pollInterval;
 
   final Expando<int> _resultIds = Expando('agentResultId');
+  final Map<Object, int> _valueResultIds = {};
   int _nextResultId = 1;
   int _nextRunId = 1;
+  final Map<int, _AgentRunState> _runStatesById = {};
   _AgentRunState? _activeRun;
   _AgentRunState? _lastCompletedRun;
   Listenable? _attachedStatusListenable;
@@ -301,7 +311,7 @@ class AgentControlService {
   }
 
   void _onPortStatusChanged() {
-    _syncRunState();
+    _syncActiveRun();
   }
 
   PayloadConfig get _config => _payloadConfig();
@@ -424,30 +434,77 @@ class AgentControlService {
     final json = source == null
         ? _config.toShareableJson()
         : PayloadConfig.fromJson(source).toShareableJson();
+    for (final key in _deviceOnlyAgentSettingKeys) {
+      json.remove(key);
+    }
     final settings = json['settings'];
     if (settings is Map) {
       for (final key in protectedSettingKeys) {
+        settings.remove(key);
+      }
+      for (final key in _deviceOnlyAgentSettingKeys) {
         settings.remove(key);
       }
     }
     return Map<String, dynamic>.from(deepCopyJson(json) as Map);
   }
 
-  /// Builds a full candidate from an agent-edited shareable document while
-  /// keeping this device's credentials and request destinations.
-  Map<String, dynamic> _candidateFrom(Map<String, dynamic> edited) {
+  void _rejectProtectedKeys(Map<String, dynamic> edited) {
+    final touched = <String>[
+      for (final key in _deviceOnlyAgentSettingKeys)
+        if (edited.containsKey(key)) key,
+    ];
     final settings = edited['settings'];
     if (settings is Map) {
-      final touched = protectedSettingKeys.where(settings.containsKey).toList();
-      if (touched.isNotEmpty) {
+      for (final key in protectedSettingKeys) {
+        if (settings.containsKey(key)) touched.add(key);
+      }
+      for (final key in _deviceOnlyAgentSettingKeys) {
+        if (settings.containsKey(key)) touched.add(key);
+      }
+    }
+    if (touched.isNotEmpty) {
+      throw AgentControlException(
+        'protected_setting',
+        'These settings can only be changed in the app: '
+            '${touched.toSet().join(', ')}.',
+        status: 403,
+      );
+    }
+  }
+
+  void _rejectRawDeviceOnlyUpdateInputs(
+    Map<String, dynamic>? patchMap,
+    List<dynamic>? operations,
+  ) {
+    if (patchMap != null) {
+      _rejectProtectedKeys(patchMap);
+    }
+    if (operations == null) return;
+    for (final raw in operations) {
+      if (raw is! Map) continue;
+      final path = raw['path'];
+      if (path is! String) continue;
+      final tokens = parseJsonPointer(path);
+      final touchesRootKey =
+          tokens.length == 1 && _deviceOnlyAgentSettingKeys.contains(tokens[0]);
+      final touchesSettingsKey = tokens.length == 2 &&
+          tokens[0] == 'settings' &&
+          _deviceOnlyAgentSettingKeys.contains(tokens[1]);
+      if (touchesRootKey || touchesSettingsKey) {
         throw AgentControlException(
           'protected_setting',
-          'These settings can only be changed in the app: '
-              '${touched.join(', ')}.',
+          'These settings can only be changed in the app: ${tokens.last}.',
           status: 403,
         );
       }
     }
+  }
+
+  /// Builds a full candidate from an agent-edited shareable document while
+  /// keeping this device's credentials and request destinations.
+  Map<String, dynamic> _candidateFrom(Map<String, dynamic> edited) {
+    _rejectProtectedKeys(edited);
     try {
       _store.validateConfigJson(edited);
       final live = _config.settings;
@@ -1113,7 +1170,15 @@ class AgentControlService {
   // ---------------------------------------------------------------------------
   // Results
 
-  int _resultId(Object identity) => _resultIds[identity] ??= _nextResultId++;
+  int _resultId(Object identity) {
+    if (identity is String ||
+        identity is num ||
+        identity is bool ||
+        identity is Record) {
+      return _valueResultIds[identity] ??= _nextResultId++;
+    }
+    return _resultIds[identity] ??= _nextResultId++;
+  }
 
   Map<String, dynamic> _resultJson(AgentResultView view) {
     return {
@@ -1154,20 +1219,37 @@ class AgentControlService {
   List<AgentResultView> _runResults(_AgentRunState? run) {
     if (run == null) return const [];
     final all = _port.results;
-    final owned = run.ownedIdentities;
+    final owned = run.ownedIds;
     if (owned != null) {
-      return all.where((view) => owned.contains(view.identity)).toList();
+      return all
+          .where((view) => owned.contains(_resultId(view.identity)))
+          .toList();
     }
-    return all.where((view) => !run.baseline.contains(view.identity)).toList();
+    return all
+        .where((view) => !run.baselineIds.contains(_resultId(view.identity)))
+        .toList();
+  }
+
+  void _pruneStoredRunStates() {
+    if (_runStatesById.length <= 8) return;
+    final activeId = _activeRun?.runId;
+    final completedId = _lastCompletedRun?.runId;
+    final sortedIds = _runStatesById.keys.toList()..sort();
+    for (final id in sortedIds) {
+      if (_runStatesById.length <= 8) break;
+      if (id == activeId || id == completedId) continue;
+      _runStatesById.remove(id);
+    }
   }
 
   _AgentRunState _recordRunTransition(
     _AgentRunState run, {
     required bool isSettling,
   }) {
+    _runStatesById[run.runId] = run;
     if (!isSettling) {
-      _detachPortListener();
       if (_activeRun?.runId == run.runId) {
+        _detachPortListener();
         _activeRun = null;
       }
     } else if (_activeRun?.runId == run.runId) {
@@ -1177,28 +1259,36 @@ class AgentControlService {
         _activeRun?.runId == run.runId) {
       _lastCompletedRun = run;
     }
+    _pruneStoredRunStates();
     return run;
   }
 
-  _AgentRunState? _syncRunState([_AgentRunState? targetRun]) {
-    var run = targetRun ?? _activeRun;
+  _AgentRunState? _syncRunById(int? runId) {
+    if (runId == null) return null;
+    var run = _runStatesById[runId];
     if (run == null) return null;
     final results = _port.results;
     if (!run.isFrozen) {
-      final nonBaseline = [
+      final nonBaselineIds = <int>[
         for (final view in results)
-          if (!run.baseline.contains(view.identity)) view,
+          if (!run.baselineIds.contains(_resultId(view.identity)))
+            _resultId(view.identity),
       ];
-      run = run.withObserved(nonBaseline.map((view) => view.identity));
+      run = run.withObserved(nonBaselineIds);
+      _runStatesById[run.runId] = run;
       if (!_starting && !_port.isActive && !_port.isStopping && !_port.isBusy) {
-        final owned = {for (final view in nonBaseline) view.identity};
-        final isSettling = nonBaseline.any(_isResultSettling);
+        final ownedIds = Set<int>.of(nonBaselineIds);
+        final isSettling = results.any(
+          (view) =>
+              ownedIds.contains(_resultId(view.identity)) &&
+              _isResultSettling(view),
+        );
         final portProduced = _port.currentRunProducedCardCount;
         final totalProduced = portProduced == null
-            ? run.observedIdentities.length
-            : max(run.observedIdentities.length, portProduced);
+            ? run.observedIds.length
+            : max(run.observedIds.length, portProduced);
         run = run.freeze(
-          ownedIdentities: owned,
+          ownedIds: ownedIds,
           totalProducedCards: totalProduced,
           completedCount: _port.completedCount,
           settling: isSettling,
@@ -1215,14 +1305,22 @@ class AgentControlService {
       return run;
     }
 
-    final owned = run.ownedIdentities!;
+    final owned = run.ownedIds!;
     final isSettling = results.any(
-      (view) => owned.contains(view.identity) && _isResultSettling(view),
+      (view) =>
+          owned.contains(_resultId(view.identity)) && _isResultSettling(view),
     );
     return _recordRunTransition(
       run.withSettling(isSettling),
       isSettling: isSettling,
     );
+  }
+
+  _AgentRunState? _syncActiveRun() {
+    final activeId = _activeRun?.runId;
+    if (activeId == null) return null;
+    _syncRunById(activeId);
+    return _activeRun;
   }
 
   AgentResultView _findResult(Map<String, dynamic> args) {
@@ -1251,84 +1349,75 @@ class AgentControlService {
     );
   }
 
-  static const _pendingStorageStatuses = <String>{
-    'queued',
-    'savingSessionPng',
-    'encoding',
-    'publishing',
-    'saving',
-  };
-
   bool _isResultSettling(AgentResultView view) {
     if (view.status == 'running') return true;
-    if (view.isStorageTerminal) return false;
-    return _pendingStorageStatuses.contains(view.storageStatus) ||
-        (view.imageBytes != null &&
-            view.currentFilePath == null &&
-            view.storageError == null);
+    return view.isStorageSettling;
   }
 
   Future<_AgentRunState?> _waitUntilIdle(
     Duration timeout,
-    _AgentRunState? run,
+    int? runId,
   ) async {
     final deadline = DateTime.now().add(timeout);
-    if (run == null) {
+    if (runId == null) {
       while (_generatorOccupied) {
         if (DateTime.now().isAfter(deadline)) return null;
         await Future<void>.delayed(_pollInterval);
       }
       return null;
     }
-    var current = _syncRunState(run) ?? run;
-    while (!current.isFrozen && _generatorOccupied) {
+    var current = _syncRunById(runId) ?? _runStatesById[runId];
+    if (current == null) return null;
+    while (!current!.isFrozen && _generatorOccupied) {
       if (DateTime.now().isAfter(deadline)) {
-        return _syncRunState(current) ?? current;
+        return _syncRunById(runId) ?? current;
       }
       await Future<void>.delayed(_pollInterval);
-      current = _syncRunState(current) ?? current;
+      current = _syncRunById(runId) ?? current;
     }
-    current = _syncRunState(current) ?? current;
+    current = _syncRunById(runId) ?? current;
     // Let the run's result cards finish saving (e.g. JPG conversion) so the
     // returned file paths are the final ones.
     final settleDeadline = DateTime.now().add(const Duration(seconds: 30));
-    while (current.settling || _runResults(current).any(_isResultSettling)) {
+    while (current!.settling || _runResults(current).any(_isResultSettling)) {
       if (DateTime.now().isAfter(settleDeadline) ||
           DateTime.now().isAfter(deadline)) {
-        return _syncRunState(current) ?? current;
+        return _syncRunById(runId) ?? current;
       }
       await Future<void>.delayed(_pollInterval);
-      current = _syncRunState(current) ?? current;
+      current = _syncRunById(runId) ?? current;
     }
-    return _syncRunState(current) ?? current;
+    return _syncRunById(runId) ?? current;
   }
 
   Map<String, dynamic> _runSummary(
     _AgentRunState? run, {
     bool timedOut = false,
   }) {
-    final results = _runResults(run);
+    final latestRun = run == null ? null : (_runStatesById[run.runId] ?? run);
+    final results = _runResults(latestRun);
     final retainedCount = results.length;
-    final totalProduced = run == null
+    final totalProduced = latestRun == null
         ? retainedCount
         : max(
             retainedCount,
-            run.totalProducedCards ??
+            latestRun.totalProducedCards ??
                 max(
-                  run.observedIdentities.length,
+                  latestRun.observedIds.length,
                   _port.currentRunProducedCardCount ?? 0,
                 ),
           );
     final evictedCount = max(0, totalProduced - retainedCount);
-    final memoryCapacityReached = run == null
+    final memoryCapacityReached = latestRun == null
         ? false
-        : (run.isFrozen
-            ? run.memoryCapacityReached
+        : (latestRun.isFrozen
+            ? latestRun.memoryCapacityReached
             : _port.memoryCapacityReached);
     return {
-      'generating': run != null && run.isFrozen ? false : _port.isActive,
+      'generating':
+          latestRun != null && latestRun.isFrozen ? false : _port.isActive,
       if (timedOut) 'timed_out': true,
-      'completed_count': run?.completedCount ?? _port.completedCount,
+      'completed_count': latestRun?.completedCount ?? _port.completedCount,
       'retained_count': retainedCount,
       'evicted_count': evictedCount,
       'memory_capacity_reached': memoryCapacityReached,
@@ -1489,11 +1578,32 @@ class AgentControlService {
     return matches.single;
   }
 
+  ({int nSamples, int effectiveNSamples, int? expectedImageCount})
+      _effectiveImageExpectation(PayloadConfig config) {
+    final configured = config.paramConfig.nSamples;
+    final effective = max(1, _port.effectiveNSamples ?? configured);
+    final int? taskCount = config.lockToAllCombinations
+        ? config.totalCombinationTaskCount
+        : (config.generationCount == 0 ? null : config.generationCount);
+    int? expectedImages;
+    if (taskCount != null) {
+      final total = BigInt.from(taskCount) * BigInt.from(effective);
+      if (total <= BigInt.from(0x7fffffffffffffff)) {
+        expectedImages = total.toInt();
+      }
+    }
+    return (
+      nSamples: configured,
+      effectiveNSamples: effective,
+      expectedImageCount: expectedImages,
+    );
+  }
+
   // ---------------------------------------------------------------------------
   // Tool handlers
 
   Future<AgentToolResult> _getStatus(Map<String, dynamic> _) async {
-    final activeRun = _syncRunState();
+    final activeRun = _syncActiveRun();
     final config = _config;
     int? combinations;
     try {
@@ -1501,6 +1611,7 @@ class AgentControlService {
     } catch (_) {
       combinations = null;
     }
+    final imageExpectation = _effectiveImageExpectation(config);
     final results = _port.results;
     return AgentToolResult({
       'generating': _port.isActive,
@@ -1508,6 +1619,9 @@ class AgentControlService {
       'busy': _port.isBusy,
       'completed_count': _port.completedCount,
       'generation_count': config.generationCount,
+      'n_samples': imageExpectation.nSamples,
+      'effective_n_samples': imageExpectation.effectiveNSamples,
+      'expected_image_count': imageExpectation.expectedImageCount,
       'lock_to_all_combinations': config.lockToAllCombinations,
       if (combinations != null) 'total_combinations': combinations,
       'prompt_mode': config.promptMode.name,
@@ -1577,6 +1691,7 @@ class AgentControlService {
       _requireIdle();
       final before = _shareableConfig();
       var edited = _shareableConfig();
+      _rejectRawDeviceOnlyUpdateInputs(patchMap, operationList);
       if (patchMap != null && patchMap.containsKey('prompt_schemes')) {
         throw const AgentControlException(
           'use_scheme_tools',
@@ -2134,7 +2249,7 @@ class AgentControlService {
   }
 
   Future<AgentToolResult> _startGeneration(Map<String, dynamic> args) async {
-    final existingRun = _syncRunState();
+    final existingRun = _syncActiveRun();
     if (_generatorOccupied || _mutatingConfig || existingRun != null) {
       throw const AgentControlException(
         'generation_in_progress',
@@ -2177,28 +2292,33 @@ class AgentControlService {
           );
         });
       }
+      await _port.prepareForStart();
+      final resolveSave = _resolveSaveOutputToLocal;
+      saveOutputToLocal =
+          resolveSave != null ? await resolveSave() : _saveOutputToLocal();
       _requirePortIdle();
-      if (_syncRunState() != null) {
+      if (_syncActiveRun() != null) {
         throw const AgentControlException(
           'generation_in_progress',
           'Generation is already running.',
           status: 409,
         );
       }
-      saveOutputToLocal = _saveOutputToLocal();
       run = _AgentRunState(
         runId: _nextRunId++,
-        baseline: Set<Object>.unmodifiable(
-          _port.results.map((view) => view.identity),
+        baselineIds: Set<int>.unmodifiable(
+          _port.results.map((view) => _resultId(view.identity)),
         ),
         saveOutputToLocal: saveOutputToLocal,
       );
+      _runStatesById[run.runId] = run;
       _activeRun = run;
       _attachPortListener();
       _port.start(saveToLocalOutput: saveOutputToLocal);
     } catch (error) {
       if (_activeRun != null && !_port.isActive) {
         _detachPortListener();
+        _runStatesById.remove(_activeRun!.runId);
         _activeRun = null;
       }
       rethrow;
@@ -2206,9 +2326,13 @@ class AgentControlService {
       _starting = false;
     }
     if (!_port.isActive) {
-      _detachPortListener();
-      _activeRun = null;
-      final added = _runResults(run);
+      final failedRun = _runStatesById[run.runId] ?? run;
+      if (_activeRun?.runId == run.runId) {
+        _detachPortListener();
+        _activeRun = null;
+      }
+      _runStatesById.remove(run.runId);
+      final added = _runResults(failedRun);
       final reason = added.isEmpty
           ? 'The generator did not start. The prompt combination cycle may be '
               'too large for "lock to all combinations", or no account is '
@@ -2216,16 +2340,22 @@ class AgentControlService {
           : '${added.last.title}\n${added.last.info}'.trim();
       throw AgentControlException('start_failed', reason, status: 409);
     }
-    _lastCompletedRun = run;
+    _lastCompletedRun = _syncRunById(run.runId) ?? run;
     _onActivity?.call('start_generation');
     final effectiveCount = _config.generationCount;
+    final imageExpectation = _effectiveImageExpectation(_config);
     if (args['wait'] == true) {
-      final settledRun = await _waitUntilIdle(timeout, run) ?? run;
+      final settledRun = await _waitUntilIdle(timeout, run.runId) ??
+          _runStatesById[run.runId] ??
+          run;
       final timedOut =
           (!settledRun.isFrozen && _generatorOccupied) || settledRun.settling;
       return AgentToolResult({
         'started': true,
         'count': effectiveCount,
+        'n_samples': imageExpectation.nSamples,
+        'effective_n_samples': imageExpectation.effectiveNSamples,
+        'expected_image_count': imageExpectation.expectedImageCount,
         'save_output_to_local': settledRun.saveOutputToLocal,
         ..._runSummary(settledRun, timedOut: timedOut),
       });
@@ -2233,13 +2363,16 @@ class AgentControlService {
     return AgentToolResult({
       'started': true,
       'count': effectiveCount,
+      'n_samples': imageExpectation.nSamples,
+      'effective_n_samples': imageExpectation.effectiveNSamples,
+      'expected_image_count': imageExpectation.expectedImageCount,
       'unlimited': effectiveCount == 0,
       'save_output_to_local': saveOutputToLocal,
     });
   }
 
   Future<AgentToolResult> _stopGeneration(Map<String, dynamic> args) async {
-    final activeRun = _syncRunState();
+    final activeRun = _syncActiveRun();
     final wasActive = _port.isActive;
     if (wasActive) {
       _port.stop();
@@ -2248,7 +2381,7 @@ class AgentControlService {
     if (args['wait'] != false && wasActive) {
       final settled = await _waitUntilIdle(
         const Duration(seconds: 120),
-        activeRun,
+        activeRun?.runId,
       );
       return AgentToolResult({
         'was_generating': wasActive,
@@ -2257,7 +2390,7 @@ class AgentControlService {
     }
     return AgentToolResult({
       'was_generating': wasActive,
-      ..._runSummary(_syncRunState(activeRun) ?? _lastCompletedRun),
+      ..._runSummary(_syncRunById(activeRun?.runId) ?? _lastCompletedRun),
     });
   }
 
@@ -2265,9 +2398,11 @@ class AgentControlService {
     final timeout = Duration(
       seconds: _optionalInt(args, 'timeout_sec', min: 1, max: 3600) ?? 300,
     );
-    final activeRun = _syncRunState();
+    final activeRun = _syncActiveRun();
     if (activeRun != null) {
-      final settled = await _waitUntilIdle(timeout, activeRun) ?? activeRun;
+      final settled = await _waitUntilIdle(timeout, activeRun.runId) ??
+          _runStatesById[activeRun.runId] ??
+          activeRun;
       final timedOut =
           (!settled.isFrozen && _generatorOccupied) || settled.settling;
       return AgentToolResult(_runSummary(settled, timedOut: timedOut));
@@ -2708,19 +2843,24 @@ class AgentControlService {
       ),
       AgentTool(
         name: 'start_generation',
-        description: 'Press Generate. "count" sets how many images to make '
-            '(0 = until stopped; omitted = the configured count). With '
-            'wait=true the call returns when the run ends (timeout_sec, '
-            'default 300) together with its results. Writing results to the '
-            'local output folder follows the app\'s Agent control setting '
-            '(save_output_to_local, off by default, captured at run start; '
-            'changes take effect from the next run). Memory-only runs retain '
-            'up to 200 cards on the generation page (lost on app exit or '
-            'clearing), stop automatically before exceeding the 200-card limit, '
-            'and report retained_count, evicted_count, and '
-            'memory_capacity_reached; images remain readable via '
-            'get_result_image. Otherwise poll get_status or call '
-            'wait_for_generation. This spends the user\'s NovelAI Anlas '
+        description: 'Press Generate. "count" sets how many generation tasks '
+            '(API request cycles) to run (0 = until stopped; omitted = the '
+            'configured count). In regular generation each task produces '
+            'n_samples images (so total images = count × n_samples; check '
+            'effective_n_samples and expected_image_count in get_status first). '
+            'Split-mask Inpaint pins 1 image per tile and produces 1 composite '
+            'image per task; Enhance produces 1 per task; Director Tools '
+            'bg-removal returns 3 variant images per task. With wait=true the '
+            'call returns when the run ends (timeout_sec, default 300) together '
+            'with its results. Writing results to the local output folder '
+            'follows the app\'s Agent control setting (save_output_to_local, '
+            'off by default, captured at run start; changes take effect from '
+            'the next run). Memory-only runs retain up to 200 cards on the '
+            'generation page (lost on app exit or clearing), stop '
+            'automatically before exceeding the 200-card limit, and report '
+            'retained_count, evicted_count, and memory_capacity_reached; images '
+            'remain readable via get_result_image. Otherwise poll get_status or '
+            'call wait_for_generation. This spends the user\'s NovelAI Anlas '
             'exactly like the app\'s button.',
         inputSchema: schema({
           'count': {'type': 'integer', 'minimum': 0},

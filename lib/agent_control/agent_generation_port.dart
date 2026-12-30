@@ -4,6 +4,10 @@ import 'package:nai_casrand/data/models/command_status.dart';
 import 'package:nai_casrand/data/models/info_card_content.dart';
 import 'package:nai_casrand/ui/generation_page/view_models/generation_page_viewmodel.dart';
 
+/// Explicit storage phase of a result card so agent waiting logic never relies
+/// on hardcoded storage status name strings.
+enum AgentResultStoragePhase { none, settling, terminal }
+
 /// A read-only snapshot of one result card on the generation page.
 class AgentResultView {
   /// Stable identity of the card; snapshots of the same card share it.
@@ -20,6 +24,7 @@ class AgentResultView {
   final String? storageStatus;
   final String? storageError;
   final bool isStorageTerminal;
+  final AgentResultStoragePhase? storagePhase;
   final int? anlasCost;
   final int? anlasRemaining;
   final String? message;
@@ -36,10 +41,28 @@ class AgentResultView {
     this.storageStatus,
     this.storageError,
     this.isStorageTerminal = false,
+    this.storagePhase,
     this.anlasCost,
     this.anlasRemaining,
     this.message,
   });
+
+  /// Whether image storage is actively in flight (neither absent nor terminal).
+  bool get isStorageSettling {
+    if (storagePhase != null) {
+      return storagePhase == AgentResultStoragePhase.settling;
+    }
+    if (isStorageTerminal) return false;
+    return (storageStatus != null &&
+            storageError == null &&
+            storageStatus != 'saved' &&
+            storageStatus != 'notSaved' &&
+            storageStatus != 'failed') ||
+        (storageStatus == null &&
+            imageBytes != null &&
+            currentFilePath == null &&
+            storageError == null);
+  }
 }
 
 /// The generation controls an agent may use. The app binds it to the same
@@ -55,6 +78,9 @@ abstract class AgentGenerationPort {
   Listenable? get statusListenable => null;
   bool get memoryCapacityReached => false;
   int? get currentRunProducedCardCount => null;
+  int? get effectiveNSamples => null;
+  bool get isSplitInpaintActive => false;
+  Future<void> prepareForStart() async {}
   void start({bool saveToLocalOutput = true});
   void stop();
   void beginConfigMutation();
@@ -74,7 +100,10 @@ class ViewmodelGenerationPort implements AgentGenerationPort {
   bool get isStopping => _status.isStopping.value;
 
   @override
-  bool get isBusy => _viewmodel.isBusyPreparingOrSingle;
+  bool get isBusy =>
+      _viewmodel.isBusyPreparingOrSingle ||
+      _viewmodel.isDraggingNSamples ||
+      _viewmodel.isSavingNSamples;
 
   @override
   int get completedCount => _status.currentGenerationCount;
@@ -84,6 +113,15 @@ class ViewmodelGenerationPort implements AgentGenerationPort {
 
   @override
   int? get currentRunProducedCardCount => _viewmodel.lastRunProducedCardCount;
+
+  @override
+  int? get effectiveNSamples => _viewmodel.effectiveSamplesPerTask;
+
+  @override
+  bool get isSplitInpaintActive => _viewmodel.isSplitInpaintActive;
+
+  @override
+  Future<void> prepareForStart() => _viewmodel.ensureI2iCostEstimateReady();
 
   Listenable? _statusListenable;
 
@@ -142,6 +180,11 @@ class ViewmodelGenerationPort implements AgentGenerationPort {
       storageStatus: artifact?.status.name,
       storageError: artifact?.failure?.toString(),
       isStorageTerminal: artifact?.isTerminal ?? false,
+      storagePhase: artifact == null
+          ? AgentResultStoragePhase.none
+          : (artifact.isTerminal
+              ? AgentResultStoragePhase.terminal
+              : AgentResultStoragePhase.settling),
       anlasCost: content.anlasCost,
       anlasRemaining: content.anlasRemaining,
       message: waiting?.message ?? unknown?.message,

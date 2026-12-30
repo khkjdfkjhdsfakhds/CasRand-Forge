@@ -2224,25 +2224,144 @@ void main() {
         expect(noticeFinder, findsOneWidget, reason: s.name);
 
         // Verify the notice card is scrolled into the AlertDialog scrollable viewport.
-        final dialogRect = tester.getRect(find.byType(AlertDialog));
-        final scrollRect = tester.getRect(find.descendant(
+        final scrollFinder = find.descendant(
           of: find.byType(GenerationSettingsView),
           matching: find.byType(SingleChildScrollView),
-        ));
+        );
+        final scrollRect = tester.getRect(scrollFinder);
         final noticeRect = tester.getRect(noticeFinder);
         expect(noticeRect.top, greaterThanOrEqualTo(scrollRect.top - 1.0),
             reason: '${s.name} notice top visible inside AlertDialog');
         expect(noticeRect.top, lessThan(scrollRect.bottom),
             reason: '${s.name} notice starts inside AlertDialog viewport');
         if (noticeRect.height <= scrollRect.height) {
-          expect(noticeRect.bottom, lessThanOrEqualTo(dialogRect.bottom + 1.0),
+          expect(noticeRect.bottom, lessThanOrEqualTo(scrollRect.bottom + 1.0),
               reason: '${s.name} notice bottom visible inside AlertDialog');
+          if (s.locale.languageCode == 'en') {
+            final costNoteRect = tester
+                .getRect(find.textContaining('at most the 1st base image'));
+            expect(
+                costNoteRect.bottom, lessThanOrEqualTo(scrollRect.bottom + 1.0),
+                reason: '${s.name} Opus cost note visible inside scrollRect');
+          }
         }
 
         await tester.tap(find.text(s.translations['confirm'] as String).last);
         await tester.pumpAndSettle();
         vm.dispose();
       }
+    });
+
+    testWidgets(
+        'M-04, H-03 & M-06: split-inpaint shows composite count, drag dispose rolls back nSamples, and bottom-edge edit scrolls notice into view',
+        (tester) async {
+      await tester.binding.setSurfaceSize(const Size(420, 420));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      const splitBatch = I2iRequestBatch(
+        plans: [
+          I2iRequestPlan(
+            imageB64: 'a',
+            maskB64: 'm1',
+            width: 1024,
+            height: 1024,
+            strength: 0.7,
+            noise: 0.0,
+            addOriginalImage: false,
+            composite: null,
+            summary: 't1',
+          ),
+          I2iRequestPlan(
+            imageB64: 'b',
+            maskB64: 'm2',
+            width: 1024,
+            height: 1024,
+            strength: 0.7,
+            noise: 0.0,
+            addOriginalImage: false,
+            composite: null,
+            summary: 't2',
+          ),
+        ],
+        serial: false,
+        summary: 'split',
+      );
+      final config = GetIt.I<PayloadConfig>();
+      config
+        ..generationCount = 5
+        ..paramConfig.nSamples = 4;
+      config.i2iConfig.setPreparedImage(
+        Uint8List.fromList(img.encodePng(img.Image(width: 16, height: 16))),
+        width: 2560,
+        height: 1600,
+      );
+      config.i2iConfig.setMask(
+        Uint8List.fromList(img.encodePng(img.Image(width: 16, height: 16))),
+        [],
+      );
+      config.setI2iEnabled(true);
+
+      final vm = GenerationPageViewmodel(
+        prepareI2iBatch: ({
+          required config,
+          required targetWidth,
+          required targetHeight,
+          required transparentBackground,
+        }) async =>
+            splitBatch,
+      );
+      addTearDown(vm.dispose);
+
+      // M-04: shows composite count (5), NOT 5 × 4 = 20
+      await vm.ensureI2iCostEstimateReady();
+      await tester.pumpWidget(
+        localizedWithConfig(
+          home: Scaffold(body: GenerationSettingsView(viewmodel: vm)),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('produces 5 composite image(s) total'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('5 × 4 = 20'), findsNothing);
+
+      // M-06: scroll settings slightly down so n_samples sits near bottom, then commit -> keeps card visible in scrollRect
+      config.setI2iEnabled(false);
+      config.paramConfig.nSamples = 1;
+      config.notifyExternalChange();
+      await tester.pumpAndSettle();
+      await tester.drag(
+          find.byType(SingleChildScrollView), const Offset(0, -140));
+      await tester.pumpAndSettle();
+      await openInputDialog(tester);
+      await tester.enterText(find.byKey(const Key('n-samples-input')), '4');
+      await tester.tap(find.text('Confirm').last);
+      await tester.pumpAndSettle();
+      final scrollRect = tester.getRect(find.byType(SingleChildScrollView));
+      final noticeRect = tester.getRect(
+          find.byKey(const Key('generation-settings-n-samples-notice')));
+      expect(noticeRect.top, greaterThanOrEqualTo(scrollRect.top - 1.0));
+      expect(noticeRect.bottom, lessThanOrEqualTo(scrollRect.bottom + 1.0));
+
+      // H-03: drag mid-way and unmount dialog -> drag state clears and rolls back to persisted 4
+      final sliderFinder = find.descendant(
+        of: find.byKey(const Key('generation-settings-n-samples')),
+        matching: find.byType(Slider),
+      );
+      await tester.ensureVisible(sliderFinder);
+      await tester.pumpAndSettle();
+      final sliderBox = tester.getRect(sliderFinder);
+      final drag = await tester.startGesture(sliderBox.center);
+      await drag.moveTo(Offset(sliderBox.right - 12, sliderBox.center.dy));
+      await tester.pump();
+      expect(vm.isDraggingNSamples, isTrue);
+      expect(vm.nSamples, isNot(4));
+      await tester.pumpWidget(const SizedBox.shrink());
+      await drag.cancel();
+      await tester.pump();
+      expect(vm.isDraggingNSamples, isFalse);
+      expect(vm.nSamples, 4);
     });
   });
 }
