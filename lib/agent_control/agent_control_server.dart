@@ -38,6 +38,14 @@ get_config document into update_config.patch (any patch.prompt_schemes is
 unconditionally rejected); always send minimal incremental patches (without
 prompt_schemes) or JSON Pointer operations (/prompt_schemes/<index>/...), and
 use the *_prompt_scheme tools for scheme management.
+By default agent-triggered generations stay in memory on the generation
+page (up to the 200-card history limit; lost on app exit or when cards are
+cleared/evicted) and are not written to the local output folder unless
+enabled in Settings -> Agent control (get_status.save_output_to_local,
+effective from the next run; get_status.active_run_save_output_to_local
+reports the active or settling run's policy). Memory-only runs stop
+automatically before exceeding the 200-card limit; images remain readable
+via get_result_image.
 Every generation spends the user's NovelAI Anlas, so generate only what the
 user asked for. Credentials are never exposed.''';
 

@@ -612,6 +612,8 @@
     "settings_group_agent_control": "Agent control",
     "agent_control_enable": "Allow agent control",
     "agent_control_hint": "Lets agents such as Claude or Codex edit configurations, generate and fetch results in the background. Local connections only, access token required.",
+    "agent_control_save_output": "Save agent-generated images to output folder",
+    "agent_control_save_output_hint": "When off, agent-generated images stay in memory on the generation page (up to 200 cards; lost on app exit or clearing) for agents to read without writing to the local output folder. Changes take effect from the next agent run. Manual generation is unaffected.",
     "agent_control_running": "On · {url}",
     "agent_control_failed": "Could not start: {error}",
     "agent_control_copy_command": "Copy Claude Code setup command",

@@ -6,6 +6,7 @@ CasRand Forge 桌面版（macOS、Windows）内置一个只监听本机的控制
 
 1. 打开 **设置 → Agent 控制 → 允许 Agent 控制**。默认关闭。
 2. 开启后，软件会在 Application Support 目录写入连接信息文件 `agent-control.json`，内容包括地址、访问口令和接入命令。关闭开关或退出软件时会删除这个文件。
+3. 如需让 Agent 触发的出图同时写入本地输出目录，可开启 **设置 → Agent 控制 → Agent 出图保存到本地输出目录**（默认关闭，修改从下一轮 Agent 生成生效）。关闭时，Agent 生成的图片仅保留在生成页和内存中供 `get_result_image` 或 REST 接口读取，不会创建临时存储目录、加入 JPEG 转码队列或写入本地输出文件夹（受生成页历史列表最多保留 200 张上限限制，超出前将自动停止排入新任务，且软件退出或清空记录后不可恢复）；手动点击“生成”不受影响，Agent 也不能擅自修改该开关。
 
 | 平台 | 连接信息文件位置 |
 |---|---|
@@ -42,14 +43,14 @@ curl -s -H "Authorization: Bearer <口令>" http://127.0.0.1:47823/api/v1/status
 
 | 工具 | 作用 |
 |---|---|
-| `get_status` | 生成状态、进度、当前配置、生效模型、提示词模式（`prompt_mode` / `using_imported_fixed` / `prompt_scheme_mode` / `active_profile_pointer`）和参考图状态 |
+| `get_status` | 生成状态、进度、当前配置、生效模型、提示词模式（`prompt_mode` / `using_imported_fixed` / `prompt_scheme_mode` / `active_profile_pointer`）、`save_output_to_local`（当前设备开关）、`active_run_save_output_to_local`（正在运行或等待存储收敛轮次的捕获策略，空闲或手动运行时为 `null`）和参考图状态 |
 | `get_config` / `update_config` | 读取或修改整份配置，包括随机/固定提示词、角色、模型、尺寸、步数、CFG、采样器、种子、数量、方案模式、独立导入固定区、输出文件夹和保存格式等。修改方式为 JSON Merge Patch 或按 JSON Pointer 修改 |
 | `get_prompt_tree` / `set_prompt_node` | 列出顶层随机区、当前方案固定区（`/prompt_schemes/<cur>/fixed_profile`）和独立导入固定区（`/imported_fixed_profile`）的节点，并按注释路径（例如 `测试用/画师`）或 JSON Pointer 修改单个节点；跨区重名时会返回候选指针 |
 | `list_prompt_schemes` / `switch_prompt_scheme` / `create_prompt_scheme` / `rename_prompt_scheme` / `move_prompt_scheme` / `delete_prompt_scheme` | 管理当前配置的双模式提示词方案及独立导入固定区。每个方案各自持有随机区和固定区并记住自身 `mode`（`random` / `fixed`）。`switch_prompt_scheme` 可传 `index` 或 `name`（二选一，同时传入会被拒绝，另可配 `mode`）切换方案，或单独传 `imported_fixed: true` 切换到独立导入区（不可与 `index`/`name`/`mode` 混用）。`create_prompt_scheme` 默认 `activate: true`，在方案下创建会复制当前方案的双侧内容与模式，在独立导入区下创建会复制 `/imported_fixed_profile` 生成 `fixed` 模式方案 |
 | `list_configs` / `switch_config` / `save_config_as` / `rename_config` / `delete_config` | 管理已保存的配置 |
 | `export_config` / `import_config` | 整体导出或导入配置 |
 | `add_reference_image` / `clear_reference_images` / `set_reference_feature` / `list_reference_images` | 按文件路径加载图生图原图、Vibe Transfer 和 Precise Reference 参考图，或开关这些功能 |
-| `start_generation` / `stop_generation` / `wait_for_generation` | 开始生成（可指定张数，并等待结束）、停止生成 |
+| `start_generation` / `stop_generation` / `wait_for_generation` | 开始生成（可指定张数，并等待结束；内存模式下会在接近生成页 200 张保留上限时自动停止，并返回 `retained_count`、`evicted_count`、`memory_capacity_reached`）、停止生成 |
 | `list_results` / `get_result_image` | 结果列表（含保存路径、提示词和参数），以及结果缩略图或原图 |
 
 ### 双模式方案与独立导入固定区指针

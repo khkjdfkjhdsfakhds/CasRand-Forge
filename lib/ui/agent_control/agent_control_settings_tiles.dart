@@ -37,6 +37,22 @@ class AgentControlSettingsTiles extends StatelessWidget {
               value: controller.enabled,
               onChanged: controller.setEnabled,
             ),
+            if (controller.enabled)
+              SwitchListTile(
+                key: const Key('agent-control-save-output'),
+                secondary: const Icon(Icons.save_alt_outlined),
+                title: Text(tr('agent_control_save_output')),
+                subtitle: Text(tr('agent_control_save_output_hint')),
+                value: controller.saveOutputToLocal,
+                onChanged: (value) async {
+                  await controller.setSaveOutputToLocal(value);
+                  if (context.mounted &&
+                      controller.saveOutputError != null &&
+                      ScaffoldMessenger.maybeOf(context) != null) {
+                    showErrorBar(context, '${controller.saveOutputError}');
+                  }
+                },
+              ),
             if (running) ...[
               ListTile(
                 key: const Key('agent-control-copy-command'),

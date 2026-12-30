@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 import 'package:image/image.dart' as img;
@@ -155,6 +156,88 @@ typedef _UpdateTouches = ({
   bool removedFixedProfileInOps,
 });
 
+@immutable
+class _AgentRunState {
+  const _AgentRunState({
+    required this.runId,
+    required this.baseline,
+    required this.saveOutputToLocal,
+    this.ownedIdentities,
+    this.observedIdentities = const {},
+    this.totalProducedCards,
+    this.completedCount,
+    this.settling = false,
+    this.memoryCapacityReached = false,
+  });
+
+  final int runId;
+  final Set<Object> baseline;
+  final bool saveOutputToLocal;
+  final Set<Object>? ownedIdentities;
+  final Set<Object> observedIdentities;
+  final int? totalProducedCards;
+  final int? completedCount;
+  final bool settling;
+  final bool memoryCapacityReached;
+
+  bool get isFrozen => ownedIdentities != null;
+
+  _AgentRunState withObserved(Iterable<Object> nonBaselineIdentities) {
+    if (isFrozen) return this;
+    final merged = {...observedIdentities, ...nonBaselineIdentities};
+    if (merged.length == observedIdentities.length) return this;
+    return _AgentRunState(
+      runId: runId,
+      baseline: baseline,
+      saveOutputToLocal: saveOutputToLocal,
+      ownedIdentities: null,
+      observedIdentities: Set<Object>.unmodifiable(merged),
+      totalProducedCards: totalProducedCards,
+      completedCount: completedCount,
+      settling: settling,
+      memoryCapacityReached: memoryCapacityReached,
+    );
+  }
+
+  _AgentRunState freeze({
+    required Set<Object> ownedIdentities,
+    required int totalProducedCards,
+    required int completedCount,
+    required bool settling,
+    required bool memoryCapacityReached,
+  }) {
+    return _AgentRunState(
+      runId: runId,
+      baseline: baseline,
+      saveOutputToLocal: saveOutputToLocal,
+      ownedIdentities: Set<Object>.unmodifiable(ownedIdentities),
+      observedIdentities: Set<Object>.unmodifiable({
+        ...observedIdentities,
+        ...ownedIdentities,
+      }),
+      totalProducedCards: totalProducedCards,
+      completedCount: completedCount,
+      settling: settling,
+      memoryCapacityReached: memoryCapacityReached,
+    );
+  }
+
+  _AgentRunState withSettling(bool nextSettling) {
+    if (settling == nextSettling) return this;
+    return _AgentRunState(
+      runId: runId,
+      baseline: baseline,
+      saveOutputToLocal: saveOutputToLocal,
+      ownedIdentities: ownedIdentities,
+      observedIdentities: observedIdentities,
+      totalProducedCards: totalProducedCards,
+      completedCount: completedCount,
+      settling: nextSettling,
+      memoryCapacityReached: memoryCapacityReached,
+    );
+  }
+}
+
 /// Every operation an agent can perform. The MCP and REST endpoints are thin
 /// transports over [tools]; all edits go through [PayloadConfig] and
 /// [ConfigService] exactly like the app's own pages.
@@ -165,27 +248,61 @@ class AgentControlService {
     required AgentGenerationPort Function() generation,
     void Function(String action)? onActivity,
     VoidCallback? onConfigReplaced,
+    bool Function()? saveOutputToLocal,
     Duration pollInterval = const Duration(milliseconds: 250),
   })  : _payloadConfig = payloadConfig,
         _configService = configService,
         _generation = generation,
         _onActivity = onActivity,
         _onConfigReplaced = onConfigReplaced,
+        _saveOutputToLocal = saveOutputToLocal ?? _defaultSaveOutputToLocal,
         _pollInterval = pollInterval;
+
+  static bool _defaultSaveOutputToLocal() => false;
 
   final PayloadConfig Function() _payloadConfig;
   final ConfigService Function() _configService;
   final AgentGenerationPort Function() _generation;
   final void Function(String action)? _onActivity;
   final VoidCallback? _onConfigReplaced;
+  final bool Function() _saveOutputToLocal;
   final Duration _pollInterval;
 
   final Expando<int> _resultIds = Expando('agentResultId');
   int _nextResultId = 1;
-  Set<Object>? _runBaseline;
+  int _nextRunId = 1;
+  _AgentRunState? _activeRun;
+  _AgentRunState? _lastCompletedRun;
+  Listenable? _attachedStatusListenable;
   bool _starting = false;
   int _mutatingConfigDepth = 0;
   Future<void> _mutationTail = Future<void>.value();
+
+  void dispose() {
+    _detachPortListener();
+  }
+
+  void _attachPortListener() {
+    final listenable = _port.statusListenable;
+    if (listenable == null ||
+        identical(_attachedStatusListenable, listenable)) {
+      return;
+    }
+    _detachPortListener();
+    listenable.addListener(_onPortStatusChanged);
+    _attachedStatusListenable = listenable;
+  }
+
+  void _detachPortListener() {
+    final listenable = _attachedStatusListenable;
+    if (listenable == null) return;
+    listenable.removeListener(_onPortStatusChanged);
+    _attachedStatusListenable = null;
+  }
+
+  void _onPortStatusChanged() {
+    _syncRunState();
+  }
 
   PayloadConfig get _config => _payloadConfig();
   ConfigService get _store => _configService();
@@ -1034,11 +1151,80 @@ class AgentControlService {
     return value.toString();
   }
 
-  List<AgentResultView> _runResults() {
-    final baseline = _runBaseline;
+  List<AgentResultView> _runResults(_AgentRunState? run) {
+    if (run == null) return const [];
     final all = _port.results;
-    if (baseline == null) return const [];
-    return all.where((view) => !baseline.contains(view.identity)).toList();
+    final owned = run.ownedIdentities;
+    if (owned != null) {
+      return all.where((view) => owned.contains(view.identity)).toList();
+    }
+    return all.where((view) => !run.baseline.contains(view.identity)).toList();
+  }
+
+  _AgentRunState? _syncRunState([_AgentRunState? targetRun]) {
+    var run = targetRun ?? _activeRun;
+    if (run == null) return null;
+    final results = _port.results;
+    if (!run.isFrozen) {
+      final nonBaseline = [
+        for (final view in results)
+          if (!run.baseline.contains(view.identity)) view,
+      ];
+      run = run.withObserved(nonBaseline.map((view) => view.identity));
+      if (!_starting && !_port.isActive && !_port.isStopping && !_port.isBusy) {
+        final owned = {for (final view in nonBaseline) view.identity};
+        final isSettling = nonBaseline.any(_isResultSettling);
+        final portProduced = _port.currentRunProducedCardCount;
+        final totalProduced = portProduced == null
+            ? run.observedIdentities.length
+            : max(run.observedIdentities.length, portProduced);
+        run = run.freeze(
+          ownedIdentities: owned,
+          totalProducedCards: totalProduced,
+          completedCount: _port.completedCount,
+          settling: isSettling,
+          memoryCapacityReached: _port.memoryCapacityReached,
+        );
+        if (!isSettling) {
+          _detachPortListener();
+          if (_activeRun?.runId == run.runId) {
+            _activeRun = null;
+          }
+        } else if (_activeRun?.runId == run.runId) {
+          _activeRun = run;
+        }
+        if (_lastCompletedRun?.runId == run.runId ||
+            _activeRun?.runId == run.runId) {
+          _lastCompletedRun = run;
+        }
+        return run;
+      }
+      if (_activeRun?.runId == run.runId) {
+        _activeRun = run;
+      }
+      if (_lastCompletedRun?.runId == run.runId) {
+        _lastCompletedRun = run;
+      }
+      return run;
+    }
+
+    final owned = run.ownedIdentities!;
+    final isSettling = results.any(
+      (view) => owned.contains(view.identity) && _isResultSettling(view),
+    );
+    run = run.withSettling(isSettling);
+    if (!isSettling) {
+      _detachPortListener();
+      if (_activeRun?.runId == run.runId) {
+        _activeRun = null;
+      }
+    } else if (_activeRun?.runId == run.runId) {
+      _activeRun = run;
+    }
+    if (_lastCompletedRun?.runId == run.runId) {
+      _lastCompletedRun = run;
+    }
+    return run;
   }
 
   AgentResultView _findResult(Map<String, dynamic> args) {
@@ -1075,35 +1261,79 @@ class AgentControlService {
     'saving',
   };
 
-  Future<void> _waitUntilIdle(Duration timeout) async {
+  bool _isResultSettling(AgentResultView view) {
+    if (view.status == 'running') return true;
+    if (view.isStorageTerminal) return false;
+    return _pendingStorageStatuses.contains(view.storageStatus) ||
+        (view.imageBytes != null &&
+            view.currentFilePath == null &&
+            view.storageError == null);
+  }
+
+  Future<_AgentRunState?> _waitUntilIdle(
+    Duration timeout,
+    _AgentRunState? run,
+  ) async {
     final deadline = DateTime.now().add(timeout);
-    while (_generatorOccupied) {
-      if (DateTime.now().isAfter(deadline)) return;
-      await Future<void>.delayed(_pollInterval);
+    if (run == null) {
+      while (_generatorOccupied) {
+        if (DateTime.now().isAfter(deadline)) return null;
+        await Future<void>.delayed(_pollInterval);
+      }
+      return null;
     }
+    var current = _syncRunState(run) ?? run;
+    while (!current.isFrozen && _generatorOccupied) {
+      if (DateTime.now().isAfter(deadline)) {
+        return _syncRunState(current) ?? current;
+      }
+      await Future<void>.delayed(_pollInterval);
+      current = _syncRunState(current) ?? current;
+    }
+    current = _syncRunState(current) ?? current;
     // Let the run's result cards finish saving (e.g. JPG conversion) so the
     // returned file paths are the final ones.
     final settleDeadline = DateTime.now().add(const Duration(seconds: 30));
-    while (_runResults().any((view) =>
-        view.status == 'running' ||
-        _pendingStorageStatuses.contains(view.storageStatus) ||
-        (view.imageBytes != null &&
-            view.currentFilePath == null &&
-            view.storageError == null))) {
+    while (current.settling || _runResults(current).any(_isResultSettling)) {
       if (DateTime.now().isAfter(settleDeadline) ||
           DateTime.now().isAfter(deadline)) {
-        return;
+        return _syncRunState(current) ?? current;
       }
       await Future<void>.delayed(_pollInterval);
+      current = _syncRunState(current) ?? current;
     }
+    return _syncRunState(current) ?? current;
   }
 
-  Map<String, dynamic> _runSummary({bool timedOut = false}) {
-    final results = _runResults();
+  Map<String, dynamic> _runSummary(
+    _AgentRunState? run, {
+    bool timedOut = false,
+  }) {
+    final results = _runResults(run);
+    final retainedCount = results.length;
+    final totalProduced = run == null
+        ? retainedCount
+        : max(
+            retainedCount,
+            run.totalProducedCards ??
+                max(
+                  run.observedIdentities.length,
+                  _port.currentRunProducedCardCount ?? 0,
+                ),
+          );
+    final evictedCount = max(0, totalProduced - retainedCount);
+    final memoryCapacityReached = run == null
+        ? false
+        : (run.isFrozen
+            ? run.memoryCapacityReached
+            : _port.memoryCapacityReached);
     return {
-      'generating': _port.isActive,
+      'generating': run != null && run.isFrozen ? false : _port.isActive,
       if (timedOut) 'timed_out': true,
-      'completed_count': _port.completedCount,
+      'completed_count': run?.completedCount ?? _port.completedCount,
+      'retained_count': retainedCount,
+      'evicted_count': evictedCount,
+      'memory_capacity_reached': memoryCapacityReached,
       'results': results.map(_resultJson).toList(),
     };
   }
@@ -1265,6 +1495,7 @@ class AgentControlService {
   // Tool handlers
 
   Future<AgentToolResult> _getStatus(Map<String, dynamic> _) async {
+    final activeRun = _syncRunState();
     final config = _config;
     int? combinations;
     try {
@@ -1288,6 +1519,8 @@ class AgentControlService {
       'active_profile_pointer': _activeProfilePointer(),
       'model': config.paramConfig.model,
       'current_config': _currentConfigInfo(),
+      'save_output_to_local': _saveOutputToLocal(),
+      'active_run_save_output_to_local': activeRun?.saveOutputToLocal,
       'has_api_token': config.settings.effectiveApiTokens.isNotEmpty ||
           config.settings.apiKey.isNotEmpty,
       'references': {
@@ -1903,7 +2136,8 @@ class AgentControlService {
   }
 
   Future<AgentToolResult> _startGeneration(Map<String, dynamic> args) async {
-    if (_generatorOccupied || _mutatingConfig) {
+    final existingRun = _syncRunState();
+    if (_generatorOccupied || _mutatingConfig || existingRun != null) {
       throw const AgentControlException(
         'generation_in_progress',
         'Generation is already running.',
@@ -1918,6 +2152,8 @@ class AgentControlService {
     // Not queued with the other edits: a waiting run must not block
     // stop_generation. [_starting] closes the gap until the port is active.
     _starting = true;
+    var saveOutputToLocal = false;
+    late final _AgentRunState run;
     try {
       // Let earlier accepted edits finish before the run reads the config.
       await _mutationTail;
@@ -1944,13 +2180,37 @@ class AgentControlService {
         });
       }
       _requirePortIdle();
-      _runBaseline = _port.results.map((view) => view.identity).toSet();
-      _port.start();
+      if (_syncRunState() != null) {
+        throw const AgentControlException(
+          'generation_in_progress',
+          'Generation is already running.',
+          status: 409,
+        );
+      }
+      saveOutputToLocal = _saveOutputToLocal();
+      run = _AgentRunState(
+        runId: _nextRunId++,
+        baseline: Set<Object>.unmodifiable(
+          _port.results.map((view) => view.identity),
+        ),
+        saveOutputToLocal: saveOutputToLocal,
+      );
+      _activeRun = run;
+      _attachPortListener();
+      _port.start(saveToLocalOutput: saveOutputToLocal);
+    } catch (error) {
+      if (_activeRun != null && !_port.isActive) {
+        _detachPortListener();
+        _activeRun = null;
+      }
+      rethrow;
     } finally {
       _starting = false;
     }
     if (!_port.isActive) {
-      final added = _runResults();
+      _detachPortListener();
+      _activeRun = null;
+      final added = _runResults(run);
       final reason = added.isEmpty
           ? 'The generator did not start. The prompt combination cycle may be '
               'too large for "lock to all combinations", or no account is '
@@ -1958,35 +2218,48 @@ class AgentControlService {
           : '${added.last.title}\n${added.last.info}'.trim();
       throw AgentControlException('start_failed', reason, status: 409);
     }
+    _lastCompletedRun = run;
     _onActivity?.call('start_generation');
     final effectiveCount = _config.generationCount;
     if (args['wait'] == true) {
-      await _waitUntilIdle(timeout);
+      final settledRun = await _waitUntilIdle(timeout, run) ?? run;
+      final timedOut =
+          (!settledRun.isFrozen && _generatorOccupied) || settledRun.settling;
       return AgentToolResult({
         'started': true,
         'count': effectiveCount,
-        ..._runSummary(timedOut: _generatorOccupied),
+        'save_output_to_local': settledRun.saveOutputToLocal,
+        ..._runSummary(settledRun, timedOut: timedOut),
       });
     }
     return AgentToolResult({
       'started': true,
       'count': effectiveCount,
       'unlimited': effectiveCount == 0,
+      'save_output_to_local': saveOutputToLocal,
     });
   }
 
   Future<AgentToolResult> _stopGeneration(Map<String, dynamic> args) async {
+    final activeRun = _syncRunState();
     final wasActive = _port.isActive;
     if (wasActive) {
       _port.stop();
       _onActivity?.call('stop_generation');
     }
     if (args['wait'] != false && wasActive) {
-      await _waitUntilIdle(const Duration(seconds: 120));
+      final settled = await _waitUntilIdle(
+        const Duration(seconds: 120),
+        activeRun,
+      );
+      return AgentToolResult({
+        'was_generating': wasActive,
+        ..._runSummary(settled ?? _lastCompletedRun),
+      });
     }
     return AgentToolResult({
       'was_generating': wasActive,
-      ..._runSummary(),
+      ..._runSummary(_syncRunState(activeRun) ?? _lastCompletedRun),
     });
   }
 
@@ -1994,8 +2267,18 @@ class AgentControlService {
     final timeout = Duration(
       seconds: _optionalInt(args, 'timeout_sec', min: 1, max: 3600) ?? 300,
     );
-    await _waitUntilIdle(timeout);
-    return AgentToolResult(_runSummary(timedOut: _generatorOccupied));
+    final activeRun = _syncRunState();
+    if (activeRun != null) {
+      final settled = await _waitUntilIdle(timeout, activeRun) ?? activeRun;
+      final timedOut =
+          (!settled.isFrozen && _generatorOccupied) || settled.settling;
+      return AgentToolResult(_runSummary(settled, timedOut: timedOut));
+    }
+    if (_generatorOccupied) {
+      await _waitUntilIdle(timeout, null);
+      return AgentToolResult(_runSummary(null, timedOut: _generatorOccupied));
+    }
+    return AgentToolResult(_runSummary(_lastCompletedRun));
   }
 
   Future<AgentToolResult> _listResults(Map<String, dynamic> args) async {
@@ -2082,7 +2365,8 @@ class AgentControlService {
         name: 'get_status',
         description: 'Generation state, progress, current configuration, '
             'effective model, prompt_mode, using_imported_fixed, '
-            'prompt_scheme, prompt_scheme_mode, active_profile_pointer, and '
+            'prompt_scheme, prompt_scheme_mode, active_profile_pointer, '
+            'save_output_to_local, active_run_save_output_to_local, and '
             'reference-image state.',
         inputSchema: empty,
         handler: _getStatus,
@@ -2429,9 +2713,17 @@ class AgentControlService {
         description: 'Press Generate. "count" sets how many images to make '
             '(0 = until stopped; omitted = the configured count). With '
             'wait=true the call returns when the run ends (timeout_sec, '
-            'default 300) together with its results; otherwise poll '
-            'get_status or call wait_for_generation. This spends the '
-            "user's NovelAI Anlas exactly like the app's button.",
+            'default 300) together with its results. Writing results to the '
+            'local output folder follows the app\'s Agent control setting '
+            '(save_output_to_local, off by default, captured at run start; '
+            'changes take effect from the next run). Memory-only runs retain '
+            'up to 200 cards on the generation page (lost on app exit or '
+            'clearing), stop automatically before exceeding the 200-card limit, '
+            'and report retained_count, evicted_count, and '
+            'memory_capacity_reached; images remain readable via '
+            'get_result_image. Otherwise poll get_status or call '
+            'wait_for_generation. This spends the user\'s NovelAI Anlas '
+            'exactly like the app\'s button.',
         inputSchema: schema({
           'count': {'type': 'integer', 'minimum': 0},
           'wait': {'type': 'boolean'},
@@ -2451,7 +2743,8 @@ class AgentControlService {
       AgentTool(
         name: 'wait_for_generation',
         description: 'Wait until the current run finishes (timeout_sec, '
-            'default 300) and return the results it produced.',
+            'default 300) and return the results it produced along with '
+            'retained_count, evicted_count, and memory_capacity_reached.',
         inputSchema: schema({
           'timeout_sec': {'type': 'integer', 'minimum': 1},
         }),
@@ -2472,8 +2765,11 @@ class AgentControlService {
         name: 'get_result_image',
         description: 'Return a result image (the latest when id is '
             'omitted). size=preview (default) is a JPEG scaled to max_edge '
-            '(default 768); size=full is the original file. The saved file '
-            'path is included as well.',
+            '(default 768); size=full is the original image bytes (from memory '
+            'or disk). Results remain available while retained on the '
+            'generation page (up to 200 cards, lost on exit/clearing); the '
+            'saved file path is included when written to the local output '
+            'folder.',
         inputSchema: schema({
           'id': {'type': 'integer', 'minimum': 1},
           'size': {

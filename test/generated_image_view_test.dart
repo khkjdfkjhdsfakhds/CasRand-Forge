@@ -51,6 +51,10 @@ void main() {
       isNull,
     );
     expect(
+      generatedImageStorageStatusKey(GeneratedImageStorageStatus.notSaved),
+      isNull,
+    );
+    expect(
       generatedImageStorageStatusKey(GeneratedImageStorageStatus.jpegSaved),
       isNull,
     );

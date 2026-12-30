@@ -5,11 +5,13 @@ import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   test('English and Chinese localization resources expose identical keys', () {
-    final english = jsonDecode(File('assets/l10n/en.json').readAsStringSync())
-        as Map<String, dynamic>;
-    final chinese =
-        jsonDecode(File('assets/l10n/zh-CN.json').readAsStringSync())
-            as Map<String, dynamic>;
+    final englishRaw = File('assets/l10n/en.json').readAsStringSync();
+    final chineseRaw = File('assets/l10n/zh-CN.json').readAsStringSync();
+    expect(englishRaw, isNot(contains('\r')));
+    expect(chineseRaw, isNot(contains('\r')));
+
+    final english = jsonDecode(englishRaw) as Map<String, dynamic>;
+    final chinese = jsonDecode(chineseRaw) as Map<String, dynamic>;
 
     expect(english.keys.toSet().difference(chinese.keys.toSet()), isEmpty);
     expect(chinese.keys.toSet().difference(english.keys.toSet()), isEmpty);
