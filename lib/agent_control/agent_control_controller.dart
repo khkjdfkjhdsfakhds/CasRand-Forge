@@ -22,6 +22,8 @@ bool get agentControlPlatformSupported {
 abstract class AgentControlPreferences {
   bool get enabled;
   set enabled(bool value);
+  bool get saveOutputToLocal;
+  set saveOutputToLocal(bool value);
   String? get token;
   set token(String? value);
 }
@@ -36,6 +38,18 @@ class HiveAgentControlPreferences implements AgentControlPreferences {
 
   @override
   set enabled(bool value) => _box.put('agentControlEnabled', value);
+
+  @override
+  bool get saveOutputToLocal =>
+      _box.get('agentControlSaveOutputToLocal') == true;
+
+  @override
+  set saveOutputToLocal(bool value) =>
+      _box.put('agentControlSaveOutputToLocal', value);
+
+  Future<void> persistSaveOutputToLocal(bool value) => Future<void>.sync(
+        () => _box.put('agentControlSaveOutputToLocal', value),
+      );
 
   @override
   String? get token {
@@ -65,6 +79,9 @@ class AgentControlController extends ChangeNotifier {
     this.preferredPort = agentControlDefaultPort,
   })  : _serviceFactory = service,
         _preferences = preferences,
+        _saveOutputToLocal = preferences.saveOutputToLocal,
+        _persistedSaveOutputToLocal = preferences.saveOutputToLocal,
+        _desiredSaveOutputToLocal = preferences.saveOutputToLocal,
         _discoveryDirectory =
             discoveryDirectory ?? getApplicationSupportDirectory;
 
@@ -74,11 +91,19 @@ class AgentControlController extends ChangeNotifier {
   final String appVersion;
   final int preferredPort;
 
-  late final AgentControlService service = _serviceFactory(this);
+  AgentControlService? _serviceInstance;
+  AgentControlService get service => _serviceInstance ??= _serviceFactory(this);
   AgentControlServer? _server;
   Future<void> _transition = Future<void>.value();
+  bool _saveOutputToLocal;
+  bool _persistedSaveOutputToLocal;
+  bool _desiredSaveOutputToLocal;
+  int _saveOutputRevision = 0;
+  Future<void>? _saveOutputWrite;
+  Object? _saveOutputError;
 
   Object? lastError;
+  Object? get saveOutputError => _saveOutputError;
   String? discoveryFilePath;
   AgentActivity? lastActivity;
 
@@ -90,6 +115,7 @@ class AgentControlController extends ChangeNotifier {
   Stream<AgentActivity> get activities => _activities.stream;
 
   bool get enabled => _preferences.enabled;
+  bool get saveOutputToLocal => _saveOutputToLocal;
   bool get isRunning => _server?.isRunning ?? false;
   int? get port => _server?.port;
   String? get token => _preferences.token;
@@ -111,6 +137,60 @@ class AgentControlController extends ChangeNotifier {
   }
 
   void notifyConfigReplaced() => configRevision.value++;
+
+  Future<void> _writeSaveOutputPreference(bool value) {
+    final prefs = _preferences;
+    if (prefs is HiveAgentControlPreferences) {
+      return prefs.persistSaveOutputToLocal(value);
+    }
+    return Future<void>.sync(() => prefs.saveOutputToLocal = value);
+  }
+
+  Future<void> setSaveOutputToLocal(bool value) async {
+    if (_desiredSaveOutputToLocal == value && _saveOutputError == null) {
+      final pending = _saveOutputWrite;
+      if (pending != null) await pending;
+      return;
+    }
+    final generation = ++_saveOutputRevision;
+    _desiredSaveOutputToLocal = value;
+    final previousWrite = _saveOutputWrite;
+    final completer = Completer<void>();
+    _saveOutputWrite = completer.future;
+    try {
+      if (previousWrite != null) {
+        await previousWrite;
+      }
+      if (identical(lastError, _saveOutputError)) {
+        lastError = null;
+      }
+      _saveOutputError = null;
+      await _writeSaveOutputPreference(value);
+      _persistedSaveOutputToLocal = value;
+      _saveOutputToLocal = value;
+      notifyListeners();
+    } catch (error) {
+      try {
+        if (_preferences.saveOutputToLocal != _persistedSaveOutputToLocal) {
+          await _writeSaveOutputPreference(_persistedSaveOutputToLocal);
+        }
+      } catch (_) {
+        // Best-effort rollback on the backing store.
+      }
+      if (generation == _saveOutputRevision) {
+        _desiredSaveOutputToLocal = _persistedSaveOutputToLocal;
+        _saveOutputToLocal = _persistedSaveOutputToLocal;
+        _saveOutputError = error;
+        lastError = error;
+        notifyListeners();
+      }
+    } finally {
+      if (identical(_saveOutputWrite, completer.future)) {
+        _saveOutputWrite = null;
+      }
+      completer.complete();
+    }
+  }
 
   static String generateToken() {
     final random = Random.secure();
@@ -225,6 +305,7 @@ class AgentControlController extends ChangeNotifier {
 
   @override
   void dispose() {
+    _serviceInstance?.dispose();
     unawaited(_server?.stop());
     _activities.close();
     configRevision.dispose();

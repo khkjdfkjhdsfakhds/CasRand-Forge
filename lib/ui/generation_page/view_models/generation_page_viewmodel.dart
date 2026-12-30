@@ -108,11 +108,19 @@ Map<String, dynamic> _withOfficialWebpImageFormat(
   };
 }
 
-GeneratedImageStoragePolicy _storagePolicySnapshot(Settings settings) {
+GeneratedImageStoragePolicy _storagePolicySnapshot(
+  Settings settings, {
+  bool saveToLocalOutput = true,
+}) {
+  final format = settings.imageSaveFormat;
+  if (!saveToLocalOutput) {
+    return GeneratedImageStoragePolicy.memoryOnly(
+      requestOfficialWebp: format == GeneratedImageSaveFormat.webp,
+    );
+  }
   final supportsDesktopJpeg = !kIsWeb &&
       (defaultTargetPlatform == TargetPlatform.macOS ||
           defaultTargetPlatform == TargetPlatform.windows);
-  final format = settings.imageSaveFormat;
   final outputDirectory = settings.outputFolderPath;
   if (!supportsDesktopJpeg ||
       !format.isJpeg ||
@@ -631,6 +639,29 @@ class GenerationPageViewmodel extends ChangeNotifier {
   GenerationLease? _primaryLease;
   _BatchAccounting? _activeBatch;
   BatchToolSnapshot? _runningBatchTool;
+  bool _currentRunSaveToLocalOutput = true;
+  final Map<int, int> _memoryRunTaskCardBudget = {};
+  int _memoryRunExtraCards = 0;
+  int _currentRunProducedCardCount = 0;
+  bool _currentRunMemoryCapacityReached = false;
+
+  bool get lastRunMemoryCapacityReached => _currentRunMemoryCapacityReached;
+  int get lastRunProducedCardCount => _currentRunProducedCardCount;
+
+  int get _currentMemoryRunReservedCards =>
+      _memoryRunTaskCardBudget.values.fold(0, (sum, count) => sum + count) +
+      _memoryRunExtraCards;
+
+  int _worstCaseSamplesPerRequest() {
+    final tool = _runningBatchTool ?? activeBatchTool;
+    if (tool != null) {
+      return tool.kind == BatchToolKind.director &&
+              tool.directorType == 'bg-removal'
+          ? 3
+          : 1;
+    }
+    return max(1, payloadConfig.paramConfig.nSamples);
+  }
 
   /// Last known Anlas balance per token (updated after each generation).
   final Map<String, int> _lastAnlasBalances = {};
@@ -1073,6 +1104,9 @@ class GenerationPageViewmodel extends ChangeNotifier {
     }
     // Push command into list and run command
     commandList.add(command);
+    if (commandStatus.isGenerationActive.value) {
+      _currentRunProducedCardCount++;
+    }
     notifyListeners();
     command();
   }
@@ -1273,7 +1307,14 @@ class GenerationPageViewmodel extends ChangeNotifier {
         scheduledLease?.taskNumber ?? commandStatus.currentGenerationCount;
     final tokenLabel = _tokenLabelForWorker(workerIndex);
     final acceptedSettings = payloadConfig.settings;
-    final storagePolicy = _storagePolicySnapshot(acceptedSettings);
+    final saveToLocalOutput =
+        scheduledLease != null || commandStatus.isGenerationActive.value
+            ? _currentRunSaveToLocalOutput
+            : true;
+    final storagePolicy = _storagePolicySnapshot(
+      acceptedSettings,
+      saveToLocalOutput: saveToLocalOutput,
+    );
     final acceptedProxy = acceptedSettings.proxy;
     int? startingBalance;
     DateTime? startingBalanceTime;
@@ -1723,6 +1764,13 @@ class GenerationPageViewmodel extends ChangeNotifier {
             schedulerContext?.reserveSuccess(scheduledLease) != true) {
           return InfoCardContent.fromEmpty();
         }
+        if (scheduledLease != null &&
+            !_currentRunSaveToLocalOutput &&
+            identical(schedulerContext, _scheduler) &&
+            _memoryRunTaskCardBudget.containsKey(scheduledLease.taskNumber)) {
+          _memoryRunTaskCardBudget[scheduledLease.taskNumber] =
+              imageResults.length;
+        }
         final filePrefix = payloadResult.suggestedFileName.isNotEmpty
             ? _getSafeFileName(payloadResult.suggestedFileName)
             : '';
@@ -1806,10 +1854,12 @@ class GenerationPageViewmodel extends ChangeNotifier {
                 'response_warning': incompleteResponseWarning,
             },
             imageArtifact: submission.artifact,
-            retryImageStorage: () => _retryImageStorage(
-              command: resultCommand,
-              request: storageRequest,
-            ),
+            retryImageStorage: storagePolicy.saveToLocalOutput
+                ? () => _retryImageStorage(
+                      command: resultCommand,
+                      request: storageRequest,
+                    )
+                : null,
             anlasCost: sampleIndex == 0 ? estimatedCost : null,
             anlasCostIsEstimated: sampleIndex == 0,
             tokenLabel: tokenLabel,
@@ -1889,6 +1939,10 @@ class GenerationPageViewmodel extends ChangeNotifier {
           if (logicalTask != null) {
             logicalTask.savedPartialTileCount = error.completedTiles;
           }
+          if (!_currentRunSaveToLocalOutput &&
+              commandStatus.isGenerationActive.value) {
+            _memoryRunExtraCards++;
+          }
           final fileName =
               '${_fileService.generateTimestampString(requestTimestamp)}-'
               '${scheduledLease?.taskNumber ?? 0}-partial-${error.completedTiles}-'
@@ -1911,8 +1965,10 @@ class GenerationPageViewmodel extends ChangeNotifier {
               'total_tiles': i2iBatch?.tileCount
             },
             imageArtifact: submission.artifact,
-            retryImageStorage: () =>
-                _retryImageStorage(command: partialCard, request: request),
+            retryImageStorage: storagePolicy.saveToLocalOutput
+                ? () =>
+                    _retryImageStorage(command: partialCard, request: request)
+                : null,
             tokenLabel: tokenLabel,
           ));
           unawaited(_watchScheduledStorage(submission));
@@ -1923,8 +1979,24 @@ class GenerationPageViewmodel extends ChangeNotifier {
         var failureCount = 0;
         if (unknown) {
           markOutcomeUnknown(e);
+          if (scheduledLease != null &&
+              !_currentRunSaveToLocalOutput &&
+              identical(schedulerContext, _scheduler) &&
+              _memoryRunTaskCardBudget.containsKey(scheduledLease.taskNumber)) {
+            _memoryRunTaskCardBudget[scheduledLease.taskNumber] =
+                logicalTask?.cardCommand == null ? 0 : 1;
+          }
         } else if (cancelled) {
-          if (scheduledLease != null) schedulerContext?.cancel(scheduledLease);
+          if (scheduledLease != null) {
+            schedulerContext?.cancel(scheduledLease);
+            if (!_currentRunSaveToLocalOutput &&
+                identical(schedulerContext, _scheduler) &&
+                _memoryRunTaskCardBudget
+                    .containsKey(scheduledLease.taskNumber)) {
+              _memoryRunTaskCardBudget[scheduledLease.taskNumber] =
+                  logicalTask?.cardCommand == null ? 0 : 1;
+            }
+          }
         } else {
           final scheduledFailure = scheduledLease == null
               ? null
@@ -3054,6 +3126,32 @@ class GenerationPageViewmodel extends ChangeNotifier {
     }
   }
 
+  GenerationLease? _claimNextLease(int workerIndex) {
+    final scheduler = _scheduler;
+    if (scheduler == null) return null;
+    if (_currentRunSaveToLocalOutput || scheduler.hasPendingRetry) {
+      return scheduler.claim(workerIndex.toString());
+    }
+    if (!scheduler.hasMoreNewTasks) {
+      return null;
+    }
+    final worstCaseSamples = _worstCaseSamplesPerRequest();
+    if (_currentMemoryRunReservedCards + worstCaseSamples >
+        infoCardContentListLength) {
+      _currentRunMemoryCapacityReached = true;
+      scheduler.requestStop();
+      return null;
+    }
+    final lease = scheduler.claim(workerIndex.toString());
+    if (lease != null) {
+      _memoryRunTaskCardBudget.putIfAbsent(
+        lease.taskNumber,
+        () => worstCaseSamples,
+      );
+    }
+    return lease;
+  }
+
   void nextCommand() {
     if (!commandStatus.isGenerationActive.value || _primaryWorkerPaused) return;
     if (commandStatus.isWaitingForNextGeneration.value) return;
@@ -3061,7 +3159,7 @@ class GenerationPageViewmodel extends ChangeNotifier {
     // Skip if active command exists
     if (currentCommand != null && currentCommand!.isExecuting.value) return;
 
-    final lease = _scheduler?.claim('0');
+    final lease = _claimNextLease(0);
     if (_scheduler != null && lease == null) {
       _finishScheduledBatchIfNeeded();
       return;
@@ -3343,6 +3441,9 @@ class GenerationPageViewmodel extends ChangeNotifier {
       initialValue: content,
     );
     commandList.add(command);
+    if (commandStatus.isGenerationActive.value) {
+      _currentRunProducedCardCount++;
+    }
     notifyListeners();
     return command;
   }
@@ -3536,7 +3637,7 @@ class GenerationPageViewmodel extends ChangeNotifier {
     if (state == null || state.paused) return;
     if (state.command != null && state.command!.isExecuting.value) return;
 
-    final lease = _scheduler?.claim(workerIndex.toString());
+    final lease = _claimNextLease(workerIndex);
     if (_scheduler != null && lease == null) {
       _finishScheduledBatchIfNeeded();
       return;
@@ -3655,7 +3756,7 @@ class GenerationPageViewmodel extends ChangeNotifier {
     }
   }
 
-  void startGeneration() {
+  void startGeneration({bool saveToLocalOutput = true}) {
     if (_isSendingToolToBatch || _isPreparingEnhance || _isPreparingDirector) {
       return;
     }
@@ -3789,6 +3890,11 @@ class GenerationPageViewmodel extends ChangeNotifier {
     }
     _activeBatch = batch;
     _runningBatchTool = activeBatchTool;
+    _currentRunSaveToLocalOutput = saveToLocalOutput;
+    _memoryRunTaskCardBudget.clear();
+    _memoryRunExtraCards = 0;
+    _currentRunProducedCardCount = 0;
+    _currentRunMemoryCapacityReached = false;
     if (batch.reconcileBalances) {
       for (final token in batch.tokens) {
         batch.baselineFutures[token] =
@@ -3838,6 +3944,7 @@ class GenerationPageViewmodel extends ChangeNotifier {
     final batch = _activeBatch;
     _activeBatch = null;
     _runningBatchTool = null;
+    _currentRunSaveToLocalOutput = true;
     if (batch != null) {
       batch.stopped = true;
       if (batch.reconcileBalances) _tryFinalizeBatch(batch);

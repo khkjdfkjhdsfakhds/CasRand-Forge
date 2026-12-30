@@ -80,6 +80,7 @@ void main() async {
           ),
           onActivity: controller.recordActivity,
           onConfigReplaced: controller.notifyConfigReplaced,
+          saveOutputToLocal: () => controller.saveOutputToLocal,
         );
       },
     );

@@ -19,6 +19,7 @@ enum GeneratedImageStorageStatus {
   skippedNotSmaller,
   saving,
   saved,
+  notSaved,
   failed,
   abandoned,
 }
@@ -94,6 +95,7 @@ class GeneratedImageArtifact extends ChangeNotifier {
       case GeneratedImageStorageStatus.pngFallbackSaved:
       case GeneratedImageStorageStatus.skippedNotSmaller:
       case GeneratedImageStorageStatus.saved:
+      case GeneratedImageStorageStatus.notSaved:
       case GeneratedImageStorageStatus.failed:
       case GeneratedImageStorageStatus.abandoned:
         return true;
@@ -206,6 +208,7 @@ class GeneratedImageStorageRequest {
 }
 
 class GeneratedImageStoragePolicy {
+  final bool saveToLocalOutput;
   final bool jpegEnabled;
   final String pngOutputDirectory;
   final String jpegOutputDirectory;
@@ -219,6 +222,7 @@ class GeneratedImageStoragePolicy {
   final bool requestOfficialWebp;
 
   const GeneratedImageStoragePolicy({
+    this.saveToLocalOutput = true,
     required this.jpegEnabled,
     required this.pngOutputDirectory,
     required this.jpegOutputDirectory,
@@ -226,10 +230,19 @@ class GeneratedImageStoragePolicy {
   }) : requestOfficialWebp = false;
 
   const GeneratedImageStoragePolicy.pngOnly({
+    this.saveToLocalOutput = true,
     required String outputDirectory,
     this.requestOfficialWebp = false,
   })  : jpegEnabled = false,
         pngOutputDirectory = outputDirectory,
+        jpegOutputDirectory = '',
+        jpegIncludesMetadata = true;
+
+  const GeneratedImageStoragePolicy.memoryOnly({
+    this.requestOfficialWebp = false,
+  })  : saveToLocalOutput = false,
+        jpegEnabled = false,
+        pngOutputDirectory = '',
         jpegOutputDirectory = '',
         jpegIncludesMetadata = true;
 }
@@ -328,6 +341,19 @@ class GeneratedImageStorageSubmission {
     );
   }
 
+  factory GeneratedImageStorageSubmission.memoryOnly({
+    required Uint8List previewBytes,
+  }) {
+    final artifact = GeneratedImageArtifact._(
+      previewBytes: previewBytes,
+      status: GeneratedImageStorageStatus.notSaved,
+    );
+    return GeneratedImageStorageSubmission._(
+      artifact: artifact,
+      completed: Future<GeneratedImageArtifact>.value(artifact),
+    );
+  }
+
   factory GeneratedImageStorageSubmission.rejected({
     required Uint8List previewBytes,
     Object? reason,
@@ -403,6 +429,11 @@ class PngGeneratedImageStorage implements GeneratedImageStorage {
     GeneratedImageStorageRequest request, {
     GeneratedImageStorageCancellationToken? cancellationToken,
   }) {
+    if (!request.storagePolicy.saveToLocalOutput) {
+      return GeneratedImageStorageSubmission.memoryOnly(
+        previewBytes: request.pngBytes,
+      );
+    }
     return GeneratedImageStorageSubmission.run(
       previewBytes: request.pngBytes,
       cancellationToken: cancellationToken,
@@ -556,6 +587,11 @@ class GeneratedImageStorageService implements GeneratedImageStorage {
   GeneratedImageStorageSubmission submit(GeneratedImageStorageRequest request) {
     if (!_acceptingSubmissions) {
       return GeneratedImageStorageSubmission.rejected(
+        previewBytes: request.pngBytes,
+      );
+    }
+    if (!request.storagePolicy.saveToLocalOutput) {
+      return GeneratedImageStorageSubmission.memoryOnly(
         previewBytes: request.pngBytes,
       );
     }

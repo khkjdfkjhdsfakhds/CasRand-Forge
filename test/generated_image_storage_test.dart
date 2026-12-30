@@ -29,12 +29,15 @@ class _LocalFileService extends FileService {
 }
 
 class _NoLocalFileService extends FileService {
+  int saveCalls = 0;
+
   @override
   Future<GeneratedImageSaveResult> saveGeneratedImage(
     Uint8List bytes,
     String fileName,
     String saveDir,
   ) async {
+    saveCalls++;
     return const GeneratedImageSaveResult(
       destination: GeneratedImageSaveDestination.androidGallery,
     );
@@ -1178,5 +1181,65 @@ void main() {
 
     await storage.initialize();
     expect(await current.exists(), isTrue);
+  });
+
+  test(
+      'memoryOnly policy preserves preview bytes without writing files, encoding JPEG, or creating sessions',
+      () async {
+    final root =
+        await Directory.systemTemp.createTemp('casrand-memory-only-root-');
+    final session = Directory(_pathIn(root, 'session-should-not-exist'));
+    addTearDown(() async {
+      if (await root.exists()) await root.delete(recursive: true);
+    });
+    final files = _NoLocalFileService();
+    final encoder = _ControlledJpegEncoder();
+    final storage = GeneratedImageStorageService(
+      desktopJpegSupported: true,
+      jpegEncoder: encoder,
+      fileService: files,
+      sessionRootDirectoryProvider: () async => root,
+      sessionDirectoryProvider: () async => session,
+    );
+    final pngBytes = _opaquePng();
+    final submission = storage.submit(GeneratedImageStorageRequest(
+      logicalTaskId: 'memory-only-1',
+      pngBytes: pngBytes,
+      fileName: 'memory-only.png',
+      storagePolicy: const GeneratedImageStoragePolicy.memoryOnly(),
+    ));
+
+    expect(submission.artifact.status, GeneratedImageStorageStatus.notSaved);
+    expect(submission.artifact.isTerminal, isTrue);
+    expect(submission.artifact.isDurablySaved, isFalse);
+    expect(submission.artifact.currentFile, isNull);
+    expect(submission.artifact.permanentFiles, isEmpty);
+    expect(submission.artifact.previewBytes, pngBytes);
+    expect(storage.hasPendingWork, isFalse);
+
+    final completed = await submission.completed;
+    expect(identical(completed, submission.artifact), isTrue);
+    expect(files.saveCalls, 0);
+    expect(encoder.calls, isEmpty);
+    expect(await session.exists(), isFalse);
+
+    final pngStorage = PngGeneratedImageStorage(fileService: files);
+    final pngSubmission = pngStorage.submit(GeneratedImageStorageRequest(
+      logicalTaskId: 'memory-only-2',
+      pngBytes: pngBytes,
+      fileName: 'memory-only-2.png',
+      storagePolicy: const GeneratedImageStoragePolicy.memoryOnly(),
+    ));
+    expect(
+      pngSubmission.artifact.status,
+      GeneratedImageStorageStatus.notSaved,
+    );
+    expect(pngSubmission.artifact.isTerminal, isTrue);
+    expect(pngSubmission.artifact.isDurablySaved, isFalse);
+    expect(pngSubmission.artifact.currentFile, isNull);
+    expect(pngSubmission.artifact.permanentFiles, isEmpty);
+    expect(pngSubmission.artifact.previewBytes, pngBytes);
+    await pngSubmission.completed;
+    expect(files.saveCalls, 0);
   });
 }

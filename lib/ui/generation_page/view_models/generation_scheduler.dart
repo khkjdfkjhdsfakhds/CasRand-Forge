@@ -75,6 +75,10 @@ class GenerationScheduler {
   int _nextTaskNumber = 1;
   bool _stopRequested = false;
 
+  bool get hasPendingRetry => _retryQueue.isNotEmpty;
+  bool get hasMoreNewTasks =>
+      !_stopRequested && (taskCount == 0 || _nextTaskNumber <= taskCount);
+
   GenerationLease? claim(String workerId) {
     if (_stopRequested ||
         !_workerIds.contains(workerId) ||

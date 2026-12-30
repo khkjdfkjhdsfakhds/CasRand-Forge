@@ -4475,4 +4475,109 @@ void main() {
     expect(r5[0].payload['parameters']['steps'], 31);
     expect(r5[0].payload['model'], 'nai-diffusion-4-full');
   });
+
+  testWidgets(
+      'H-03: memory-only batch stops before evicting its own cards across nSamples=1, nSamples=3, and multi-worker runs',
+      (tester) async {
+    final config = GetIt.I<PayloadConfig>();
+    final png = Uint8List.fromList(
+      img.encodePng(img.Image(width: 16, height: 16)),
+    );
+    final singleZip = directorResponseZip([png]);
+    final tripleZip = directorResponseZip([png, png, png]);
+    var activeZip = singleZip;
+
+    final api = _DynamicZipApiService(() => activeZip);
+    final files = _RecordingFileService();
+    final storage = GeneratedImageStorageService(
+      desktopJpegSupported: false,
+      fileService: files,
+    );
+    final vm = GenerationPageViewmodel(
+      apiService: api,
+      accountService: _FakeAccountService(),
+      fileService: files,
+      generatedImageStorage: storage,
+      preparationFeedbackBarrier: _skipPreparationFeedbackBarrier,
+    );
+    addTearDown(vm.dispose);
+
+    config.generationIntervalSec = 0;
+    config.settings.debugApiEnabled = true;
+
+    Future<void> runUntilIdle() async {
+      for (var i = 0;
+          i < 600 && vm.commandStatus.isGenerationActive.value;
+          i++) {
+        await tester.pump(const Duration(milliseconds: 5));
+      }
+      await tester.pump();
+      expect(vm.commandStatus.isGenerationActive.value, isFalse);
+    }
+
+    // 1. nSamples = 1, count = 205 -> stops at 200 cards, capacity reached = true
+    activeZip = singleZip;
+    config.paramConfig.nSamples = 1;
+    config.generationCount = 205;
+    vm.startGeneration(saveToLocalOutput: false);
+    await runUntilIdle();
+    expect(api.calls, 200);
+    expect(vm.commandList, hasLength(200));
+    expect(vm.lastRunMemoryCapacityReached, isTrue);
+    expect(vm.lastRunProducedCardCount, 200);
+
+    // 2. Exact cap: nSamples = 1, count = 200 -> finishes without tripping flag
+    api.calls = 0;
+    config.generationCount = 200;
+    vm.startGeneration(saveToLocalOutput: false);
+    await runUntilIdle();
+    expect(api.calls, 200);
+    expect(vm.lastRunMemoryCapacityReached, isFalse);
+    expect(vm.lastRunProducedCardCount, 200);
+
+    // 3. Multi-sample: nSamples = 3, count = 70 -> stops at 66*3 = 198 cards
+    api.calls = 0;
+    activeZip = tripleZip;
+    config.paramConfig.nSamples = 3;
+    config.generationCount = 70;
+    vm.startGeneration(saveToLocalOutput: false);
+    await runUntilIdle();
+    expect(api.calls, 66);
+    expect(vm.commandList, hasLength(200));
+    expect(vm.lastRunMemoryCapacityReached, isTrue);
+    expect(vm.lastRunProducedCardCount, 198);
+
+    // 4. Multi-worker concurrency: 2 tokens, nSamples = 1, count = 205 -> 200
+    api.calls = 0;
+    activeZip = singleZip;
+    config.paramConfig.nSamples = 1;
+    config.generationCount = 205;
+    config.settings
+      ..debugApiEnabled = false
+      ..parallelApiEnabled = true
+      ..apiTokens = [
+        ApiTokenConfig(
+            label: 'A', token: 'token-a', enabled: true, concurrency: 2),
+        ApiTokenConfig(
+            label: 'B', token: 'token-b', enabled: true, concurrency: 2),
+      ];
+    vm.startGeneration(saveToLocalOutput: false);
+    await runUntilIdle();
+    expect(api.calls, 200);
+    expect(vm.lastRunMemoryCapacityReached, isTrue);
+    expect(vm.lastRunProducedCardCount, 200);
+  });
+}
+
+class _DynamicZipApiService extends ApiService {
+  _DynamicZipApiService(this.zipProvider);
+
+  final Uint8List Function() zipProvider;
+  int calls = 0;
+
+  @override
+  Future<ApiResponse> fetchData(ApiRequest request) async {
+    calls++;
+    return ApiResponse(status: '200', data: zipProvider());
+  }
 }

@@ -56,7 +56,8 @@ String? generatedImageStorageStatusKey(GeneratedImageStorageStatus status) {
     GeneratedImageStorageStatus.failed => 'jpeg_storage_failed',
     GeneratedImageStorageStatus.abandoned => 'jpeg_storage_abandoned',
     GeneratedImageStorageStatus.saving ||
-    GeneratedImageStorageStatus.saved =>
+    GeneratedImageStorageStatus.saved ||
+    GeneratedImageStorageStatus.notSaved =>
       null,
   };
 }

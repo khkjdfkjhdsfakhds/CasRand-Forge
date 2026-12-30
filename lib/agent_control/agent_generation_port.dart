@@ -1,5 +1,4 @@
-import 'dart:typed_data';
-
+import 'package:flutter/foundation.dart';
 import 'package:flutter_command/flutter_command.dart';
 import 'package:nai_casrand/data/models/command_status.dart';
 import 'package:nai_casrand/data/models/info_card_content.dart';
@@ -20,6 +19,7 @@ class AgentResultView {
   final List<String> savedFilePaths;
   final String? storageStatus;
   final String? storageError;
+  final bool isStorageTerminal;
   final int? anlasCost;
   final int? anlasRemaining;
   final String? message;
@@ -35,6 +35,7 @@ class AgentResultView {
     this.savedFilePaths = const [],
     this.storageStatus,
     this.storageError,
+    this.isStorageTerminal = false,
     this.anlasCost,
     this.anlasRemaining,
     this.message,
@@ -51,7 +52,10 @@ abstract class AgentGenerationPort {
   bool get isBusy;
   int get completedCount;
   List<AgentResultView> get results;
-  void start();
+  Listenable? get statusListenable => null;
+  bool get memoryCapacityReached => false;
+  int? get currentRunProducedCardCount => null;
+  void start({bool saveToLocalOutput = true});
   void stop();
   void beginConfigMutation();
   void endConfigMutation();
@@ -76,11 +80,27 @@ class ViewmodelGenerationPort implements AgentGenerationPort {
   int get completedCount => _status.currentGenerationCount;
 
   @override
+  bool get memoryCapacityReached => _viewmodel.lastRunMemoryCapacityReached;
+
+  @override
+  int? get currentRunProducedCardCount => _viewmodel.lastRunProducedCardCount;
+
+  Listenable? _statusListenable;
+
+  @override
+  Listenable? get statusListenable => _statusListenable ??= Listenable.merge([
+        _status.isGenerationActive,
+        _status.isStopping,
+        _viewmodel,
+      ]);
+
+  @override
   List<AgentResultView> get results =>
       _status.commandList.map(_view).toList(growable: false);
 
   @override
-  void start() => _viewmodel.startGeneration();
+  void start({bool saveToLocalOutput = true}) =>
+      _viewmodel.startGeneration(saveToLocalOutput: saveToLocalOutput);
 
   @override
   void stop() => _viewmodel.stopGeneration();
@@ -121,6 +141,7 @@ class ViewmodelGenerationPort implements AgentGenerationPort {
           : artifact.permanentFiles.map((file) => file.path).toList(),
       storageStatus: artifact?.status.name,
       storageError: artifact?.failure?.toString(),
+      isStorageTerminal: artifact?.isTerminal ?? false,
       anlasCost: content.anlasCost,
       anlasRemaining: content.anlasRemaining,
       message: waiting?.message ?? unknown?.message,

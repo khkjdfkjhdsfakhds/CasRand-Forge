@@ -612,6 +612,8 @@
     "settings_group_agent_control": "Agent 控制",
     "agent_control_enable": "允许 Agent 控制",
     "agent_control_hint": "让 Claude、Codex 等 Agent 在后台修改配置、出图并取回结果。只接受本机连接，需要访问口令。",
+    "agent_control_save_output": "Agent 出图保存到本地输出目录",
+    "agent_control_save_output_hint": "关闭时，Agent 触发的出图仅保留在生成页内存中（最多保留 200 张，退出软件或清空后不可恢复）供 Agent 读取，不写入本地输出目录；修改从下一轮 Agent 生成生效，手动点击生成不受影响。",
     "agent_control_running": "已开启 · {url}",
     "agent_control_failed": "启动失败：{error}",
     "agent_control_copy_command": "复制 Claude Code 接入命令",
