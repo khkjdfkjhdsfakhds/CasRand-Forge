@@ -251,11 +251,26 @@ class _PartialInpaintFailure implements Exception {
   final int completedTiles;
 }
 
+class _SettlementEndpointSnapshot {
+  final String proxy;
+  final String apiBaseUrl;
+  final String identity;
+
+  const _SettlementEndpointSnapshot({
+    required this.proxy,
+    required this.apiBaseUrl,
+    required this.identity,
+  });
+}
+
 class _BatchAccounting {
   _BatchAccounting(this.tokens, {required this.reconcileBalances});
 
   final List<String> tokens;
   final bool reconcileBalances;
+  final Map<String, _SettlementEndpointSnapshot> endpoints = {};
+  final Map<String, String> startingBalanceIdentities = {};
+  final Set<String> endpointChangedTokens = {};
   final Map<String, int> startingBalances = {};
   final Map<String, int> estimatedTotals = {};
   final Map<String, int> successCounts = {};
@@ -930,12 +945,6 @@ class GenerationPageViewmodel extends ChangeNotifier {
         token,
       )];
 
-  DateTime? _lastAnlasBalanceTimeFor(String token) =>
-      _lastAnlasBalanceTimes[_subscriptionRefreshIdentity(
-        payloadConfig.settings,
-        token,
-      )];
-
   Map<String, int> get lastAnlasBalances {
     final settings = payloadConfig.settings;
     final result = <String, int>{};
@@ -967,6 +976,19 @@ class GenerationPageViewmodel extends ChangeNotifier {
 
   String _subscriptionRefreshIdentity(Settings settings, String token) =>
       '${settings.apiBaseUrlForToken(token)}\u0000$token\u0000${settings.proxy}';
+
+  _SettlementEndpointSnapshot _captureSettlementEndpoint(
+    Settings settings,
+    String token,
+  ) {
+    final proxy = settings.proxy;
+    final apiBaseUrl = settings.apiBaseUrlForToken(token);
+    return _SettlementEndpointSnapshot(
+      proxy: proxy,
+      apiBaseUrl: apiBaseUrl,
+      identity: '$apiBaseUrl\u0000$token\u0000$proxy',
+    );
+  }
 
   void _clearSharedSubscriptionFields(Settings settings) {
     settings.subscriptionTier = 0;
@@ -2010,6 +2032,7 @@ class GenerationPageViewmodel extends ChangeNotifier {
     final acceptedProxy = acceptedSettings.proxy;
     int? startingBalance;
     DateTime? startingBalanceTime;
+    _SettlementEndpointSnapshot? startingSettlementEndpoint;
     var vibeExtractionAnlas = 0;
     late final Command<void, InfoCardContent> command;
 
@@ -2021,8 +2044,25 @@ class GenerationPageViewmodel extends ChangeNotifier {
           : settings.debugApiEnabled
               ? settings.debugApiPath
               : settings.apiEndpointForToken(token, '/ai/generate-image');
-      startingBalance = _lastAnlasBalanceFor(token);
-      startingBalanceTime = _lastAnlasBalanceTimeFor(token);
+      final requestApiBaseUrl = settings.apiBaseUrlForToken(token);
+      final requestIdentity =
+          '$requestApiBaseUrl\u0000$token\u0000$acceptedProxy';
+      final capturedEndpoint = _SettlementEndpointSnapshot(
+        proxy: acceptedProxy,
+        apiBaseUrl: requestApiBaseUrl,
+        identity: requestIdentity,
+      );
+      startingSettlementEndpoint = capturedEndpoint;
+      if (batchAccounting != null) {
+        final batchEndpoint = batchAccounting.endpoints[token];
+        if (batchEndpoint == null) {
+          batchAccounting.endpoints[token] = capturedEndpoint;
+        } else if (batchEndpoint.identity != requestIdentity) {
+          batchAccounting.endpointChangedTokens.add(token);
+        }
+      }
+      startingBalance = _lastAnlasBalances[requestIdentity];
+      startingBalanceTime = _lastAnlasBalanceTimes[requestIdentity];
       batchAccounting?.activeRequests++;
 
       PayloadGenerationResult? payloadResult;
@@ -2792,6 +2832,8 @@ class GenerationPageViewmodel extends ChangeNotifier {
         token: token,
         startingBalance: startingBalance,
         startingBalanceTime: startingBalanceTime,
+        settlementEndpoint: startingSettlementEndpoint,
+        startingBalanceIdentity: startingSettlementEndpoint?.identity,
         batch: batchAccounting,
       );
     });
@@ -3150,6 +3192,8 @@ class GenerationPageViewmodel extends ChangeNotifier {
     required String token,
     required int? startingBalance,
     required DateTime? startingBalanceTime,
+    _SettlementEndpointSnapshot? settlementEndpoint,
+    String? startingBalanceIdentity,
     required _BatchAccounting? batch,
   }) {
     if (batch != null) batch.activeRequests--;
@@ -3171,6 +3215,8 @@ class GenerationPageViewmodel extends ChangeNotifier {
         token: token,
         startingBalance: startingBalance,
         startingBalanceTime: startingBalanceTime,
+        settlementEndpoint: settlementEndpoint,
+        startingBalanceIdentity: startingBalanceIdentity,
       ));
     }
     if (batch?.stopped == true && batch!.reconcileBalances) {
@@ -3183,17 +3229,23 @@ class GenerationPageViewmodel extends ChangeNotifier {
     required String token,
     required int? startingBalance,
     required DateTime? startingBalanceTime,
+    _SettlementEndpointSnapshot? settlementEndpoint,
+    String? startingBalanceIdentity,
   }) async {
-    final settings = payloadConfig.settings;
-    final proxy = settings.proxy;
-    final apiBaseUrl = settings.apiBaseUrlForToken(token);
-    final requestIdentity = _subscriptionRefreshIdentity(settings, token);
+    final resolvedEndpoint = settlementEndpoint ??
+        _captureSettlementEndpoint(payloadConfig.settings, token);
+    final identityConfirmed = settlementEndpoint != null &&
+        startingBalanceIdentity != null &&
+        startingBalanceIdentity == settlementEndpoint.identity;
+    final effectiveStartingBalance = identityConfirmed ? startingBalance : null;
+    final effectiveStartingBalanceTime =
+        identityConfirmed ? startingBalanceTime : null;
     final estimatedCost = command.value.anlasCost ?? 0;
     final info = await _fetchSettledSubscription(
       token: token,
-      proxy: proxy,
-      apiBaseUrl: apiBaseUrl,
-      startingBalance: startingBalance,
+      proxy: resolvedEndpoint.proxy,
+      apiBaseUrl: resolvedEndpoint.apiBaseUrl,
+      startingBalance: effectiveStartingBalance,
       estimatedCost: estimatedCost,
       startingUsage: command.value.opusUsage,
       settleUsage: command.value.opusUsageSettling,
@@ -3202,19 +3254,20 @@ class GenerationPageViewmodel extends ChangeNotifier {
       _finishUsageSettlementWithoutSnapshot(command);
       return;
     }
-    _recordSubscriptionInfo(token, info, identity: requestIdentity);
+    _recordSubscriptionInfo(token, info, identity: resolvedEndpoint.identity);
     final remaining = info.anlas;
     if (remaining == null) {
       _applyUsageSettlement(command, info.usage);
       return;
     }
-    final baselineIsFresh = startingBalanceTime != null &&
-        DateTime.now().difference(startingBalanceTime) <
+    final baselineIsFresh = effectiveStartingBalanceTime != null &&
+        DateTime.now().difference(effectiveStartingBalanceTime) <
             const Duration(minutes: 2);
-    final exactCost = baselineIsFresh &&
-            startingBalance != null &&
-            startingBalance >= remaining
-        ? startingBalance - remaining
+    final exactCost = identityConfirmed &&
+            baselineIsFresh &&
+            effectiveStartingBalance != null &&
+            effectiveStartingBalance >= remaining
+        ? effectiveStartingBalance - remaining
         : null;
     command.value = command.value.copyWith(
       anlasCost: exactCost ?? command.value.anlasCost,
@@ -3276,14 +3329,14 @@ class GenerationPageViewmodel extends ChangeNotifier {
     required String token,
     required List<Command<void, InfoCardContent>> commands,
   }) async {
-    final requestIdentity =
-        _subscriptionRefreshIdentity(payloadConfig.settings, token);
+    final endpoint = batch.endpoints[token] ??
+        _captureSettlementEndpoint(payloadConfig.settings, token);
     SubscriptionInfo? info;
     try {
       info = await _accountService.fetchSubscriptionForBase(
         token: token,
-        proxy: payloadConfig.settings.proxy,
-        apiBaseUrl: payloadConfig.settings.apiBaseUrlForToken(token),
+        proxy: endpoint.proxy,
+        apiBaseUrl: endpoint.apiBaseUrl,
         forceRefresh: true,
       );
     } catch (_) {
@@ -3295,7 +3348,7 @@ class GenerationPageViewmodel extends ChangeNotifier {
           .insertAll(0, commands);
       return;
     }
-    _recordSubscriptionInfo(token, info, identity: requestIdentity);
+    _recordSubscriptionInfo(token, info, identity: endpoint.identity);
     for (final command in commands) {
       _applyUsageSettlement(command, info.usage);
     }
@@ -3378,19 +3431,20 @@ class GenerationPageViewmodel extends ChangeNotifier {
     _BatchAccounting batch,
     String token,
   ) async {
-    final requestIdentity =
-        _subscriptionRefreshIdentity(payloadConfig.settings, token);
+    final endpoint = batch.endpoints[token] ??
+        _captureSettlementEndpoint(payloadConfig.settings, token);
     final info = await _accountService.fetchSubscriptionForBase(
       token: token,
-      proxy: payloadConfig.settings.proxy,
-      apiBaseUrl: payloadConfig.settings.apiBaseUrlForToken(token),
+      proxy: endpoint.proxy,
+      apiBaseUrl: endpoint.apiBaseUrl,
       forceRefresh: true,
     );
     if (info == null) return;
-    _recordSubscriptionInfo(token, info, identity: requestIdentity);
+    _recordSubscriptionInfo(token, info, identity: endpoint.identity);
     final balance = info.anlas;
     if (balance != null && (batch.sentRequests[token] ?? 0) == 0) {
       batch.startingBalances[token] = balance;
+      batch.startingBalanceIdentities[token] = endpoint.identity;
     }
   }
 
@@ -3463,15 +3517,19 @@ class GenerationPageViewmodel extends ChangeNotifier {
     await _awaitBatchOpusUsageRefresh(batch, token);
     final command = batch.lastCommands[token];
     if (command == null) return;
-    final settings = payloadConfig.settings;
-    final proxy = settings.proxy;
-    final apiBaseUrl = settings.apiBaseUrlForToken(token);
-    final requestIdentity = _subscriptionRefreshIdentity(settings, token);
-    final starting = batch.startingBalances[token];
+    final pinnedEndpoint = batch.endpoints[token];
+    final resolvedEndpoint = pinnedEndpoint ??
+        _captureSettlementEndpoint(payloadConfig.settings, token);
+    final endpointChanged = batch.endpointChangedTokens.contains(token);
+    final startingIdentityMatches = pinnedEndpoint != null &&
+        !endpointChanged &&
+        batch.startingBalanceIdentities[token] == pinnedEndpoint.identity;
+    final starting =
+        startingIdentityMatches ? batch.startingBalances[token] : null;
     final info = await _fetchSettledSubscription(
       token: token,
-      proxy: proxy,
-      apiBaseUrl: apiBaseUrl,
+      proxy: resolvedEndpoint.proxy,
+      apiBaseUrl: resolvedEndpoint.apiBaseUrl,
       startingBalance: starting,
       estimatedCost: batch.estimatedTotals[token] ?? 0,
     );
@@ -3479,7 +3537,7 @@ class GenerationPageViewmodel extends ChangeNotifier {
       _finishPendingBatchOpusUsageWithoutSnapshot(batch, token);
       return;
     }
-    _recordSubscriptionInfo(token, info, identity: requestIdentity);
+    _recordSubscriptionInfo(token, info, identity: resolvedEndpoint.identity);
     _settlePendingBatchOpusUsage(batch, token, info.usage);
     final remaining = info.anlas;
     if (remaining == null) {
@@ -3487,7 +3545,9 @@ class GenerationPageViewmodel extends ChangeNotifier {
       return;
     }
     final actual =
-        starting != null && starting >= remaining ? starting - remaining : null;
+        startingIdentityMatches && starting != null && starting >= remaining
+            ? starting - remaining
+            : null;
     final successCount = batch.successCounts[token] ?? 0;
     final showPerAccountBatchBreakdown = batch.tokens.length > 1;
     command.value = command.value.copyWith(
@@ -3498,7 +3558,8 @@ class GenerationPageViewmodel extends ChangeNotifier {
       anlasCostIsEstimated: showPerAccountBatchBreakdown
           ? command.value.anlasCostIsEstimated
           : !(actual != null && successCount == 1),
-      anlasRemaining: remaining,
+      anlasRemaining:
+          endpointChanged ? command.value.anlasRemaining : remaining,
       batchAnlasCost:
           showPerAccountBatchBreakdown || successCount > 1 ? actual : null,
     );
@@ -4112,10 +4173,18 @@ class GenerationPageViewmodel extends ChangeNotifier {
 
     int? startingBalance;
     DateTime? startingBalanceTime;
+    _SettlementEndpointSnapshot? startingSettlementEndpoint;
     late final Command<void, InfoCardContent> command;
     commandFunc() async {
-      startingBalance = _lastAnlasBalanceFor(token);
-      startingBalanceTime = _lastAnlasBalanceTimeFor(token);
+      final requestApiBaseUrl = settings.apiBaseUrlForToken(token);
+      final requestIdentity = '$requestApiBaseUrl\u0000$token\u0000$proxy';
+      startingSettlementEndpoint = _SettlementEndpointSnapshot(
+        proxy: proxy,
+        apiBaseUrl: requestApiBaseUrl,
+        identity: requestIdentity,
+      );
+      startingBalance = _lastAnlasBalances[requestIdentity];
+      startingBalanceTime = _lastAnlasBalanceTimes[requestIdentity];
       try {
         if (!shouldSend()) throw const RequestNotSentException();
         final estimatedCost = estimateDirectorToolAnlas(
@@ -4235,6 +4304,8 @@ class GenerationPageViewmodel extends ChangeNotifier {
           token: token,
           startingBalance: startingBalance,
           startingBalanceTime: startingBalanceTime,
+          settlementEndpoint: startingSettlementEndpoint,
+          startingBalanceIdentity: startingSettlementEndpoint?.identity,
         ));
       }
     });
@@ -4850,8 +4921,14 @@ class GenerationPageViewmodel extends ChangeNotifier {
       reconcileBalances: !payloadConfig.settings.debugApiEnabled,
     );
     for (final token in batch.tokens) {
-      final knownBalance = _lastAnlasBalanceFor(token);
-      if (knownBalance != null) batch.startingBalances[token] = knownBalance;
+      final endpoint =
+          _captureSettlementEndpoint(payloadConfig.settings, token);
+      batch.endpoints[token] = endpoint;
+      final knownBalance = _lastAnlasBalances[endpoint.identity];
+      if (knownBalance != null) {
+        batch.startingBalances[token] = knownBalance;
+        batch.startingBalanceIdentities[token] = endpoint.identity;
+      }
     }
     _activeBatch = batch;
     _runningBatchTool = activeBatchTool;

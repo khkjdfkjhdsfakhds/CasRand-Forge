@@ -6618,6 +6618,246 @@ void main() {
     expect(vm.lastAnlasBalances['pst-same'], 70);
     await tester.pump(const Duration(seconds: 15));
   });
+
+  testWidgets(
+      'MEDIUM-02: switching apiBaseUrl before first settlement poll pins endpoint identity end-to-end and blocks cross-endpoint subtraction',
+      (tester) async {
+    final config = GetIt.I<PayloadConfig>();
+    config.paramConfig
+      ..model = 'nai-diffusion-4-5-curated'
+      ..sizes = const [GenerationSize(width: 832, height: 1216)]
+      ..steps = 28
+      ..nSamples = 1;
+    final imgBytes = Uint8List.fromList(
+      img.encodePng(img.Image(width: 8, height: 8, numChannels: 3)),
+    );
+    final respZip = directorResponseZip([imgBytes]);
+
+    // 1. Single generation: switch BEFORE first settlement poll.
+    config
+      ..generationCount = 1
+      ..generationIntervalSec = 0;
+    config.settings
+      ..debugApiEnabled = false
+      ..parallelApiEnabled = true
+      ..apiKey = 'pst-s1'
+      ..apiTokens = [
+        ApiTokenConfig(
+          label: 'Single1',
+          token: 'pst-s1',
+          isPrimary: true,
+          allowFree: false,
+          allowPoints: true,
+          apiBaseUrl: 'https://old-single.example.com',
+        ),
+      ];
+    var singleRequestSent = false;
+    final singleGenerateEndpoints = <String>[];
+    final singleSettlementUrls = <String>[];
+    final singleSettled = Completer<void>();
+    final vm1 = GenerationPageViewmodel(
+      apiService: _ScriptedSplitApiService((request) async {
+        singleGenerateEndpoints.add(request.endpoint);
+        singleRequestSent = true;
+        config.settings.apiTokens.first.apiBaseUrl =
+            'https://new-single.example.com';
+        return ApiResponse(status: '200', data: respZip);
+      }),
+      accountService: _ScriptedAccountService(
+        (_) async => null,
+        onFetchWithBase: (token, apiBaseUrl) async {
+          if (token != 'pst-s1') return null;
+          if (!singleRequestSent) {
+            return const SubscriptionInfo(anlas: 100, tier: 0, active: false);
+          }
+          singleSettlementUrls.add(apiBaseUrl);
+          if (!singleSettled.isCompleted) singleSettled.complete();
+          if (apiBaseUrl == 'https://old-single.example.com') {
+            return const SubscriptionInfo(anlas: 80, tier: 0, active: false);
+          }
+          return const SubscriptionInfo(anlas: 999, tier: 0, active: false);
+        },
+      ),
+      fileService: _RecordingFileService(),
+      preparationFeedbackBarrier: _skipPreparationFeedbackBarrier,
+    );
+    addTearDown(vm1.dispose);
+    await vm1.refreshSubscriptionSnapshot();
+    vm1.runSingleGeneration();
+    for (var i = 0; i < 100 && !singleSettled.isCompleted; i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 5)),
+      );
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(singleRequestSent, isTrue);
+    expect(
+      singleGenerateEndpoints,
+      [startsWith('https://old-single.example.com')],
+    );
+    expect(singleSettled.isCompleted, isTrue);
+    expect(singleSettlementUrls, ['https://old-single.example.com']);
+    expect(vm1.currentCommand!.value.anlasCost, 20);
+    expect(vm1.currentCommand!.value.anlasCostIsEstimated, isFalse);
+    expect(vm1.currentCommand!.value.anlasRemaining, 80);
+    expect(vm1.lastAnlasBalances['pst-s1'], isNull);
+    config.settings.apiTokens.first.apiBaseUrl =
+        'https://old-single.example.com';
+    expect(vm1.lastAnlasBalances['pst-s1'], 80);
+    await tester.pump(const Duration(seconds: 5));
+
+    // 2. Batch generation (generationCount = 1): switch BEFORE _finalizeBatchToken.
+    config
+      ..generationCount = 1
+      ..generationIntervalSec = 0;
+    config.settings
+      ..debugApiEnabled = false
+      ..parallelApiEnabled = true
+      ..apiKey = 'pst-b1'
+      ..apiTokens = [
+        ApiTokenConfig(
+          label: 'Batch1',
+          token: 'pst-b1',
+          isPrimary: true,
+          allowFree: false,
+          allowPoints: true,
+          apiBaseUrl: 'https://old-batch.example.com',
+        ),
+      ];
+    var batch1RequestSent = false;
+    final batch1GenerateEndpoints = <String>[];
+    final batch1AccountUrls = <String>[];
+    final batch1Settled = Completer<void>();
+    final vm2 = GenerationPageViewmodel(
+      apiService: _ScriptedSplitApiService((request) async {
+        batch1GenerateEndpoints.add(request.endpoint);
+        batch1RequestSent = true;
+        config.settings.apiTokens.first.apiBaseUrl =
+            'https://new-batch.example.com';
+        return ApiResponse(status: '200', data: respZip);
+      }),
+      accountService: _ScriptedAccountService(
+        (_) async => null,
+        onFetchWithBase: (token, apiBaseUrl) async {
+          if (token != 'pst-b1') return null;
+          batch1AccountUrls.add(apiBaseUrl);
+          if (!batch1RequestSent) {
+            return const SubscriptionInfo(anlas: 100, tier: 0, active: false);
+          }
+          if (!batch1Settled.isCompleted) batch1Settled.complete();
+          if (apiBaseUrl == 'https://old-batch.example.com') {
+            return const SubscriptionInfo(anlas: 80, tier: 0, active: false);
+          }
+          return const SubscriptionInfo(anlas: 999, tier: 0, active: false);
+        },
+      ),
+      fileService: _RecordingFileService(),
+      preparationFeedbackBarrier: _skipPreparationFeedbackBarrier,
+    );
+    addTearDown(vm2.dispose);
+    await vm2.refreshSubscriptionSnapshot();
+    vm2.startGeneration();
+    for (var i = 0; i < 100 && !batch1Settled.isCompleted; i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 5)),
+      );
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(
+      batch1GenerateEndpoints,
+      [startsWith('https://old-batch.example.com')],
+    );
+    expect(batch1Settled.isCompleted, isTrue);
+    expect(
+      batch1AccountUrls.where((u) => u == 'https://new-batch.example.com'),
+      isEmpty,
+    );
+    expect(batch1AccountUrls, everyElement('https://old-batch.example.com'));
+    final batch1Card = vm2.commandList.last.value;
+    expect(batch1Card.anlasCost, 20);
+    expect(batch1Card.anlasCostIsEstimated, isFalse);
+    expect(batch1Card.anlasRemaining, 80);
+    expect(vm2.lastAnlasBalances['pst-b1'], isNull);
+    config.settings.apiTokens.first.apiBaseUrl =
+        'https://old-batch.example.com';
+    expect(vm2.lastAnlasBalances['pst-b1'], 80);
+    await tester.pump(const Duration(seconds: 5));
+
+    // 3. Mid-batch multi-endpoint switch (generationCount = 2): refuse cross-endpoint subtraction.
+    config
+      ..generationCount = 2
+      ..generationIntervalSec = 0;
+    config.settings
+      ..debugApiEnabled = false
+      ..parallelApiEnabled = true
+      ..apiKey = 'pst-m2'
+      ..apiTokens = [
+        ApiTokenConfig(
+          label: 'Multi2',
+          token: 'pst-m2',
+          isPrimary: true,
+          allowFree: false,
+          allowPoints: true,
+          apiBaseUrl: 'https://batch-a.example.com',
+        ),
+      ];
+    var multiRequestsSent = 0;
+    final multiEndpoints = <String>[];
+    final multiAccountUrls = <String>[];
+    final multiSettled = Completer<void>();
+    final vm3 = GenerationPageViewmodel(
+      apiService: _ScriptedSplitApiService((request) async {
+        multiRequestsSent++;
+        multiEndpoints.add(request.endpoint);
+        if (multiRequestsSent == 1) {
+          config.settings.apiTokens.first.apiBaseUrl =
+              'https://batch-b.example.com';
+        }
+        return ApiResponse(status: '200', data: respZip);
+      }),
+      accountService: _ScriptedAccountService(
+        (_) async => null,
+        onFetchWithBase: (token, apiBaseUrl) async {
+          if (token != 'pst-m2') return null;
+          multiAccountUrls.add(apiBaseUrl);
+          if (multiRequestsSent < 2) {
+            return const SubscriptionInfo(anlas: 100, tier: 0, active: false);
+          }
+          if (!multiSettled.isCompleted) multiSettled.complete();
+          return const SubscriptionInfo(anlas: 60, tier: 0, active: false);
+        },
+      ),
+      fileService: _RecordingFileService(),
+      preparationFeedbackBarrier: _skipPreparationFeedbackBarrier,
+    );
+    addTearDown(vm3.dispose);
+    await vm3.refreshSubscriptionSnapshot();
+    vm3.startGeneration();
+    for (var i = 0; i < 100 && !multiSettled.isCompleted; i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 5)),
+      );
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(multiSettled.isCompleted, isTrue);
+    expect(multiEndpoints, [
+      startsWith('https://batch-a.example.com'),
+      startsWith('https://batch-b.example.com'),
+    ]);
+    expect(
+      multiAccountUrls.where((u) => u == 'https://batch-b.example.com'),
+      isEmpty,
+    );
+    final lastCard = vm3.commandList.last.value;
+    expect(lastCard.anlasCostIsEstimated, isTrue);
+    expect(lastCard.batchAnlasCost, isNull);
+    expect(lastCard.anlasRemaining, isNull);
+    expect(vm3.lastAnlasBalances['pst-m2'], isNull);
+    await tester.pump(const Duration(seconds: 5));
+  });
 }
 
 class _ScriptedAccountService extends AccountService {
