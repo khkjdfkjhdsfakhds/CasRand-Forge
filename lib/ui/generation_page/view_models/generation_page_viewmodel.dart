@@ -788,11 +788,21 @@ class GenerationPageViewmodel extends ChangeNotifier {
         opusAvailable: snapshot.usage != null && !snapshot.usage!.isNegative,
       );
     }
-    if (token == null || _isDisplaySubscriptionToken(token)) {
+    final settings = payloadConfig.settings;
+    final owner = _settingsSubscriptionOwnerIdentity;
+    final displayToken = settings.effectiveApiTokens.firstOrNull?.token;
+    final settingsMatchesToken = token == null
+        ? (owner == null ||
+            (displayToken != null &&
+                owner == _subscriptionRefreshIdentity(settings, displayToken)))
+        : (_isDisplaySubscriptionToken(token) &&
+            (owner == null ||
+                owner == _subscriptionRefreshIdentity(settings, token)));
+    if (settingsMatchesToken) {
       return (
-        tier: payloadConfig.settings.subscriptionTier,
-        active: payloadConfig.settings.subscriptionActive,
-        opusAvailable: payloadConfig.settings.opusUsageAvailable == true,
+        tier: settings.subscriptionTier,
+        active: settings.subscriptionActive,
+        opusAvailable: settings.opusUsageAvailable == true,
       );
     }
     return (tier: 0, active: false, opusAvailable: false);
@@ -806,6 +816,10 @@ class GenerationPageViewmodel extends ChangeNotifier {
   }) {
     _subscriptionSnapshots[token] = info;
     _subscriptionSnapshotTimes[token] = fetchedAt ?? DateTime.now();
+    if (token == payloadConfig.settings.effectiveApiTokens.firstOrNull?.token) {
+      _settingsSubscriptionOwnerIdentity =
+          _subscriptionRefreshIdentity(payloadConfig.settings, token);
+    }
     _costEstimateKey = null;
   }
 
@@ -919,6 +933,18 @@ class GenerationPageViewmodel extends ChangeNotifier {
   final Set<String> _subscriptionRefreshInFlight = {};
   final Map<String, DateTime> _lastSubscriptionRefreshAttempts = {};
   String? _displayedSubscriptionToken;
+  String? _settingsSubscriptionOwnerIdentity;
+
+  String _subscriptionRefreshIdentity(Settings settings, String token) =>
+      '${settings.apiBaseUrlForToken(token)}\u0000$token\u0000${settings.proxy}';
+
+  void _clearSharedSubscriptionFields(Settings settings) {
+    settings.subscriptionTier = 0;
+    settings.subscriptionActive = false;
+    settings.subscriptionStatusKnown = false;
+    settings.opusUsageAvailable = null;
+    _settingsSubscriptionOwnerIdentity = null;
+  }
 
   /// True when the estimate is an upper bound (several sizes configured, one
   /// picked at random per request — the estimate uses the most expensive).
@@ -1162,6 +1188,7 @@ class GenerationPageViewmodel extends ChangeNotifier {
       settings.subscriptionActive = false;
       settings.subscriptionStatusKnown = true;
       settings.opusUsageAvailable = false;
+      _settingsSubscriptionOwnerIdentity = null;
       return;
     }
     final tokens = settings.effectiveApiTokens;
@@ -1172,15 +1199,15 @@ class GenerationPageViewmodel extends ChangeNotifier {
       settings.subscriptionActive = false;
       settings.subscriptionStatusKnown = true;
       settings.opusUsageAvailable = false;
+      _settingsSubscriptionOwnerIdentity = null;
       return;
     }
     final token = tokens.first.token;
     final proxy = settings.proxy;
-    final refreshIdentity =
-        '${settings.apiBaseUrlForToken(token)}\u0000$token\u0000$proxy';
+    final refreshIdentity = _subscriptionRefreshIdentity(settings, token);
     if (_displayedSubscriptionToken != refreshIdentity) {
       _displayedSubscriptionToken = refreshIdentity;
-      settings.subscriptionStatusKnown = false;
+      _clearSharedSubscriptionFields(settings);
       _costEstimateKey = null;
       final cached = _freshSubscriptionSnapshot(token);
       if (cached != null) _recordSubscriptionInfo(token, cached);
@@ -1205,13 +1232,13 @@ class GenerationPageViewmodel extends ChangeNotifier {
         _recordSubscriptionInfo(token, info);
       } else if (identical(payloadConfig.settings, settings) &&
           settings.effectiveApiTokens.firstOrNull?.token == token) {
-        settings.subscriptionStatusKnown = false;
+        _clearSharedSubscriptionFields(settings);
       }
     } catch (_) {
       if (!_disposed &&
           identical(payloadConfig.settings, settings) &&
           settings.effectiveApiTokens.firstOrNull?.token == token) {
-        settings.subscriptionStatusKnown = false;
+        _clearSharedSubscriptionFields(settings);
       }
     } finally {
       _subscriptionRefreshInFlight.remove(refreshIdentity);
@@ -1232,6 +1259,8 @@ class GenerationPageViewmodel extends ChangeNotifier {
       settings.subscriptionStatusKnown = true;
       settings.opusUsageAvailable =
           info.usage == null ? null : !info.usage!.isNegative;
+      _settingsSubscriptionOwnerIdentity =
+          _subscriptionRefreshIdentity(settings, token);
     }
     if (info.anlas != null) {
       _lastAnlasBalances[token] = info.anlas!;

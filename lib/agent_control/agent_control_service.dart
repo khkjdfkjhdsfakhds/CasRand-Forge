@@ -1471,6 +1471,20 @@ class AgentControlService {
     }
   }
 
+  Map<String, dynamic> _emptyRunSummary({
+    bool timedOut = false,
+    bool generating = false,
+  }) =>
+      {
+        'generating': generating,
+        if (timedOut) 'timed_out': true,
+        'completed_count': 0,
+        'retained_count': 0,
+        'evicted_count': 0,
+        'memory_capacity_reached': false,
+        'results': const <Map<String, dynamic>>[],
+      };
+
   Map<String, dynamic> _runSummary(
     _AgentRunState? run, {
     bool timedOut = false,
@@ -2466,6 +2480,16 @@ class AgentControlService {
       final liveBeforeStart = _config;
       _requireApiToken(liveBeforeStart);
       _validateAllCombinationsCount(liveBeforeStart, count);
+      if (count != null &&
+          !liveBeforeStart.isEffectiveLockToAllCombinations &&
+          liveBeforeStart.generationCount != count) {
+        throw AgentControlException(
+          'start_failed',
+          'Generation count changed from $count to '
+              '${liveBeforeStart.generationCount} before generation started.',
+          status: 409,
+        );
+      }
       if (_syncActiveRun() != null) {
         throw const AgentControlException(
           'generation_in_progress',
@@ -2578,7 +2602,7 @@ class AgentControlService {
       return AgentToolResult({
         'was_generating': true,
         'cancelled_pending_start': true,
-        ..._runSummary(null),
+        ..._emptyRunSummary(),
       });
     }
     if (waitRequested && (wasActive || targetRunId != null)) {
@@ -2586,21 +2610,43 @@ class AgentControlService {
         const Duration(seconds: 120),
         targetRunId,
       );
-      final targetSummary = targetRunId != null
-          ? (_syncRunById(targetRunId) ?? settled)
-          : (settled ?? _lastCompletedRun);
+      if (targetRunId == null) {
+        return AgentToolResult({
+          'was_generating': wasActive || wasStarting,
+          ..._emptyRunSummary(
+            timedOut: _generatorOccupied,
+            generating: _port.isActive,
+          ),
+        });
+      }
+      final targetSummary = _syncRunById(targetRunId) ?? settled;
       return AgentToolResult({
         'was_generating': wasActive || wasStarting,
         if (wasStarting && !wasActive) 'cancelled_pending_start': true,
-        ..._runSummary(targetSummary),
+        ...(targetSummary != null
+            ? _runSummary(targetSummary)
+            : _emptyRunSummary()),
       });
     }
-    final targetSummary =
-        targetRunId != null ? _syncRunById(targetRunId) : _lastCompletedRun;
+    if (targetRunId != null) {
+      final targetSummary = _syncRunById(targetRunId);
+      return AgentToolResult({
+        'was_generating': wasActive || wasStarting,
+        if (wasStarting && !wasActive) 'cancelled_pending_start': true,
+        ...(targetSummary != null
+            ? _runSummary(targetSummary)
+            : _emptyRunSummary()),
+      });
+    }
+    if (wasActive) {
+      return AgentToolResult({
+        'was_generating': true,
+        ..._emptyRunSummary(generating: _port.isActive),
+      });
+    }
     return AgentToolResult({
-      'was_generating': wasActive || wasStarting,
-      if (wasStarting && !wasActive) 'cancelled_pending_start': true,
-      ..._runSummary(targetSummary),
+      'was_generating': false,
+      ..._runSummary(_lastCompletedRun),
     });
   }
 

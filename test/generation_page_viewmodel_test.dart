@@ -5267,6 +5267,10 @@ void main() {
         );
         await tester.pump(const Duration(milliseconds: 250));
       }
+      expect(vm.commandStatus.isGenerationActive.value, isFalse);
+      expect(vm.commandStatus.isStopping.value, isFalse);
+      expect(vm.currentCommand?.isExecuting.value ?? false, isFalse);
+      expect(storage.hasPendingWork, isFalse);
       return firstSeen ??
           (vm.commandList.isNotEmpty ? vm.commandList.first : null);
     }
@@ -6255,6 +6259,127 @@ void main() {
     expect(captured, hasLength(splitBatchB.tileCount));
     await tester.pump(const Duration(seconds: 15));
   });
+
+  testWidgets(
+      'MEDIUM-02: switching primary account from confirmed Opus A to uncached B clears shared subscription state under delayed and failed fetches',
+      (tester) async {
+    final config = GetIt.I<PayloadConfig>();
+    config.paramConfig
+      ..model = 'nai-diffusion-5'
+      ..sizes = const [GenerationSize(width: 832, height: 1216)]
+      ..steps = 28
+      ..nSamples = 1;
+    config.settings
+      ..debugApiEnabled = false
+      ..updatePrimaryApiKey('pst-a')
+      ..apiTokens.first.allowFree = true
+      ..apiTokens.first.allowPoints = false;
+
+    final fetchBEntered = Completer<void>();
+    final fetchBGate = Completer<SubscriptionInfo?>();
+    final vm = GenerationPageViewmodel(
+      apiService:
+          _FakeApiService(ApiResponse(status: '200', data: Uint8List(0))),
+      accountService: _ScriptedAccountService((token) async {
+        if (token == 'pst-a') {
+          return SubscriptionInfo(
+            anlas: 500,
+            tier: 3,
+            active: true,
+            usage: OpusUsage(
+              percent: 10,
+              isNegative: false,
+              secondsPerPercent: 60,
+              observedAt: DateTime.now(),
+            ),
+          );
+        }
+        if (token == 'pst-b') {
+          if (!fetchBEntered.isCompleted) fetchBEntered.complete();
+          return fetchBGate.future;
+        }
+        if (token == 'pst-b2') {
+          throw StateError('subscription endpoint failed');
+        }
+        return null;
+      }),
+      fileService: _RecordingFileService(),
+      preparationFeedbackBarrier: _skipPreparationFeedbackBarrier,
+    );
+    addTearDown(vm.dispose);
+
+    await vm.refreshSubscriptionSnapshot();
+    expect(vm.estimateCurrentGenerationCostForToken('pst-a'), 0);
+    expect(vm.isTokenEligibleForCurrentGeneration('pst-a'), isTrue);
+    expect(config.settings.subscriptionTier, 3);
+    expect(config.settings.subscriptionActive, isTrue);
+
+    // Switch primary to uncached Account B: even BEFORE refresh begins, owner mismatch prevents inheriting A!
+    config.settings
+      ..updatePrimaryApiKey('pst-b')
+      ..apiTokens.first.allowFree = true
+      ..apiTokens.first.allowPoints = false;
+    expect(vm.estimateCurrentGenerationCostForToken('pst-b'), greaterThan(0));
+    expect(vm.isTokenEligibleForCurrentGeneration('pst-b'), isFalse);
+    config.paramConfig.model = 'nai-diffusion-4-5-curated';
+    expect(vm.estimateCurrentGenerationCostForToken('pst-b'), greaterThan(0));
+    expect(vm.isTokenEligibleForCurrentGeneration('pst-b'), isFalse);
+    config.paramConfig.model = 'nai-diffusion-5';
+
+    // Delayed fetch in flight: shared settings cleared, V5 & V4.5 stay conservative.
+    final pendingRefresh = vm.refreshSubscriptionSnapshot();
+    await fetchBEntered.future;
+    expect(config.settings.subscriptionTier, 0);
+    expect(config.settings.subscriptionActive, isFalse);
+    expect(config.settings.subscriptionStatusKnown, isFalse);
+    expect(config.settings.opusUsageAvailable, isNull);
+    expect(vm.estimateCurrentGenerationCostForToken('pst-b'), greaterThan(0));
+    expect(vm.isTokenEligibleForCurrentGeneration('pst-b'), isFalse);
+    config.paramConfig.model = 'nai-diffusion-4-5-curated';
+    expect(vm.estimateCurrentGenerationCostForToken('pst-b'), greaterThan(0));
+    expect(vm.isTokenEligibleForCurrentGeneration('pst-b'), isFalse);
+    config.paramConfig.model = 'nai-diffusion-5';
+
+    // Failed fetch returning null: shared state stays cleared & conservative.
+    fetchBGate.complete(null);
+    await pendingRefresh;
+    expect(config.settings.subscriptionTier, 0);
+    expect(config.settings.subscriptionActive, isFalse);
+    expect(config.settings.subscriptionStatusKnown, isFalse);
+    expect(config.settings.opusUsageAvailable, isNull);
+    expect(vm.estimateCurrentGenerationCostForToken('pst-b'), greaterThan(0));
+    expect(vm.isTokenEligibleForCurrentGeneration('pst-b'), isFalse);
+
+    // Failed fetch throwing exception: still cleared & conservative on V5 and V4.5.
+    config.settings
+      ..updatePrimaryApiKey('pst-b2')
+      ..apiTokens.first.allowFree = true
+      ..apiTokens.first.allowPoints = false;
+    await vm.refreshSubscriptionSnapshot();
+    expect(config.settings.subscriptionTier, 0);
+    expect(config.settings.subscriptionActive, isFalse);
+    expect(config.settings.subscriptionStatusKnown, isFalse);
+    expect(config.settings.opusUsageAvailable, isNull);
+    expect(vm.estimateCurrentGenerationCostForToken('pst-b2'), greaterThan(0));
+    expect(vm.isTokenEligibleForCurrentGeneration('pst-b2'), isFalse);
+    config.paramConfig.model = 'nai-diffusion-4-5-curated';
+    expect(vm.estimateCurrentGenerationCostForToken('pst-b2'), greaterThan(0));
+    expect(vm.isTokenEligibleForCurrentGeneration('pst-b2'), isFalse);
+  });
+}
+
+class _ScriptedAccountService extends AccountService {
+  _ScriptedAccountService(this._onFetch);
+
+  final Future<SubscriptionInfo?> Function(String token) _onFetch;
+
+  @override
+  Future<SubscriptionInfo?> fetchSubscription({
+    required String token,
+    required String proxy,
+    bool forceRefresh = false,
+  }) =>
+      _onFetch(token);
 }
 
 class _ScriptedSplitApiService extends ApiService {

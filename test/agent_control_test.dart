@@ -3286,6 +3286,7 @@ void main() {
       GetIt.I.registerSingleton<CommandStatus>(status);
 
       var vmApiCalls = 0;
+      var postRejectPrepCalls = 0;
       var allowRealBatch = false;
       final vmApi = _DynamicAgentZipApiService(() {
         vmApiCalls++;
@@ -3303,6 +3304,7 @@ void main() {
           required transparentBackground,
         }) async {
           if (allowRealBatch) {
+            postRejectPrepCalls++;
             return const I2iRequestBatch(
               plans: [
                 I2iRequestPlan(
@@ -3364,9 +3366,50 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 40));
       expect(vm.isBusyPreparingOrSingle, isFalse);
       expect(vmPort.isActive, isFalse);
+      expect(postRejectPrepCalls, 0);
       expect(vmApiCalls, 0);
       config.paramConfig.nSamples = 1;
       config.setI2iEnabled(false);
+    });
+
+    test(
+        'HIGH-NEW-03: rejects start_generation if explicit ordinary count mutates during resolveSave or prepareForStart',
+        () async {
+      // 1. User changes generationCount from 1 -> 0 (infinite) while resolving save preference.
+      config.generationCount = 2;
+      final countGateService = AgentControlService(
+        payloadConfig: () => config,
+        configService: () => store,
+        generation: () => port,
+        resolveSaveOutputToLocal: () async {
+          config.generationCount = 0;
+          return false;
+        },
+        pollInterval: const Duration(milliseconds: 5),
+      );
+      await expectLater(
+        () => countGateService.call('start_generation', {'count': 1}),
+        throwsA(isA<AgentControlException>()
+            .having((e) => e.code, 'code', 'start_failed')
+            .having((e) => e.status, 'status', 409)),
+      );
+      expect(port.startCalls, 0);
+      expect(config.generationCount, 0);
+
+      // 2. User changes generationCount from 1 -> 100 during prepareForStart.
+      config.generationCount = 1;
+      port.onPrepareForStart = () async {
+        config.generationCount = 100;
+      };
+      await expectLater(
+        () => countGateService.call('start_generation', {'count': 1}),
+        throwsA(isA<AgentControlException>()
+            .having((e) => e.code, 'code', 'start_failed')
+            .having((e) => e.status, 'status', 409)),
+      );
+      expect(port.startCalls, 0);
+      expect(config.generationCount, 100);
+      port.onPrepareForStart = null;
     });
 
     test(
@@ -3428,30 +3471,41 @@ void main() {
       );
       await saveEnteredA.future;
 
+      final pendingStopEntered = Completer<void>();
+      final pendingStopRelease = Completer<void>();
+      stopWaitEntered = pendingStopEntered;
+      stopWaitRelease = pendingStopRelease;
       final stopAFuture =
           isolatedService.call('stop_generation', {'wait': true});
+      await pendingStopEntered.future;
       final runBStarted = Completer<void>();
       port.onStart = () {
         port.active = true;
         if (!runBStarted.isCompleted) runBStarted.complete();
       };
-      // Release Run A's save gate and IMMEDIATELY fire Run B while Run B stays active.
+      // Release Run A's save gate and IMMEDIATELY fire Run B while Run B completes 1 task
+      // and remains active BEFORE Run A's stop wait settles!
       saveGateA.complete(false);
       await expectCancelledA;
       await isolatedService.call('start_generation', {
-        'count': 1,
+        'count': 2,
         'wait': false,
       });
       await runBStarted.future;
+      port.completed = 1;
       expect(port.active, isTrue);
+      pendingStopRelease.complete();
 
-      // stop_generation(A) MUST settle promptly without waiting on Run B and return 0 cards!
+      // stop_generation(A) MUST settle promptly without waiting on Run B and isolate ALL summary fields!
       final stopAResult = (await stopAFuture).data as Map;
       expect(stopAResult['was_generating'], isTrue);
       expect(stopAResult['cancelled_pending_start'], isTrue);
+      expect(stopAResult['generating'], isFalse);
+      expect(stopAResult['completed_count'], 0);
       expect(stopAResult['retained_count'], 0);
       expect(stopAResult['results'], isEmpty);
       expect(port.active, isTrue);
+      port.completed = 0;
 
       // Finish Run B and verify Run B keeps its own isolated result.
       port.finishWith(_result(const ('runB', 1), bytes: _png(24, 24)));
@@ -3460,6 +3514,20 @@ void main() {
       });
       final runBResults = (runBWait.data as Map)['results'] as List;
       expect(runBResults, hasLength(1));
+
+      // Manual run stop (targetRunId == null while prior Run B is in _lastCompletedRun)
+      // MUST NOT leak Run B's cards or stale port counts!
+      port.active = true;
+      port.completed = 3;
+      final manualStop =
+          (await isolatedService.call('stop_generation', {'wait': true})).data
+              as Map;
+      expect(manualStop['was_generating'], isTrue);
+      expect(manualStop['generating'], isFalse);
+      expect(manualStop['completed_count'], 0);
+      expect(manualStop['retained_count'], 0);
+      expect(manualStop['results'], isEmpty);
+      port.completed = 0;
 
       // Active-run stop_generation paused deterministically in _waitDelay + rapid Run B relaunch
       // MUST return Run A summary only and leave Run B active.
@@ -3613,21 +3681,60 @@ void main() {
       expect(((resB['results'] as List).single as Map)['id'], run1CardId);
       expect(detService.debugStoredRunCount, lessThanOrEqualTo(8));
 
-      // Timeout refcount check: waiterTimeout times out (2 -> 1) without losing Run for waiterKeep.
+      // Timeout refcount check across >8 eviction runs: waiterTimeout expires (2 -> 1),
+      // Runs 2..11 complete while waiterKeep holds refcount==1, and waiterKeep still receives Run 1!
+      final keepEntered = Completer<void>();
+      final keepGate = Completer<void>();
+      var keepPaused = false;
+      final detTimeoutService = AgentControlService(
+        payloadConfig: () => config,
+        configService: () => store,
+        generation: () => port,
+        pollInterval: const Duration(milliseconds: 5),
+        waitDelay: (duration) async {
+          if (!keepPaused) {
+            keepPaused = true;
+            if (!keepEntered.isCompleted) keepEntered.complete();
+            await keepGate.future;
+            return;
+          }
+          await Future<void>.delayed(duration);
+        },
+      );
       port.onStart = () {
         port.active = true;
       };
-      await service.call('start_generation', {'count': 1, 'wait': false});
-      final waiterTimeout =
-          service.call('wait_for_generation', {'timeout_sec': 1});
+      await detTimeoutService
+          .call('start_generation', {'count': 1, 'wait': false});
       final waiterKeep =
-          service.call('wait_for_generation', {'timeout_sec': 5});
+          detTimeoutService.call('wait_for_generation', {'timeout_sec': 30});
+      await keepEntered.future;
+      final waiterTimeout =
+          detTimeoutService.call('wait_for_generation', {'timeout_sec': 1});
       final timeoutRes = (await waiterTimeout).data as Map;
       expect(timeoutRes['timed_out'], isTrue);
+
       port.finishWith(_result(const ('w-run-timeout', 1), bytes: _png(18, 18)));
+      for (var i = 2; i <= 11; i++) {
+        port.onStart = () {
+          scheduleMicrotask(() {
+            port.finishWith(
+                _result(('w-run-timeout-other', i), bytes: _png(10, 10)));
+          });
+        };
+        await detTimeoutService.call('start_generation', {
+          'count': 1,
+          'wait': true,
+          'timeout_sec': 5,
+        });
+      }
+      expect(detTimeoutService.debugStoredRunCount, 8);
+
+      keepGate.complete();
       final keepRes = (await waiterKeep).data as Map;
       expect(keepRes['timed_out'], isNot(true));
       expect(keepRes['retained_count'], 1);
+      expect(detTimeoutService.debugStoredRunCount, lessThanOrEqualTo(8));
 
       // LOW-NEW-01: 30 runs using dart Record identities succeed without Expando
       // ArgumentError and prune _valueResultIds in steady state as old cards leave port.results.
