@@ -6366,12 +6366,117 @@ void main() {
     expect(vm.estimateCurrentGenerationCostForToken('pst-b2'), greaterThan(0));
     expect(vm.isTokenEligibleForCurrentGeneration('pst-b2'), isFalse);
   });
+
+  testWidgets(
+      'MEDIUM-02: same token switching apiBaseUrl invalidates cache and rejects delayed old-endpoint snapshot',
+      (tester) async {
+    final config = GetIt.I<PayloadConfig>();
+    config.paramConfig
+      ..model = 'nai-diffusion-5'
+      ..sizes = const [GenerationSize(width: 832, height: 1216)]
+      ..steps = 28
+      ..nSamples = 1;
+    config.settings
+      ..debugApiEnabled = false
+      ..updatePrimaryApiKey('pst-same')
+      ..apiTokens.first.allowFree = true
+      ..apiTokens.first.allowPoints = false
+      ..apiTokens.first.apiBaseUrl = AccountService.officialApiBaseUrl;
+
+    final delayedOldEntered = Completer<void>();
+    final delayedOldGate = Completer<SubscriptionInfo?>();
+    final vm = GenerationPageViewmodel(
+      apiService:
+          _FakeApiService(ApiResponse(status: '200', data: Uint8List(0))),
+      accountService: _ScriptedAccountService(
+        (_) async => null,
+        onFetchWithBase: (token, apiBaseUrl) async {
+          if (apiBaseUrl == AccountService.officialApiBaseUrl) {
+            return SubscriptionInfo(
+              anlas: 500,
+              tier: 3,
+              active: true,
+              usage: OpusUsage(
+                percent: 10,
+                isNegative: false,
+                secondsPerPercent: 60,
+                observedAt: DateTime.now(),
+              ),
+            );
+          }
+          if (apiBaseUrl == 'https://old.example.com') {
+            if (!delayedOldEntered.isCompleted) delayedOldEntered.complete();
+            return delayedOldGate.future;
+          }
+          return null;
+        },
+      ),
+      fileService: _RecordingFileService(),
+      preparationFeedbackBarrier: _skipPreparationFeedbackBarrier,
+    );
+    addTearDown(vm.dispose);
+
+    // 1. Official endpoint confirms Opus -> free on V5 and V4.5.
+    await vm.refreshSubscriptionSnapshot();
+    expect(vm.estimateCurrentGenerationCostForToken('pst-same'), 0);
+    expect(vm.isTokenEligibleForCurrentGeneration('pst-same'), isTrue);
+
+    // 2. Switch same token to a different apiBaseUrl -> old endpoint cache MUST NOT hit!
+    config.settings.apiTokens.first.apiBaseUrl = 'https://relay.example.com';
+    expect(
+        vm.estimateCurrentGenerationCostForToken('pst-same'), greaterThan(0));
+    expect(vm.isTokenEligibleForCurrentGeneration('pst-same'), isFalse);
+    config.paramConfig.model = 'nai-diffusion-4-5-curated';
+    expect(
+        vm.estimateCurrentGenerationCostForToken('pst-same'), greaterThan(0));
+    expect(vm.isTokenEligibleForCurrentGeneration('pst-same'), isFalse);
+    config.paramConfig.model = 'nai-diffusion-5';
+
+    // 3. Delayed response from old endpoint arriving after switching to new endpoint MUST NOT leak!
+    config.settings.apiTokens.first.apiBaseUrl = 'https://old.example.com';
+    final pendingOld = vm.refreshSubscriptionSnapshot();
+    await delayedOldEntered.future;
+
+    config.settings.apiTokens.first.apiBaseUrl = 'https://new.example.com';
+    delayedOldGate.complete(
+      SubscriptionInfo(
+        anlas: 500,
+        tier: 3,
+        active: true,
+        usage: OpusUsage(
+          percent: 10,
+          isNegative: false,
+          secondsPerPercent: 60,
+          observedAt: DateTime.now(),
+        ),
+      ),
+    );
+    await pendingOld;
+
+    expect(config.settings.subscriptionTier, 0);
+    expect(config.settings.subscriptionActive, isFalse);
+    expect(config.settings.subscriptionStatusKnown, isFalse);
+    expect(config.settings.opusUsageAvailable, isNull);
+    expect(
+        vm.estimateCurrentGenerationCostForToken('pst-same'), greaterThan(0));
+    expect(vm.isTokenEligibleForCurrentGeneration('pst-same'), isFalse);
+    config.paramConfig.model = 'nai-diffusion-4-5-curated';
+    expect(
+        vm.estimateCurrentGenerationCostForToken('pst-same'), greaterThan(0));
+    expect(vm.isTokenEligibleForCurrentGeneration('pst-same'), isFalse);
+  });
 }
 
 class _ScriptedAccountService extends AccountService {
-  _ScriptedAccountService(this._onFetch);
+  _ScriptedAccountService(
+    this._onFetch, {
+    Future<SubscriptionInfo?> Function(String token, String apiBaseUrl)?
+        onFetchWithBase,
+  }) : _onFetchWithBase = onFetchWithBase;
 
   final Future<SubscriptionInfo?> Function(String token) _onFetch;
+  final Future<SubscriptionInfo?> Function(String token, String apiBaseUrl)?
+      _onFetchWithBase;
 
   @override
   Future<SubscriptionInfo?> fetchSubscription({
@@ -6380,6 +6485,22 @@ class _ScriptedAccountService extends AccountService {
     bool forceRefresh = false,
   }) =>
       _onFetch(token);
+
+  @override
+  Future<SubscriptionInfo?> fetchSubscriptionForBase({
+    required String token,
+    required String proxy,
+    bool forceRefresh = false,
+    String apiBaseUrl = AccountService.officialApiBaseUrl,
+  }) =>
+      _onFetchWithBase != null
+          ? _onFetchWithBase(token, apiBaseUrl)
+          : super.fetchSubscriptionForBase(
+              token: token,
+              proxy: proxy,
+              forceRefresh: forceRefresh,
+              apiBaseUrl: apiBaseUrl,
+            );
 }
 
 class _ScriptedSplitApiService extends ApiService {

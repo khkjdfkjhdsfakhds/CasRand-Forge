@@ -3515,19 +3515,43 @@ void main() {
       final runBResults = (runBWait.data as Map)['results'] as List;
       expect(runBResults, hasLength(1));
 
-      // Manual run stop (targetRunId == null while prior Run B is in _lastCompletedRun)
-      // MUST NOT leak Run B's cards or stale port counts!
+      // Manual run stop paused deterministically in _waitUntilManualIdle while Run B
+      // immediately launches MUST return promptly without waiting on Run B or leaking state!
+      final manualStopEntered = Completer<void>();
+      final manualStopRelease = Completer<void>();
+      stopWaitEntered = manualStopEntered;
+      stopWaitRelease = manualStopRelease;
       port.active = true;
+      port.stopping = true;
       port.completed = 3;
-      final manualStop =
-          (await isolatedService.call('stop_generation', {'wait': true})).data
-              as Map;
+      final manualStopFuture =
+          isolatedService.call('stop_generation', {'wait': true});
+      await manualStopEntered.future;
+
+      port.stopping = false;
+      port.onStart = () {
+        port.active = true;
+      };
+      await isolatedService.call('start_generation', {
+        'count': 1,
+        'wait': false,
+      });
+      port.completed = 2;
+      expect(port.active, isTrue);
+      manualStopRelease.complete();
+
+      final manualStop = (await manualStopFuture).data as Map;
       expect(manualStop['was_generating'], isTrue);
       expect(manualStop['generating'], isFalse);
+      expect(manualStop['timed_out'], isNot(true));
       expect(manualStop['completed_count'], 0);
       expect(manualStop['retained_count'], 0);
       expect(manualStop['results'], isEmpty);
+      expect(port.active, isTrue);
       port.completed = 0;
+      port.finishWith(
+          _result(const ('after-manual-B', 1), bytes: _png(12, 12)));
+      await isolatedService.call('wait_for_generation', {'timeout_sec': 5});
 
       // Active-run stop_generation paused deterministically in _waitDelay + rapid Run B relaunch
       // MUST return Run A summary only and leave Run B active.
@@ -3715,6 +3739,9 @@ void main() {
       expect(timeoutRes['timed_out'], isTrue);
 
       port.finishWith(_result(const ('w-run-timeout', 1), bytes: _png(18, 18)));
+      final run1Listed = ((await detTimeoutService.call('list_results', {}))
+          .data as Map)['results'] as List;
+      final run1TimeoutCardId = (run1Listed.last as Map)['id'];
       for (var i = 2; i <= 11; i++) {
         port.onStart = () {
           scheduleMicrotask(() {
@@ -3734,6 +3761,8 @@ void main() {
       final keepRes = (await waiterKeep).data as Map;
       expect(keepRes['timed_out'], isNot(true));
       expect(keepRes['retained_count'], 1);
+      expect(((keepRes['results'] as List).single as Map)['id'],
+          run1TimeoutCardId);
       expect(detTimeoutService.debugStoredRunCount, lessThanOrEqualTo(8));
 
       // LOW-NEW-01: 30 runs using dart Record identities succeed without Expando

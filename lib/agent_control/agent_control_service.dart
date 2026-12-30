@@ -283,6 +283,7 @@ class AgentControlService {
   final Map<Object, int> _valueResultIds = {};
   int _nextResultId = 1;
   int _nextRunId = 1;
+  int _runEpoch = 0;
   final Map<int, _AgentRunState> _runStatesById = {};
   final Map<int, int> _runWaiters = {};
   _AgentRunState? _activeRun;
@@ -1471,6 +1472,35 @@ class AgentControlService {
     }
   }
 
+  Future<bool> _waitUntilManualIdle(Duration timeout) async {
+    final deadline = DateTime.now().add(timeout);
+    final startEpoch = _runEpoch;
+    var observedIdle = !_generatorOccupied;
+    final listenable = _port.statusListenable;
+    void onStatus() {
+      if (!_port.isActive && !_port.isStopping) {
+        observedIdle = true;
+      }
+    }
+
+    if (!observedIdle && listenable != null) {
+      listenable.addListener(onStatus);
+    }
+    try {
+      while (!observedIdle && _runEpoch == startEpoch && _generatorOccupied) {
+        if (DateTime.now().isAfter(deadline)) {
+          return false;
+        }
+        await _waitDelay(_pollInterval);
+      }
+      return true;
+    } finally {
+      if (listenable != null) {
+        listenable.removeListener(onStatus);
+      }
+    }
+  }
+
   Map<String, dynamic> _emptyRunSummary({
     bool timedOut = false,
     bool generating = false,
@@ -2506,6 +2536,7 @@ class AgentControlService {
       );
       _runStatesById[run.runId] = run;
       _activeRun = run;
+      _runEpoch++;
       _attachPortListener();
       _port.start(saveToLocalOutput: saveOutputToLocal);
     } catch (error) {
@@ -2606,19 +2637,22 @@ class AgentControlService {
       });
     }
     if (waitRequested && (wasActive || targetRunId != null)) {
+      if (targetRunId == null) {
+        final stopped = await _waitUntilManualIdle(
+          const Duration(seconds: 120),
+        );
+        return AgentToolResult({
+          'was_generating': wasActive || wasStarting,
+          ..._emptyRunSummary(
+            timedOut: !stopped,
+            generating: !stopped,
+          ),
+        });
+      }
       final settled = await _waitUntilIdle(
         const Duration(seconds: 120),
         targetRunId,
       );
-      if (targetRunId == null) {
-        return AgentToolResult({
-          'was_generating': wasActive || wasStarting,
-          ..._emptyRunSummary(
-            timedOut: _generatorOccupied,
-            generating: _port.isActive,
-          ),
-        });
-      }
       final targetSummary = _syncRunById(targetRunId) ?? settled;
       return AgentToolResult({
         'was_generating': wasActive || wasStarting,
@@ -2664,8 +2698,10 @@ class AgentControlService {
       return AgentToolResult(_runSummary(settled, timedOut: timedOut));
     }
     if (_generatorOccupied) {
-      await _waitUntilIdle(timeout, null);
-      return AgentToolResult(_runSummary(null, timedOut: _generatorOccupied));
+      final stopped = await _waitUntilManualIdle(timeout);
+      return AgentToolResult(
+        _emptyRunSummary(timedOut: !stopped, generating: !stopped),
+      );
     }
     return AgentToolResult(_runSummary(_lastCompletedRun));
   }

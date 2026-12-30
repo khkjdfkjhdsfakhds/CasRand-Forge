@@ -814,11 +814,11 @@ class GenerationPageViewmodel extends ChangeNotifier {
     SubscriptionInfo info, {
     DateTime? fetchedAt,
   }) {
-    _subscriptionSnapshots[token] = info;
-    _subscriptionSnapshotTimes[token] = fetchedAt ?? DateTime.now();
+    final key = _subscriptionRefreshIdentity(payloadConfig.settings, token);
+    _subscriptionSnapshots[key] = info;
+    _subscriptionSnapshotTimes[key] = fetchedAt ?? DateTime.now();
     if (token == payloadConfig.settings.effectiveApiTokens.firstOrNull?.token) {
-      _settingsSubscriptionOwnerIdentity =
-          _subscriptionRefreshIdentity(payloadConfig.settings, token);
+      _settingsSubscriptionOwnerIdentity = key;
     }
     _costEstimateKey = null;
   }
@@ -1204,13 +1204,16 @@ class GenerationPageViewmodel extends ChangeNotifier {
     }
     final token = tokens.first.token;
     final proxy = settings.proxy;
+    final apiBaseUrl = settings.apiBaseUrlForToken(token);
     final refreshIdentity = _subscriptionRefreshIdentity(settings, token);
     if (_displayedSubscriptionToken != refreshIdentity) {
       _displayedSubscriptionToken = refreshIdentity;
       _clearSharedSubscriptionFields(settings);
       _costEstimateKey = null;
       final cached = _freshSubscriptionSnapshot(token);
-      if (cached != null) _recordSubscriptionInfo(token, cached);
+      if (cached != null) {
+        _recordSubscriptionInfo(token, cached, identity: refreshIdentity);
+      }
     }
     if (_subscriptionRefreshInFlight.contains(refreshIdentity)) return;
     final now = DateTime.now();
@@ -1225,20 +1228,28 @@ class GenerationPageViewmodel extends ChangeNotifier {
       final info = await _accountService.fetchSubscriptionForBase(
         token: token,
         proxy: proxy,
-        apiBaseUrl: settings.apiBaseUrlForToken(token),
+        apiBaseUrl: apiBaseUrl,
       );
-      if (_disposed || settings.proxy != proxy) return;
+      if (_disposed) return;
+      final liveSettings = payloadConfig.settings;
+      final isStillCurrent = identical(liveSettings, settings) &&
+          liveSettings.effectiveApiTokens.firstOrNull?.token == token &&
+          _subscriptionRefreshIdentity(liveSettings, token) == refreshIdentity;
+      if (!isStillCurrent) return;
       if (info != null) {
-        _recordSubscriptionInfo(token, info);
-      } else if (identical(payloadConfig.settings, settings) &&
-          settings.effectiveApiTokens.firstOrNull?.token == token) {
-        _clearSharedSubscriptionFields(settings);
+        _recordSubscriptionInfo(token, info, identity: refreshIdentity);
+      } else {
+        _clearSharedSubscriptionFields(liveSettings);
       }
     } catch (_) {
-      if (!_disposed &&
-          identical(payloadConfig.settings, settings) &&
-          settings.effectiveApiTokens.firstOrNull?.token == token) {
-        _clearSharedSubscriptionFields(settings);
+      if (!_disposed) {
+        final liveSettings = payloadConfig.settings;
+        if (identical(liveSettings, settings) &&
+            liveSettings.effectiveApiTokens.firstOrNull?.token == token &&
+            _subscriptionRefreshIdentity(liveSettings, token) ==
+                refreshIdentity) {
+          _clearSharedSubscriptionFields(liveSettings);
+        }
       }
     } finally {
       _subscriptionRefreshInFlight.remove(refreshIdentity);
@@ -1247,22 +1258,27 @@ class GenerationPageViewmodel extends ChangeNotifier {
     if (!_disposed) notifyListeners();
   }
 
-  void _recordSubscriptionInfo(String token, SubscriptionInfo info) {
+  void _recordSubscriptionInfo(
+    String token,
+    SubscriptionInfo info, {
+    String? identity,
+  }) {
     final settings = payloadConfig.settings;
     final now = DateTime.now();
-    _subscriptionSnapshots[token] = info;
-    _subscriptionSnapshotTimes[token] = now;
+    final currentIdentity = _subscriptionRefreshIdentity(settings, token);
+    final effectiveIdentity = identity ?? currentIdentity;
+    _subscriptionSnapshots[effectiveIdentity] = info;
+    _subscriptionSnapshotTimes[effectiveIdentity] = now;
     final displayToken = settings.effectiveApiTokens.firstOrNull?.token;
-    if (token == displayToken) {
+    if (token == displayToken && effectiveIdentity == currentIdentity) {
       settings.subscriptionTier = info.tier;
       settings.subscriptionActive = info.active;
       settings.subscriptionStatusKnown = true;
       settings.opusUsageAvailable =
           info.usage == null ? null : !info.usage!.isNegative;
-      _settingsSubscriptionOwnerIdentity =
-          _subscriptionRefreshIdentity(settings, token);
+      _settingsSubscriptionOwnerIdentity = currentIdentity;
     }
-    if (info.anlas != null) {
+    if (info.anlas != null && effectiveIdentity == currentIdentity) {
       _lastAnlasBalances[token] = info.anlas!;
       _lastAnlasBalanceTimes[token] = now;
     }
@@ -3061,12 +3077,13 @@ class GenerationPageViewmodel extends ChangeNotifier {
   }
 
   SubscriptionInfo? _freshSubscriptionSnapshot(String token) {
-    final fetchedAt = _subscriptionSnapshotTimes[token];
+    final key = _subscriptionRefreshIdentity(payloadConfig.settings, token);
+    final fetchedAt = _subscriptionSnapshotTimes[key];
     if (fetchedAt == null ||
         DateTime.now().difference(fetchedAt) >= const Duration(minutes: 2)) {
       return null;
     }
-    return _subscriptionSnapshots[token];
+    return _subscriptionSnapshots[key];
   }
 
   OpusUsage? _opusPreviewFor({
@@ -3137,6 +3154,8 @@ class GenerationPageViewmodel extends ChangeNotifier {
     required int? startingBalance,
     required DateTime? startingBalanceTime,
   }) async {
+    final requestIdentity =
+        _subscriptionRefreshIdentity(payloadConfig.settings, token);
     final estimatedCost = command.value.anlasCost ?? 0;
     final info = await _fetchSettledSubscription(
       token: token,
@@ -3149,7 +3168,7 @@ class GenerationPageViewmodel extends ChangeNotifier {
       _finishUsageSettlementWithoutSnapshot(command);
       return;
     }
-    _recordSubscriptionInfo(token, info);
+    _recordSubscriptionInfo(token, info, identity: requestIdentity);
     final remaining = info.anlas;
     if (remaining == null) {
       _applyUsageSettlement(command, info.usage);
@@ -3223,6 +3242,8 @@ class GenerationPageViewmodel extends ChangeNotifier {
     required String token,
     required List<Command<void, InfoCardContent>> commands,
   }) async {
+    final requestIdentity =
+        _subscriptionRefreshIdentity(payloadConfig.settings, token);
     SubscriptionInfo? info;
     try {
       info = await _accountService.fetchSubscriptionForBase(
@@ -3240,7 +3261,7 @@ class GenerationPageViewmodel extends ChangeNotifier {
           .insertAll(0, commands);
       return;
     }
-    _recordSubscriptionInfo(token, info);
+    _recordSubscriptionInfo(token, info, identity: requestIdentity);
     for (final command in commands) {
       _applyUsageSettlement(command, info.usage);
     }
@@ -3323,6 +3344,8 @@ class GenerationPageViewmodel extends ChangeNotifier {
     _BatchAccounting batch,
     String token,
   ) async {
+    final requestIdentity =
+        _subscriptionRefreshIdentity(payloadConfig.settings, token);
     final info = await _accountService.fetchSubscriptionForBase(
       token: token,
       proxy: payloadConfig.settings.proxy,
@@ -3330,7 +3353,7 @@ class GenerationPageViewmodel extends ChangeNotifier {
       forceRefresh: true,
     );
     if (info == null) return;
-    _recordSubscriptionInfo(token, info);
+    _recordSubscriptionInfo(token, info, identity: requestIdentity);
     final balance = info.anlas;
     if (balance != null && (batch.sentRequests[token] ?? 0) == 0) {
       batch.startingBalances[token] = balance;
@@ -3401,6 +3424,8 @@ class GenerationPageViewmodel extends ChangeNotifier {
     await _awaitBatchOpusUsageRefresh(batch, token);
     final command = batch.lastCommands[token];
     if (command == null) return;
+    final requestIdentity =
+        _subscriptionRefreshIdentity(payloadConfig.settings, token);
     final starting = batch.startingBalances[token];
     final info = await _fetchSettledSubscription(
       token: token,
@@ -3411,7 +3436,7 @@ class GenerationPageViewmodel extends ChangeNotifier {
       _finishPendingBatchOpusUsageWithoutSnapshot(batch, token);
       return;
     }
-    _recordSubscriptionInfo(token, info);
+    _recordSubscriptionInfo(token, info, identity: requestIdentity);
     _settlePendingBatchOpusUsage(batch, token, info.usage);
     final remaining = info.anlas;
     if (remaining == null) {
